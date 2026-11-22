@@ -73,6 +73,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         max_work_per_candidate: lazare::scan::DEFAULT_MAX_WORK_PER_CANDIDATE,
         max_output: lazare::scan::DEFAULT_MAX_OUTPUT,
         time_budget: std::time::Duration::from_secs(lazare::scan::DEFAULT_TIME_BUDGET_SECS),
+        max_regions: lazare::scan::DEFAULT_MAX_REGIONS,
         fragment_recovery: false,
         max_gap: lazare::scan::DEFAULT_MAX_GAP_CLUSTERS,
         max_frag_candidates: lazare::scan::DEFAULT_MAX_FRAG_CANDIDATES,
