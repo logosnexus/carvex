@@ -1,13 +1,13 @@
 [package]
 name = "lazare"
-version = "0.0.2"
+version = "0.0.3-dev"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Lazare Project"]
 description = "Header/footer file carver for JPEG, PNG and PDF with FAT32/NTFS awareness"
 license = "MIT"
 readme = "README.md"
-repository = "https://example.invalid/lazare"
+repository = "https://github.com/jamesinlogos/lazare"
 categories = ["command-line-utilities", "filesystem"]
 keywords = ["forensics", "carving", "fat32", "ntfs", "recovery"]
 
