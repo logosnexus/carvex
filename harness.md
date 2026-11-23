@@ -8,7 +8,7 @@
 > ### File integrity — do this before anything else
 > The previous agent worked from a **truncated** `guide.md` (finding H-01). Do not repeat that.
 > 1. `wc -l harness.md` must print **745** and `tail -n 1 harness.md` must print `<!-- HARNESS-EOF -->`. Otherwise you hold a truncated copy: **STOP and tell the user.**
-> 2. If `docs/guide.md` exists it must be **924 lines** with `sha256sum` = `22ee8122209e9eda11d6f32a1e650e8f8e48f5610bd808309d94f436e5e78265`. If it is absent, ask the user for the file (task H-01); continue with this harness, which is self-contained for everything it requires.
+> 2. If `docs/guide.md` exists it must be **924 lines** with `sha256sum` = `2a7307e1a4503d0830a5cdbc5d469ea347255414357b10e62405ad3f3afb1cc5`. If it is absent, ask the user for the file (task H-01); continue with this harness, which is self-contained for everything it requires.
 > 3. Read **§0–§5 completely** before changing any line of code.
 
 ---
