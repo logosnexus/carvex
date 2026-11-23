@@ -7,7 +7,7 @@ authors = ["Lazare Project"]
 description = "Header/footer file carver for JPEG, PNG and PDF with FAT32/NTFS awareness"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/jamesinlogos/lazare"
+repository = "https://github.com/logosnexus/lazare"
 categories = ["command-line-utilities", "filesystem"]
 keywords = ["forensics", "carving", "fat32", "ntfs", "recovery"]
 
