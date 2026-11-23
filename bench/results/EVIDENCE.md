@@ -12,7 +12,7 @@ that way in `docs/VALIDATION.md`.
 - Archive: `bench/results/evidence-bundle-0.0.2.tar.gz`
 - Archive SHA-256: `f73b6cc4774666026fa965f1b8af793501615ae515ee71644743c116097ae485`
 - Manifest: `bench/results/EVIDENCE.sha256`
-- Manifest SHA-256: `33ed5f28592c2c22a8de62d6e11ab1de73047d1e487aa37c5eff36b737f256f9`
+- Manifest SHA-256: `520799483d4edb3d4a5a75883eb403fdc47ef48edd8d27340d7d916987d95879`
 - Verification: extract the archive into an empty directory, then run
   `sha256sum -c bench/results/EVIDENCE.sha256` from that directory. All 47
   listed files were verified this way before the bundle was committed.
