@@ -16,6 +16,10 @@ that way in `docs/VALIDATION.md`.
 - Verification: extract the archive into an empty directory, then run
   `sha256sum -c bench/results/EVIDENCE.sha256` from that directory. All 47
   listed files were verified this way before the bundle was committed.
+- The `dist/` rows below describe the historical 0.0.2 binaries captured in
+  this bundle. The in-tree files have since been replaced by the 0.0.3 release
+  rebuild; their current digests are in `dist/SHA256SUMS` and
+  `dist/README.md`, not in this frozen 0.0.2 bundle.
 - The 1.8 GiB lockbox dataset is **not** bundled; its `SHA256SUMS` and
   `lockbox.json` are bundled, along with the one-shot execution results.
 
@@ -69,8 +73,8 @@ reconstruction, not an independent observation.
 | `bench/results/status_red_before_docs.txt` | 2 | `b2516e08c968a28bafd6d6440929af71d8cb07a49358b65d3d4dba06289494da` | bundle (ignored source) | H-31 red control before reconciliation |
 | `bench/results/status_red_wrong_label.txt` | 2 | `791b851727a7c9a6c79b4d70766e39eed8d9f01ed390e6ffda8ce055b22c8396` | bundle (ignored source) | H-31 red control with a deliberately wrong label |
 | `bench/scalpel.conf` | 1 | `9c55a406f8911167c912b790c06fcb1c54247b59b32fecc4ef541c466df653e0` | in-tree + bundle | frozen tool config |
-| `dist/lazare-linux-x86_64` | 1 | `88977851a9516acc65667ddb202cb5616e634c91457e838041ba7332030e8da5` | in-tree + bundle | 0.0.2 Linux binary; superseded by the 0.0.3 release rebuild |
-| `dist/lazare-windows-x86_64.exe` | 1 | `1f6adbb2787fd9d26c13707ebae961ff44d94d27607d687961338d5552d3fd01` | in-tree + bundle | 0.0.2 Windows binary; packaged execution never claimed |
+| `dist/lazare-linux-x86_64` | 1 | `88977851a9516acc65667ddb202cb5616e634c91457e838041ba7332030e8da5` | bundle (historical) | 0.0.2 Linux binary captured before the 0.0.3 release; in-tree file replaced |
+| `dist/lazare-windows-x86_64.exe` | 1 | `1f6adbb2787fd9d26c13707ebae961ff44d94d27607d687961338d5552d3fd01` | bundle (historical) | 0.0.2 Windows binary captured before the 0.0.3 release; historical packaged execution never claimed |
 | `docs/BENCHMARK_PROTOCOL.md` | 1 | `44bcc5c066e95326ab418635731ff5c09edaf683c669da2586c2c34cf9ed30f2` | in-tree + bundle | protocol and freeze |
 | `docs/baseline/harness_repro_v0.0.2.txt` | 2 | `40d41c4f4c79b47be368b5fdf1e9010f7a97357e3baaf03dabff0f68f99c1b01` | in-tree + bundle | X01-X24 control output |
 | `docs/baseline/jpeg_splice_v0.0.2.txt` | 2 | `f8fdbf8397f352d3d3a08b877badd251c0e6d9692037e77a78b392cff265ca3b` | in-tree + bundle | H-18 4,000-pair property output |
