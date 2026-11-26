@@ -13,7 +13,7 @@
 |---|---|
 | Date | 2026-11-25 (H0 preparation for `docs/harness-2d26829.md`; earlier rows below are dated historical records) |
 | OS | Linux x86_64 (Kali), running in a container |
-| lazare | source `2d26829daff3` (0.0.4); `dist/lazare-linux-x86_64` rebuilt from `995c5c5e5b29`, SHA-256 `558c2df2fe87faca033935b031973048370e9c6b59c547f56d3d764a8f356e72`; latest archived green CI `45332545060` (27/27) |
+| lazare | source `2ec0e1956cec` (0.0.4); `dist/lazare-linux-x86_64` rebuilt from the same commit, SHA-256 `918616cf0eb512f5d69dd8b747d278e32a742571e499c658bf9acf8eb2645840` (Windows: `fd94127ed1c20cac65b473fdc07ef9575feaa9e6d8310680267b4ed18b0fbb7d`); latest archived green CI `45332545060` (27/27, earlier commit), CI at `2ec0e1956cec` pending |
 | rustc / cargo | 1.100.0 (0ef1bc386 2026-11-09) / 1.100.0 (pinned toolchain installed; no `RUSTUP_TOOLCHAIN` override needed) |
 | MSRV | 1.85.0, installed via rustup; `cargo +1.85 check --locked` passes |
 | Python | 3.13.12; Pillow 12.2.0; pypdf 6.9.2 |
