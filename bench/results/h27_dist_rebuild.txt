@@ -1,0 +1,29 @@
+Part T H-27 packaged dist rebuild
+commit: 27e79356e377fbb1e68193caf8eb2b907049b4bb
+source changes: H-27 free-space stream (src/cli.rs, src/scan.rs, src/image/free_stream.rs, src/io.rs, src/util.rs)
+rustc/cargo: 1.100.0
+targets: x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu
+
+Build commands:
+  CARGO_NET_OFFLINE=true cargo build --release --locked --target x86_64-unknown-linux-gnu
+  CARGO_NET_OFFLINE=true cargo build --release --locked --target x86_64-pc-windows-gnu
+  cp target/x86_64-unknown-linux-gnu/release/lazare dist/lazare-linux-x86_64
+  cp target/x86_64-pc-windows-gnu/release/lazare.exe dist/lazare-windows-x86_64.exe
+  strip dist/lazare-linux-x86_64
+  strip dist/lazare-windows-x86_64.exe
+  (cd dist && sha256sum lazare-linux-x86_64 lazare-windows-x86_64.exe > SHA256SUMS)
+
+SHA-256:
+  dfa1d24f2d1fe40bf35e197fd46b36a0635ee6d2beba8b65f5e4eda4d6a4933a  lazare-linux-x86_64
+  4fef571c7cd0bc3b2aa46a0e4110238e67232d8a2edc183784c2329e15228e5f  lazare-windows-x86_64.exe
+
+Execution evidence:
+  Linux --version: lazare 0.0.4
+  Linux scan bench/images/mixed_fat32.img: 20 files, tool_info.commit=27e79356e377
+  Windows --version under Wine: lazare 0.0.4
+  Windows scan bench/images/mixed_fat32.img under Wine: 20 files, tool_info.commit=27e79356e377
+  CI=true bash scripts/check_dist.sh: DIST OK version=0.0.4
+
+CI context:
+  run 45935128607 at eabd83c failed only because dist still reported b834146c38d5;
+  the other 27 jobs passed, including the new free_stream fuzz target.
