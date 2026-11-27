@@ -1,0 +1,35 @@
+Part T H-30 packaged dist rebuild
+commit: 6a7e8aacaf97b48f8bc1f113ece0a5dabff576fc
+source changes: H-30 opt-in PNG chunk-CRC joins in --fragment-recovery
+                (src/scan.rs, src/signatures/png.rs, src/cli.rs, src/report.rs,
+                docs/report.schema.json, docs/REPORT.md, tests, fuzz helper);
+                this commit is documentation/evidence only after c058ba447bf0,
+                so source, Cargo.toml, Cargo.lock and build.rs are unchanged.
+rustc/cargo: 1.100.0
+targets: x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu
+
+Build commands:
+  CARGO_NET_OFFLINE=true cargo build --release --locked --target x86_64-unknown-linux-gnu
+  CARGO_NET_OFFLINE=true cargo build --release --locked --target x86_64-pc-windows-gnu
+  cp target/x86_64-unknown-linux-gnu/release/lazare dist/lazare-linux-x86_64
+  cp target/x86_64-pc-windows-gnu/release/lazare.exe dist/lazare-windows-x86_64.exe
+  strip dist/lazare-linux-x86_64
+  strip dist/lazare-windows-x86_64.exe
+  (cd dist && sha256sum lazare-linux-x86_64 lazare-windows-x86_64.exe > SHA256SUMS)
+
+SHA-256:
+  e740b20d560ab782803770cc194a369c09e5da50c21c4c476886ec54ed8e5011  lazare-linux-x86_64
+  62389a550f38072ba6ece7d31f2efbafe16d59557772b05c993cb9e32522bc6b  lazare-windows-x86_64.exe
+
+Execution evidence:
+  Linux --version: lazare 0.0.4
+  Linux scan bench/images/mixed_fat32.img: 20 files, tool_info.commit=6a7e8aacaf97
+  Windows --version under Wine: lazare 0.0.4
+  Windows scan bench/images/mixed_fat32.img under Wine: 20 files, tool_info.commit=6a7e8aacaf97
+  CI=true bash scripts/check_dist.sh: DIST OK version=0.0.4
+
+CI context:
+  the source and acceptance commits were pushed before this rebuild, so the
+  first H-30 CI run is expected to fail only at check_dist.sh; this rebuild
+  supplies current packaged binaries. Final CI confirmation is recorded in
+  docs/PROGRESS.md.
