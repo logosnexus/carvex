@@ -1,0 +1,13 @@
+H-33 filesystem/ZIP prototype (no production source changed)
+commit: 68101d67d98d364a69f5a03829dd7049c23c9be8
+binary: target/release/lazare (340171ff2886deca97641a84223e747244287f781cd59e3a54b7897489a22d37)
+corpus: bench/corpus (5d65badcbf7393096e540eae1777e77f0f52861cff1bde68386628292ad7eb54)
+JPEG: jpeg_01_baseline_640x480.jpg (bcb5d9ba912bcb967740bf8a7f1fa38e7682343258b67278fbc8fab791a9d3d1)
+fat12  deleted JPEG exact rows: 1
+fat16  deleted JPEG exact rows: 1
+exfat  deleted JPEG exact rows: 1
+plain ZIP/OOXML exact: PASS (2 entries checked, 12288 uncompressed bytes)
+docx  ZIP/OOXML exact: PASS (2 entries checked, 299 uncompressed bytes)
+xlsx  ZIP/OOXML exact: PASS (2 entries checked, 293 uncompressed bytes)
+pptx  ZIP/OOXML exact: PASS (2 entries checked, 301 uncompressed bytes)
+bomb declaration: 1 entries, 67108864 uncompressed bytes (production cap must reject)
