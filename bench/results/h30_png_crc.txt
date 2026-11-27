@@ -1,0 +1,16 @@
+H-30 production --fragment-recovery acceptance
+commit: c058ba447bf05c6aba53e70bec4566751c4cf22f
+binary: target/release/lazare (d10b9e8327b872f2be149a831376f5de628058fa3be001cbefe1a52f546d16ab)
+corpus: bench/corpus (5d65badcbf7393096e540eae1777e77f0f52861cff1bde68386628292ad7eb54)
+seed: 302026, cluster: 4096, N=100 per gap kind, gap 1..16 clusters
+PNGs: png_01_rgba_640x480.png, png_02_rgb_800x600.png, png_03_grayscale_512x512.png, png_04_palette_600x400.png, png_06_large_1200x800.png, png_07_small_200x150.png, png_08_interlaced_700x500.png, png_09_alpha_1024x768.png, png_10_palette_320x240.png
+
+== gap = random: exact 100 / 100 = 100.0%, Wilson95 (0.963, 1.0)
+   false verified 0/100; mean scan 0.088s
+
+== gap = other PNG interior: exact 100 / 100 = 100.0%, Wilson95 (0.963, 1.0)
+   false verified 0/100; mean scan 0.090s
+
+controls: failures=0 (intact/missing/header-gap/live-unallocated)
+TOTAL exact 200 / 200 ; false verified 0 ; controls 0
+ACCEPTANCE=PASS
