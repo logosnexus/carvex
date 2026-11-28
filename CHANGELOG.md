@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H0: `docs/harness-30beaa3.md` records the external harness revision for
+  `30beaa3` verbatim; its baseline checks (190/190 tests, golden/docs green,
+  one environmental R5 timing deviation recorded under §9 Q9) are in
+  `docs/PROGRESS.md`. `dist/` was not rebuilt.
 - H0: `docs/harness-5885162.md` records the external harness revision for
   `5885162` verbatim; its baseline checks are recorded in `docs/PROGRESS.md`.
 - H-01: report `validity_reason`, `tail_trimmed_bytes`, `aligned`, `nested_in`,

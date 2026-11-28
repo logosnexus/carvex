@@ -23,6 +23,53 @@
 | Validation tools | `actionlint 1.7.12`, `cargo-fuzz 0.13.2` with `nightly 1.102.0-nightly`, `cargo-llvm-cov 0.9.1`; `qpdf 12.4.2`, `ewfacquire`/`ewfexport`/`ewfverify` 20140816-2+b2 now installed |
 | Missing | `pdftoppm`, `qemu-img`, a real Windows runner (Wine 10.0 available for packaged `.exe`) |
 
+### H0 verification — `harness-30beaa3` (2026-11-28)
+
+The external revision for `30beaa3` was copied verbatim to
+`docs/harness-30beaa3.md` (2950 lines, SHA-256
+`946b9b427f3660d7d7ec0136da51b95c72c69b56745814129e6c0ad591535f3b`);
+the repository's root `harness.md` was not changed. `git diff --stat b5d1da5
+30beaa3 -- src Cargo.toml Cargo.lock build.rs` is empty. The binary was built
+from source with `CARGO_NET_OFFLINE=true cargo build --release --locked`
+(rustc/cargo 1.100.0, SHA-256
+`c090268e3dd073543377a00d1a71ccde7ed895f968964322947334b3a50a4b4c`); `dist/`
+was deliberately **not** rebuilt and retains SHA-256
+`e740b20d560ab782803770cc194a369c09e5da50c21c4c476886ec54ed8e5011`.
+`tool_info.commit` reads `30beaa314e5c` because this build is at HEAD, not at
+`b5d1da5`; the A.4 value differs for that reason only.
+
+`cargo test --all-features --locked`: **190 passed, 0 failed** (unlike A.4,
+`mkntfs` is installed here, so the five NTFS metadata tests actually ran).
+`scripts/golden.py` → GOLDEN GREEN (all eight D0 rows); `check_status.py` →
+STATUS GREEN; `bench/render_docs.py --check` → G9 GREEN (51 scan options and
+190 tests match README); `scripts/repro_x08b.py` and `scripts/repro_x26.py`
+PASS. `scripts/perf_gate.py` exits green but prints informational regression
+ratios (`s9_4m` 1.455×, `rand64m` 2.657× against the committed baselines;
+measured medians 0.571 s and 0.080 s with the repro running in parallel, and
+0.571 s / 0.080 s solo). These are observations on this 4-vCPU host, not new
+thresholds; no baseline or metric definition was changed.
+
+`scripts/review_repro.py --assert --xfail scripts/repro_xfail.txt` with both
+benchmark images: **34 scenarios, 1 failure, 2 SKIP, 0 XPASS**. The failure is
+R5 (`fake-header flood performance`, 1.90 s under parallel compilation and
+1.27 s on a solo re-run against the script's 1.0 s target). A.4 records the
+same S9-4M scenario at 1.37 s on the harness host, so this is timing-only, not
+a behavioural mismatch. §9 **Q9 was raised**; the user answered on
+2026-11-28: record the deviation and continue, leaving every threshold and
+`scripts/repro_xfail.txt` untouched.
+
+```text
+Task: H0 — baseline and safety net (external harness revision `30beaa3`)
+Change: docs/harness-30beaa3.md; this progress record
+New tests: none (verification only)
+Gate: 190/190 tests; G7 golden green; G8 perf green with informational ratios;
+      G9/docs green; repro 34/1 timing failure/2 SKIP/0 XPASS
+Measurement: see the commands and values above; all numbers are from this host
+Residual risk / next: Q9 is closed by the user's 2026-11-28 answer (timing
+      deviation recorded, no threshold changed); Q13 stays open and will be
+      implemented mechanism-first with the default unchanged.
+```
+
 ### H0 verification — `harness-5885162` (2026-11-26)
 
 The external harness revision for `5885162` was copied verbatim to
