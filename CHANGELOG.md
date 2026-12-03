@@ -58,6 +58,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-34 (Part R): when `--time-budget` expires or SIGINT arrives during the
+  scan pass, `bytes_scanned` now reports only finished scan tasks and
+  `throughput_mib_s` equals `bytes_scanned / duration`, instead of claiming the
+  whole image. A run that completes the scan pass keeps full coverage even if
+  carving, fragment recovery or writing is stopped later. `TIME_LIMIT`,
+  `nondeterministic_stop`, exit 3 and every report key are unchanged.
 - H-35: NTFS `--metadata` record provenance now follows the `$MFT` runlist
   instead of reporting the volume start plus the record's offset inside the
   MFT; `offset`, `lba`, output names and the physical provenance fallback are

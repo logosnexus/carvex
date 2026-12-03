@@ -1764,3 +1764,33 @@ decision, and the consequences.
   change, and no golden D0 change (D0 has no NTFS metadata rows). FAT `S-META`
   exact/name counts are unchanged. NTFS metadata file names and `offset`/`lba`
   values change by design because the old values were wrong.
+
+## D-84. Stopped scans report finished coverage (H-34, 2026-12-02)
+
+- **Context:** `scan_throughput` derived `bytes_scanned` from the declared plan
+  whenever SIGINT had not arrived, even when `--time-budget` had stopped the
+  scan pass. The A.5 *S-TIMEBUDGET* probe therefore reported
+  `bytes_scanned == image_size` and a throughput derived from it while the
+  same report carried `TIME_LIMIT` and `nondeterministic_stop: true`.
+- **Decision:** coverage comes from finished work whenever the stop controller
+  reports that the **scan pass** was cut short by SIGINT or by an expired
+  wall-clock budget. `bytes_scanned = min(scan_progress.done, planned bytes)`
+  and `throughput_mib_s = bytes_scanned / elapsed`; in-flight chunks are never
+  counted. If the scan pass completed, full coverage is kept even when a later
+  stage stops, because all planned bytes were read. `TIME_LIMIT`,
+  `nondeterministic_stop`, the exit-3 behaviour and the SIGINT exit-4 path are
+  unchanged.
+- **No new key:** the existing report fields already express the distinction
+  (`bytes_scanned` vs `image_size`, `nondeterministic_stop`, `TIME_LIMIT`), so
+  schema 1 and the exact-key report tests are untouched.
+- **Evidence:** `tests/work_budgets.rs` adds a sleep-per-read `ImageSource`
+  (`time_budget_reports_only_finished_scan_bytes`) and a completed-scan
+  control (`completed_scan_keeps_full_coverage`); `tests/time_budget_cli.rs`
+  is the A.5 SIGSTOP/SIGCONT probe on a 4 GiB sparse image. Red variant that
+  ignored `stop.expired()`: `/tmp/opencode/h34-red-lib.log` and
+  `/tmp/opencode/h34-red-cli.log` both fail with "time-budget stop claimed
+  full coverage". Green: `/tmp/opencode/h34-green-lib.log` (6/6) and
+  `/tmp/opencode/h34-green-cli.log` (1/1).
+- **Consequences:** no default-scan change; the golden D0 run completes well
+  inside the budget and is byte-identical. The A.5 row 10 measured on the
+  pre-fix build remains recorded as the before value.

@@ -709,6 +709,17 @@ candidate-count, candidate-carve, fragment-recovery and write stages; work-unit
 limits are unchanged, so unaffected runs remain deterministic. A second signal
 exits immediately with status 130.
 
+Coverage accounting never claims work that did not finish (H-34). When SIGINT
+or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the sum
+of completed scan tasks (bounded by the planned bytes) and
+`throughput_mib_s` is `bytes_scanned / duration`, so a report carrying
+`TIME_LIMIT` cannot also state that the whole image was read. A run that
+completed the scan pass keeps `bytes_scanned == Σ planned bytes` even if a
+later stage (candidate carving, fragment recovery or writing) is stopped,
+because every planned byte was read. No report key was added or renamed: the
+existing `bytes_scanned`, `duration_ms`, `throughput_mib_s`,
+`nondeterministic_stop` and `TIME_LIMIT` fields carry the distinction.
+
 When the scan finishes after an interruption it writes a schema-2 report with
 `interrupted: true` and an `INTERRUPTED` warning, then returns exit 4. The
 read-error `abort` partial-report path carries the same flag and warning when a

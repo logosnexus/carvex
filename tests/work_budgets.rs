@@ -106,3 +106,87 @@ fn wall_clock_budget_flags_partial_results_as_nondeterministic() {
     assert!(report.nondeterministic_stop);
     assert!(report.files.is_empty());
 }
+
+/// A source that sleeps on every read so the wall-clock budget expires after
+/// some work has started but before a chunk finishes.
+struct SlowSource {
+    len: u64,
+}
+
+impl ImageSource for SlowSource {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(2));
+        if offset >= self.len {
+            return Ok(0);
+        }
+        let n = buf
+            .len()
+            .min((self.len - offset).min(usize::MAX as u64) as usize);
+        buf[..n].fill(0);
+        Ok(n)
+    }
+}
+
+#[test]
+fn time_budget_reports_only_finished_scan_bytes() {
+    let source = SlowSource {
+        len: 8 * 1024 * 1024,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let regions = Arc::new(Mutex::new(Vec::new()));
+    let input = ScanInput {
+        source: &source,
+        image: "slow.img",
+        image_identity: None,
+        image_len: source.len(),
+        volumes: &[],
+        extra_extents: &[],
+        out_dir: dir.path(),
+        unreadable_regions: &regions,
+        skip_unreadable: false,
+        interrupt: None,
+    };
+    let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+    opts.chunk_size = 64 * 1024;
+    opts.time_budget = Duration::from_millis(1);
+    opts.threads = 1;
+    let report = run_scan(&input, &opts, &ScanContext::default()).unwrap();
+    assert_code(&report, "TIME_LIMIT");
+    assert!(report.nondeterministic_stop);
+    assert!(!report.interrupted);
+    assert!(
+        report.bytes_scanned < source.len(),
+        "time-budget stop claimed full coverage: {} of {}",
+        report.bytes_scanned,
+        source.len()
+    );
+    let duration_s = report.duration_ms as f64 / 1000.0;
+    let expected = if duration_s > 0.0 {
+        report.bytes_scanned as f64 / duration_s / (1024.0 * 1024.0)
+    } else {
+        0.0
+    };
+    assert!(
+        (report.throughput_mib_s - expected).abs() < 1.0,
+        "throughput {} does not match {} bytes / {} ms",
+        report.throughput_mib_s,
+        report.bytes_scanned,
+        report.duration_ms
+    );
+}
+
+#[test]
+fn completed_scan_keeps_full_coverage() {
+    let mut image = JPEG_1X1.to_vec();
+    image.resize(512 * 1024, 0);
+    let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+    opts.min_size = 1;
+    opts.time_budget = Duration::from_secs(5);
+    let report = run_raw(image.clone(), &opts).unwrap();
+    assert!(!report.nondeterministic_stop);
+    assert_eq!(report.bytes_scanned, image.len() as u64);
+}
