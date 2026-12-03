@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H0: archive the external round-2 harness revisions for `a40477f` verbatim as
+  `docs/harness-a40477f.md` and `docs/addition-harness-a40477f.md`; the root
+  `harness.md` is unchanged.
+- H-26: `scripts/test_review_repro.py` pins the review-runner contract (skips,
+  failures, XPASS and an installed `qemu-img`) and runs from `scripts/gate.sh`.
 - H-04 R2: a rebuilt PDF must contain at least one readable page when its page
   tree declares pages; a zero-page repair is now rejected and stays `partial`
   (D-80). Ordinary decode validation remains unchanged.
@@ -53,6 +58,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-26: `review_repro.py` scenario X17 no longer fails the gate when `qemu-img`
+  is installed; the deterministic Rust regression remains authoritative. Skip
+  counts are reported as `N skipped`, and `CARVEX_REQUIRE_IMAGES=1` passes
+  `--require-all`. No scenario assertion, xfail entry or product behaviour
+  changed.
 - H-04 item 0: `--repair` now runs the deep validator in both
   `--validate structure` and `--validate decode` modes and rejects
   `Unverified`. A rebuilt file that cannot be proved stays `truncated`/`partial`

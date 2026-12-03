@@ -80,6 +80,9 @@ else
     echo "SKIPPED fuzz smoke (cargo-fuzz or nightly toolchain not installed)"
 fi
 
+echo "== review repro runner tests =="
+python3 scripts/test_review_repro.py
+
 echo "== review repro =="
 NTFS_IMG=bench/images/all-deleted_ntfs.img
 FAT32_IMG=bench/images/all-deleted_fat32.img
@@ -96,6 +99,9 @@ REPRO_WORK="$(mktemp -d -p target)"
 trap 'rm -rf "$REPRO_WORK"' EXIT
 REPRO_ARGS=(--carvex target/release/carvex --corpus bench/corpus
             --workdir "$REPRO_WORK" --assert --xfail scripts/repro_xfail.txt)
+if [ "${CARVEX_REQUIRE_IMAGES:-0}" = 1 ]; then
+    REPRO_ARGS+=(--require-all)
+fi
 if [ -f "$NTFS_IMG" ]; then
     REPRO_ARGS+=(--ntfs-image "$NTFS_IMG")
 else
