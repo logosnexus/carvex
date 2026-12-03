@@ -1,8 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-11-28 (H-04 closure, Q13 closure, CI verification, Part T
-> H-27/H-28/H-29/H-30 and the A-10/H-22 closure; historical gate rows below are
-> dated records). Every status below
+> Last updated: 2026-12-02 (H0 Appendix A.5 baseline on the `a40477f` build and
+> Part R H-35; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -58,6 +57,99 @@ Measurement: no product behaviour or performance change; the X17 check remains
 Residual risk / next: the Python X17 scenario still does not execute a VMDK
         check itself; that is unchanged and the Rust test is authoritative.
 ```
+
+### H0 — Appendix A.5 baseline on the `a40477f` build (2026-12-02)
+
+The 21 rows of `docs/addition-harness-a40477f.md` Appendix A.5 were re-measured
+on a release build of this checkout (Linux x86-64, 2 vCPU; the addition's A.5
+used 1 vCPU, so seconds and RSS are machine-dependent and only counts, labels
+and ratios are compared). Rows 1–6 and 19–20 were run with the Appendix C.5
+scripts unchanged; rows 7–18 used the Appendix C.6 probes; row 21 is the full
+release suite with `CARVEX_REQUIRE_MKNTFS=1`. Row 11 was captured **before**
+the H-35 fix and therefore still shows the old provenance. Per §9 Q9 the
+measured values are recorded here; the document's numbers were not forced.
+
+| # | Scenario | A.5 baseline on `a40477f` | Measured 2026-12-02 | Verdict |
+|---|---|---|---|---|
+| 1 | S-META reuse | 25/25 `truncated`/`partial`, `overwritten_clusters > 0`, SHA ≠ original | JPEG 10 + PDF 6 + PNG 9 = 25/25 in both validation modes, same labels | match |
+| 2 | S-META | contiguous `--metadata` exact/name 25/25; fragmented exact 0/25, name 25/25; reused exact 0/25, name/overwritten/no-`verified` 25/25; wrong-`verified` 0 | identical (30-file fixture set) | match |
+| 3 | S-REPAIR | JPEG 24/30, PNG 27/30 in both modes; oracle failures 0 | identical; `ORACLE FAILURES: none` | match |
+| 4 | S-REPAIR PDF | 40 carved, 8 repaired, 0 repaired with 0 pages, 32 partial | identical; `pdf_02` pages 1/1/2/2, `pdf_07` 1/2/2/3, `qpdf --check` rc 3 on the repaired rows | match |
+| 5 | S-CONTROL | 14/14 intact controls `complete`, `repaired=false`; cut `pdf_02` repaired, `pdf_01`/`pdf_03` partial | identical | match |
+| 6 | S-QUALITY | `fn_len.py` 0; no `too_many_arguments` allow; gate lint line present | `0 function(s) longer than 120 lines in src`; 0 allows; gate line present; `cargo fmt --check` and clippy `-D warnings` green | match |
+| 7 | S-FSYNC | 3,000 `fsync`, 3,001 `rename`, 3,006 `openat`; one flat output directory | 3,000 `fsync`, **3,000 `rename`**, **3,005 `openat`**; 3,000 files in one directory, no subdirectories | deviation: one fewer `rename` and `openat` |
+| 8 | S-READAMP | chunk 512.0 MiB + small 189.6 MiB = 701.6 MiB (2.74×); `--max-candidates 1` chunk 260 MiB | chunk **494,929,728 B (472.0 MiB)** + small **198,828,547 B (189.6 MiB)** = **693,758,275 B (661.6 MiB, 2.58×)**; `--max-candidates 1`: **251,659,184 B (240.0 MiB)** + 135,017 B small | deviation: 40.0 MiB fewer chunk bytes and 20 MiB less with the quota |
+| 9 | S-REGIONQ | 0.67 / 2.53 / 10.19 / 39.19 s at 5 k/10 k/20 k/40 k; raw 20 k 9.27 s; `--no-fs` 0.02 s; regions N+3 | **1.191 / 4.444 / 17.492 / 68.682 s**; regions **10,002 / 20,002 / 40,002 / 80,002 (N+2)**; raw 20 k **16.684 s**; `--no-fs` **0.044 s** | deviation: N+2 regions, ≈1.7–1.8× slower wall (2 vCPU host under load); still quadratic |
+| 10 | S-TIMEBUDGET | `TIME_LIMIT`, `nondeterministic_stop=true`, `duration_ms` 1,750, `bytes_scanned` 1.5 GB = image, `interrupted=false`, 817 MiB/s | `TIME_LIMIT` + `FS_DETECTION_FAILED`, `nondeterministic_stop=true`, `duration_ms` **1,753**, `bytes_scanned` **1,500,000,000**, `interrupted=false`, **815.87 MiB/s** | match |
+| 11 | S-NTFSOFF | true offset 24,576; row `offset` 8,192, `lba` 16 | `offset` **8,192**, `lba` **16**, true record offset **24,576** (A.5 probe reproduced exactly) | match (fixed by H-35 below) |
+| 12 | S-SPLITGAP | `image_size` 2,097,152, 2 carved, `input.files` 2, only `FS_DETECTION_FAILED` | identical, exit 3 | match |
+| 13 | S-STDINMAX | exit 1, `image parser panicked: attempt to add with overflow` | exit 1, panic at `src/image/mod.rs:500:38`, `attempt to add with overflow` | match |
+| 14 | S-FATZERO | clusters 3–7 chain `4,5,6,7,EOC`; after `mdel` all five entries 0 | identical; cluster 2 remains allocated | match |
+| 15 | S-ALIGN | `auto` 0, `cluster` 0, `sector` 1, `none` 1; default `none` | identical (JPEG at 279,040, cluster 50) | match |
+| 16 | S-FOOTERMEM | RSS 157 / 285 / 540 MiB, wall 0.6 / 1.1 / 1.8 s at 192/384/768 MiB; 192 MiB + 16M → exit 3, 28 MiB | RSS **160,776 / 293,252 / 552,956 KiB (157 / 286 / 540 MiB)**, wall **0.95 / 1.43 / 2.42 s**; 192 MiB + 16M → exit 3, **28,924 KiB**, 0.15 s | match within noise; RSS grows linearly, `--max-memory` does not bind |
+| 17 | S-TAILPROBE | 7,816,948 × 32 B + 49,052 × 64 B reads; 13.2 s plain, 81.5 s under `strace` | plain **30,776 ms** with `FRAGMENT_TIME_LIMIT`, 1 file, 2 candidates; `strace` **aborted at 600 s** after **1,204,751 × 32 B** + **43,329 × 64 B** (+163 × 1 MiB, 39 × 4 MiB) reads | deviation: plain run 2.3× slower; traced read count not comparable (host I/O dominates) |
+| 18 | S-P13PROBE | 0.01–0.04 s each, 1 candidate; quadratic paths not reached | `endobj` flood **0.09 / 2.04 / 8.16 / 33.4 s** at 10 k/50 k/100 k/200 k and no finish in 600 s at 1 M; `stream` flood 0.032 / 0.323 / 1.313 / 5.104 s | **contradiction: both floods are superlinear; `endobj` is quadratic** (H-44 input) |
+| 19 | S-FREESTREAM / S-B06 | live: default 0/60, fragment 34/60, free-stream 60/60, both 60/60, metadata 0/60; dead: fragment 37/60, free-stream alone 0/60; wrong-`verified` 0 | identical in every arm (JPEG 26/26 and PNG 34/34 for free-stream; PNG 34/34 live and 37/37 dead for fragment) | match |
+| 20 | S-X2 | random gap 30/30, other-PNG-interior gap 30/30; CRC oracle 200/200 each | identical | match |
+| 21 | S-TESTS | 201 passed, 0 failed, 0 ignored in 28 test binaries with `CARVEX_REQUIRE_MKNTFS=1` | **201 passed, 0 failed, 0 ignored** (28 test binaries + 1 doc-test) | match |
+
+Deviations and Q9 disposition:
+
+- Rows 7 and 8 are lower by one `rename`/`openat` and by 40.0 MiB of chunk
+  reads than the 1-vCPU A.5 host; the fix targets for H-38 are the *counts*
+  (one `fsync` per output, two image passes), and those are reproduced.
+- Row 9 reproduces the quadratic region flattening (≈4× per doubling) and
+  differs by one region per run (N+2, not N+3). H-37 must drive the *slope*,
+  not the absolute count; the earlier A.5 only recorded a before value.
+- Row 16 reproduces linear RSS growth and the 16M early stop; row 17 confirms
+  the 32-byte probe storm, but the 2-vCPU host is slower and the `strace` run
+  is I/O-bound, so only the read shape is used as evidence.
+- Row 18 contradicts A.5: the 10⁶-`endobj` input does not take 0.04 s; it was
+  still running after 600 s, and 10 k→200 k scales ≈8× per 4× size. This is
+  recorded as the measured H-44 baseline rather than a regression against A.5.
+- Row 11 is the A.5 *before* value; H-35 changes it to 24,576/LBA 48 by design.
+  FAT `--metadata` rows (rows 1–2) are unchanged.
+
+### Part R H-35 — NTFS deleted-record provenance and coverage (2026-12-02)
+
+```text
+Task: H-35 — map NTFS MFT record offsets through the runlist and report scan
+        coverage; stop capping the scan at max_entries
+Change: src/fs/ntfs.rs (DataAttr type_id; pick_data filters 0x80; raw record
+        read; physical $MFT mapping; scan bound min(data_size/record_size,
+        max_mft_scan_bytes/record_size); emitted entries still max_entries;
+        fixup/read skips counted; record_offset is None for sparse/unmapped),
+        src/fs/mod.rs (MetadataScanStats, DeletedEntries, dispatch),
+        src/scan.rs (per-volume counters, METADATA_MFT_SKIPPED and
+        METADATA_MFT_LIMIT, both exit 3), src/cli.rs (METADATA summary appends
+        "$MFT records: X scanned, Y skipped, Z unscanned")
+New tests: tests/metadata.rs — physical offset/LBA at record 8 (A.5 probe);
+        record 40 in the second $MFT run (417,792/LBA 816); 5,000-record MFT,
+        record 4,500 emitted; 200 KiB bound → 4,800 unscanned + warning;
+        torn-fixup record → 1 skipped + warning
+Evidence: red /tmp/opencode/h35-red-evidence.log (5 failed: offset 8,192 vs
+        24,576, 40,960 vs 417,792, record 4,500 not examined, no unscanned
+        count/warning, no skipped count/warning) -> green
+        /tmp/opencode/h35-metadata-all.log (33/33; ntfs_ 14/14 with
+        CARVEX_REQUIRE_MKNTFS=1)
+Gate: cargo fmt --check and clippy -D warnings green; full gate
+        /tmp/opencode/h35-full-gate.log -> GATE GREEN (34 scenarios, 0
+        failures, 2 skipped X08/X17, golden G7 green, `fn_len.py` 0, release
+        suite 0 failures)
+Measurement: default scans unchanged (no NTFS metadata rows in golden D0);
+        FAT S-META exact/name counts unchanged and re-run after the fix
+        (/tmp/opencode/h35-fat-meta.out, /tmp/opencode/h35-fat-reuse.out:
+        contiguous exact/name 25/25, fragmented name 25/25, reused
+        overwritten 25/25, wrong-verified 0). NTFS metadata
+        names/offsets legitimately change because the buggy offset was in the
+        file name. No new JSON report keys; counts are in MetadataPassStats
+        and the METADATA text.
+Residual risk / next: records beyond the byte budget are reported, not
+        recovered; a multi-extent $ATTRIBUTE_LIST is still unsupported (A-09).
+```
+
+The warning names and the decision not to add JSON `stats` keys are recorded
+in `docs/DECISIONS.md` D-83.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 

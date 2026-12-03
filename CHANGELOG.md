@@ -58,6 +58,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-35: NTFS `--metadata` record provenance now follows the `$MFT` runlist
+  instead of reporting the volume start plus the record's offset inside the
+  MFT; `offset`, `lba`, output names and the physical provenance fallback are
+  correct on every NTFS volume. The scan is bounded by the `$MFT` size and the
+  byte budget rather than `max_entries`, so records beyond 4,096 are examined.
+  Read/fixup failures emit `METADATA_MFT_SKIPPED`, records beyond the byte
+  budget emit `METADATA_MFT_LIMIT` (both exit 3), and the `METADATA` summary
+  reports `$MFT records: X scanned, Y skipped, Z unscanned`. No JSON `stats`
+  key or default-scan output changed; FAT recovery is unchanged.
 - H-26: `review_repro.py` scenario X17 no longer fails the gate when `qemu-img`
   is installed; the deterministic Rust regression remains authoritative. Skip
   counts are reported as `N skipped`, and `CARVEX_REQUIRE_IMAGES=1` passes
