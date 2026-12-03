@@ -514,20 +514,40 @@ The additive JSON fields are `original_name`, `mtime`, `contiguous_assumed`,
 is emitted only when the flag is present. Schema 1 strips all six fields and
 the CSV header is unchanged. Stable warnings are `METADATA`,
 `METADATA_PARSE_FAILED`, `METADATA_UNSUPPORTED`, `METADATA_TIME_LIMIT`,
-`METADATA_CANDIDATE_LIMIT`, `METADATA_MEMORY_LIMIT` and
-`METADATA_VERIFIED_ONLY`. `METADATA_TIME_LIMIT`, `METADATA_PARSE_FAILED`,
-`METADATA_MEMORY_LIMIT` and `METADATA_CANDIDATE_LIMIT` are in the exit-3
-incomplete set because they indicate dropped evidence.
+`METADATA_CANDIDATE_LIMIT`, `METADATA_MEMORY_LIMIT`,
+`METADATA_VERIFIED_ONLY`, `METADATA_MFT_SKIPPED` and `METADATA_MFT_LIMIT`.
+`METADATA_TIME_LIMIT`, `METADATA_PARSE_FAILED`, `METADATA_MEMORY_LIMIT`,
+`METADATA_CANDIDATE_LIMIT`, `METADATA_MFT_SKIPPED` and
+`METADATA_MFT_LIMIT` are in the exit-3 incomplete set because they indicate
+dropped evidence.
+
+NTFS record provenance is physical, not index-based (H-35). For record `i` the
+pass maps byte `i × record_size` through the parsed `$MFT` runlist to the
+volume offset of the run that owns it; `offset`, `lba`, the output file name
+and the physical fallback all use that mapping. A record in a sparse or
+unmapped run gets no physical offset instead of a false one. The scan bound is
+`min($MFT data_size / record_size, max_mft_scan_bytes / record_size)`, so a
+grown `$MFT` is no longer truncated at `max_entries`; `max_entries` bounds
+emitted entries only, as it already did on FAT. Records beyond the byte budget
+are counted as unscanned and reported with `METADATA_MFT_LIMIT`; a record with
+a `FILE` signature that cannot be read or fails its update-sequence fixup is
+counted as skipped and reported with `METADATA_MFT_SKIPPED`. Zeroed or unused
+`$MFT` slots are not damage and produce neither warning. The counts are
+appended to the existing `METADATA` summary text (`; NTFS $MFT records: X
+scanned, Y skipped, Z unscanned`) rather than new JSON keys, so the report
+schema and exact-key default-report contract are unchanged. FAT recovery is
+unaffected.
 
 The acceptance run in `bench/results/h28_h29_metadata.txt` used 100 synthetic
 FAT32 trials from the frozen corpus (deleted JPEG/PNG/PDF) — 100/100 exact,
 Wilson 95% [0.963, 1.000] — and 10 `mkntfs` trials with a deleted JPEG — 10/10
-exact, Wilson 95% [0.722, 1.000]. `tests/metadata.rs` additionally covers a
-22 tests covering a 10,000-case runlist round-trip property with negative
-offsets and sparse runs, fixup mismatch, hostile records, deleted/out-of-order
-LFN slots and checksum failure, deleted files in live subdirectories,
-reallocated clusters, CLI filters/bounds, manifest coverage and an unchanged
-default report. The `fat32_dir` and `ntfs_deleted_mft` fuzz targets
+exact, Wilson 95% [0.722, 1.000]. `tests/metadata.rs` additionally covers 33
+tests: a 10,000-case runlist round-trip property with negative offsets and
+sparse runs, fixup mismatch, hostile records, deleted/out-of-order LFN slots
+and checksum failure, deleted files in live subdirectories, reallocated
+clusters, CLI filters/bounds, manifest coverage, an unchanged default report,
+and the H-35 physical-offset, second-run, 5,000-record coverage and
+torn-fixup cases. The `fat32_dir` and `ntfs_deleted_mft` fuzz targets
 exercise both parsers on hostile bytes. Golden D0, default reports and frozen
 benchmark metrics are unchanged.
 

@@ -865,6 +865,123 @@ fn mkntfs_volume_with_deleted_record_is_recovered() {
     );
 }
 
+#[test]
+#[cfg_attr(
+    not(carvex_has_mkntfs),
+    ignore = "H-35: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+)]
+fn ntfs_deleted_record_reports_physical_mft_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = mkntfs_image(dir.path());
+    let (_cluster, record, mft_off, _) = ntfs_geometry(&image);
+    let payload = png_1x1();
+    let attrs = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x30, &file_name_value("offset.png")),
+        resident_attr(0x80, &payload),
+    ];
+    let index = 8u64;
+    let rec = mft_record(7, &attrs, false);
+    let offset = usize::try_from(mft_off + index * record).unwrap();
+    image[offset..offset + rec.len()].copy_from_slice(&rec);
+    let scan = ntfs_scan(dir.path(), &image);
+    let row = row_by_hash(&scan.report, &sha256(&payload));
+    let expected = mft_off + index * record;
+    assert_eq!(row["offset"].as_u64().unwrap(), expected);
+    assert_eq!(row["lba"].as_u64().unwrap(), expected / 512);
+}
+
+#[test]
+fn ntfs_record_in_second_mft_run_reports_that_run_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image =
+        synthetic_ntfs_image_with(&encode_runlist(&[(8, Some(4)), (8, Some(96))]), 64, 8 << 20);
+    let payload = png_1x1();
+    let attrs = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x30, &file_name_value("second-run.png")),
+        resident_attr(0x80, &payload),
+    ];
+    // Records 0..31 live in the first run; record 40 is in the second run.
+    let index = 40usize;
+    let expected = (100 * CLUSTER + (index - 32) * 1024) as u64;
+    insert_record_at(
+        &mut image,
+        usize::try_from(expected).unwrap(),
+        &attrs,
+        false,
+    );
+    let (results, stats, _) = direct_metadata_pass(&image, dir.path(), |_| {});
+    let result = results
+        .iter()
+        .find(|r| r.file.sha256 == sha256(&payload))
+        .unwrap_or_else(|| panic!("no second-run record"));
+    assert_eq!(result.file.offset, expected);
+    assert_eq!(result.file.lba, expected / 512);
+    assert_eq!(stats.mft_skipped, 0);
+}
+
+#[test]
+fn ntfs_mft_scan_is_not_capped_at_4096_records() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1280 clusters at 4 KiB = 5,242,880 bytes, enough for 5,000 1 KiB records.
+    let mut image = synthetic_ntfs_image_with(&[0x12, 0x00, 0x05, 0x04], 5_000, 8 << 20);
+    let payload = png_1x1();
+    let attrs = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x30, &file_name_value("late-record.png")),
+        resident_attr(0x80, &payload),
+    ];
+    let index = 4_500usize;
+    let offset = 4 * CLUSTER + index * 1024;
+    insert_record_at(&mut image, offset, &attrs, false);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |_| {});
+    assert!(
+        results.iter().any(|r| r.file.sha256 == sha256(&payload)),
+        "record 4500 was not examined"
+    );
+    assert_eq!(stats.mft_unscanned, 0);
+    assert!(warnings.iter().all(|w| w.code != "METADATA_MFT_LIMIT"));
+}
+
+#[test]
+fn ntfs_mft_scan_bound_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image_with(&[0x12, 0x00, 0x05, 0x04], 5_000, 8 << 20);
+    let payload = png_1x1();
+    let attrs = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x30, &file_name_value("bounded.png")),
+        resident_attr(0x80, &payload),
+    ];
+    let index = 100usize;
+    insert_record_at(&mut image, 4 * CLUSTER + index * 1024, &attrs, false);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        // 200 KiB / 1 KiB records: scan records 0..199 only.
+        opts.max_memory = 200 * 1024;
+    });
+    assert!(results.iter().any(|r| r.file.sha256 == sha256(&payload)));
+    assert_eq!(stats.mft_unscanned, 4_800);
+    assert!(warnings.iter().any(|w| w.code == "METADATA_MFT_LIMIT"));
+}
+
+#[test]
+fn ntfs_torn_fixup_record_increments_the_skipped_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image();
+    let payload = png_1x1();
+    let attrs = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x30, &file_name_value("torn.png")),
+        resident_attr(0x80, &payload),
+    ];
+    insert_mft_record(&mut image, 13, &attrs, true);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |_| {});
+    assert!(results.iter().all(|r| r.file.sha256 != sha256(&payload)));
+    assert_eq!(stats.mft_skipped, 1);
+    assert!(warnings.iter().any(|w| w.code == "METADATA_MFT_SKIPPED"));
+}
+
 fn encode_runlist(runs: &[(u64, Option<i64>)]) -> Vec<u8> {
     let mut out = Vec::new();
     for (clusters, delta) in runs {
@@ -917,12 +1034,18 @@ fn direct_metadata_pass(
 /// exercised on every runner. `$MFT` lives at LCN 4 and record 6 holds a
 /// resident `$Bitmap`; records 8-10 are real deleted-record fixtures.
 fn synthetic_ntfs_image() -> Vec<u8> {
+    synthetic_ntfs_image_with(&runlist(4, 4), 16, 8 * 1024 * 1024)
+}
+
+/// Synthetic NTFS volume with a caller-supplied `$MFT` runlist and size.
+///
+/// The first run must start at LCN 4 (the boot sector pins that LCN).  Records
+/// are 1 KiB and the cluster size is 4 KiB.
+fn synthetic_ntfs_image_with(runs: &[u8], records: usize, image_len: usize) -> Vec<u8> {
     const RECORD: usize = 1024;
     const MFT_LCN: usize = 4;
-    const MFT_RECORDS: usize = 16;
-    const IMAGE_LEN: usize = 8 * 1024 * 1024;
 
-    let mut image = vec![0u8; IMAGE_LEN];
+    let mut image = vec![0u8; image_len];
     let boot = &mut image[..512];
     boot[0..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
     boot[3..11].copy_from_slice(b"NTFS    ");
@@ -932,7 +1055,7 @@ fn synthetic_ntfs_image() -> Vec<u8> {
     le16_mut(boot, 0x18, 63);
     le16_mut(boot, 0x1A, 255);
     le32_mut(boot, 0x20, 0);
-    le64_mut(boot, 0x28, (IMAGE_LEN / 512 - 1) as u64);
+    le64_mut(boot, 0x28, (image_len / 512 - 1) as u64);
     le64_mut(boot, 0x30, MFT_LCN as u64);
     le64_mut(boot, 0x38, (MFT_LCN + 1) as u64);
     boot[0x40] = 0xF6; // negative clusters-per-record: 1 KiB records
@@ -944,18 +1067,14 @@ fn synthetic_ntfs_image() -> Vec<u8> {
         &[
             resident_attr(0x10, &standard_info()),
             resident_attr(0x30, &file_name_value("$MFT")),
-            nonresident_attr(
-                0x80,
-                &runlist(4, MFT_LCN as i8),
-                (MFT_RECORDS * RECORD) as u64,
-                0,
-            ),
+            nonresident_attr(0x80, runs, (records * RECORD) as u64, 0),
         ],
         false,
     );
-    let bitmap_len = (IMAGE_LEN / CLUSTER).div_ceil(8);
+    let bitmap_len = (image_len / CLUSTER).div_ceil(8);
     let mut bitmap = vec![0u8; bitmap_len];
-    for cluster in MFT_LCN..MFT_LCN + 4 {
+    let mft_clusters = (records * RECORD).div_ceil(CLUSTER);
+    for cluster in MFT_LCN..MFT_LCN + mft_clusters {
         if let Some(byte) = bitmap.get_mut(cluster / 8) {
             *byte |= 1u8 << (cluster % 8);
         }
@@ -979,11 +1098,15 @@ fn synthetic_ntfs_image() -> Vec<u8> {
     image
 }
 
-fn insert_mft_record(image: &mut [u8], index: usize, attrs: &[Vec<u8>], broken_fixup: bool) {
+fn insert_record_at(image: &mut [u8], offset: usize, attrs: &[Vec<u8>], broken_fixup: bool) {
     const RECORD: usize = 1024;
     let rec = mft_record(5, attrs, broken_fixup);
-    let offset = 4 * CLUSTER + index * RECORD;
     image[offset..offset + RECORD].copy_from_slice(&rec);
+}
+
+fn insert_mft_record(image: &mut [u8], index: usize, attrs: &[Vec<u8>], broken_fixup: bool) {
+    const RECORD: usize = 1024;
+    insert_record_at(image, 4 * CLUSTER + index * RECORD, attrs, broken_fixup);
 }
 
 #[test]

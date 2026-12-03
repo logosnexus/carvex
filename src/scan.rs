@@ -968,6 +968,8 @@ impl Warning {
                 | "METADATA_PARSE_FAILED"
                 | "METADATA_MEMORY_LIMIT"
                 | "METADATA_CANDIDATE_LIMIT"
+                | "METADATA_MFT_SKIPPED"
+                | "METADATA_MFT_LIMIT"
         )
     }
 }
@@ -5379,6 +5381,12 @@ pub struct MetadataPassStats {
     pub candidate_limited: bool,
     /// True when `--max-output` stopped the pass.
     pub output_limited: bool,
+    /// H-35: NTFS `$MFT` records examined.
+    pub mft_scanned: usize,
+    /// H-35: NTFS records skipped by a read error or fixup mismatch.
+    pub mft_skipped: usize,
+    /// H-35: NTFS records beyond the `$MFT` scan bound.
+    pub mft_unscanned: u64,
 }
 
 /// One metadata result, either a new row or additive fields for an existing one.
@@ -5616,7 +5624,39 @@ fn deleted_entries_for_volume(
     match catch_unwind(AssertUnwindSafe(|| {
         fsx::deleted_entries(&volume_ctx, ctx.limits)
     })) {
-        Ok(Ok(entries)) => Some(entries),
+        Ok(Ok(deleted)) => {
+            state.stats.mft_scanned = state
+                .stats
+                .mft_scanned
+                .saturating_add(deleted.scan.mft_scanned);
+            if deleted.scan.mft_skipped > 0 {
+                state.stats.mft_skipped = state
+                    .stats
+                    .mft_skipped
+                    .saturating_add(deleted.scan.mft_skipped);
+                state.warnings.push(Warning::new(
+                    "METADATA_MFT_SKIPPED",
+                    format!(
+                        "NTFS $MFT record scan skipped {} damaged record(s) with a fixup or read error",
+                        deleted.scan.mft_skipped
+                    ),
+                ));
+            }
+            if deleted.scan.mft_unscanned > 0 {
+                state.stats.mft_unscanned = state
+                    .stats
+                    .mft_unscanned
+                    .saturating_add(deleted.scan.mft_unscanned);
+                state.warnings.push(Warning::new(
+                    "METADATA_MFT_LIMIT",
+                    format!(
+                        "NTFS $MFT record scan examined {} record(s) and left {} unscanned at the byte budget",
+                        deleted.scan.mft_scanned, deleted.scan.mft_unscanned
+                    ),
+                ));
+            }
+            Some(deleted.entries)
+        }
         Ok(Err(_)) => {
             state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
             None

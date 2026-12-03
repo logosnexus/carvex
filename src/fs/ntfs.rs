@@ -1,7 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 use super::{
-    fat32::SliceSource, sanitize_name, DeletedEntry, FsInfo, FsKind, MetadataLimits, MetadataPiece,
-    MetadataPieceKind, VolumeCtx,
+    fat32::SliceSource, sanitize_name, DeletedEntries, DeletedEntry, FsInfo, FsKind,
+    MetadataLimits, MetadataPiece, MetadataPieceKind, MetadataScanStats, VolumeCtx,
 };
 use crate::io::{read_vec_at, ImageSource};
 use crate::signatures::FileType;
@@ -18,6 +18,7 @@ struct Run {
 
 #[derive(Debug, Clone)]
 struct DataAttr {
+    type_id: u32,
     runs: Vec<Run>,
     data_size: u64,
     resident: Option<Vec<u8>>,
@@ -424,6 +425,7 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
                     .context("NTFS: resident $DATA outside record")?
                     .to_vec();
                 out.push(DataAttr {
+                    type_id,
                     runs: Vec::new(),
                     data_size: value_len as u64,
                     resident: Some(value),
@@ -443,6 +445,7 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
                     r.vcn = r.vcn.saturating_add(start_vcn);
                 }
                 out.push(DataAttr {
+                    type_id,
                     runs,
                     data_size,
                     resident: None,
@@ -462,6 +465,7 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
                     .context("NTFS: volume label outside record")?
                     .to_vec();
                 out.push(DataAttr {
+                    type_id,
                     runs: Vec::new(),
                     data_size: value_len as u64,
                     resident: Some(value),
@@ -476,7 +480,9 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
 /// Pick the (first) unnamed $DATA attribute. Multiple extents are not merged here;
 /// small/forensic images normally keep $MFT in a single attribute.
 fn pick_data(attrs: &[DataAttr]) -> Option<&DataAttr> {
-    attrs.iter().find(|a| a.data_size > 0 || !a.runs.is_empty())
+    attrs
+        .iter()
+        .find(|a| a.type_id == 0x80 && (a.data_size > 0 || !a.runs.is_empty()))
 }
 
 /// Bounded runlist parser entry point for regression/property tests.
@@ -641,12 +647,44 @@ impl NtfsCtx<'_> {
     }
 
     fn read_record(&self, mft_runs: &[Run], record_no: u64, record_size: u64) -> Result<Vec<u8>> {
+        let mut rec = self.read_record_raw(mft_runs, record_no, record_size)?;
+        apply_fixup(&mut rec, self.bytes_per_sector)?;
+        Ok(rec)
+    }
+
+    fn read_record_raw(
+        &self,
+        mft_runs: &[Run],
+        record_no: u64,
+        record_size: u64,
+    ) -> Result<Vec<u8>> {
         let byte_off = record_no
             .checked_mul(record_size)
             .context("NTFS: MFT record offset overflow")?;
-        let mut rec = self.read_logical(mft_runs, byte_off, record_size)?;
-        apply_fixup(&mut rec, self.bytes_per_sector)?;
-        Ok(rec)
+        self.read_logical(mft_runs, byte_off, record_size)
+    }
+
+    /// Physical image offset of one `$MFT` byte, following the runlist.
+    ///
+    /// Returns `None` for a sparse run or a byte outside every run.  Record
+    /// provenance must use this mapping; the record index alone is not a
+    /// physical offset (H-35).
+    fn record_physical(&self, mft_runs: &[Run], byte_off: u64) -> Option<u64> {
+        for run in mft_runs {
+            let run_start = run.vcn.checked_mul(self.cluster_size)?;
+            let run_bytes = run.clusters.checked_mul(self.cluster_size)?;
+            let run_end = run_start.checked_add(run_bytes)?;
+            if byte_off < run_start || byte_off >= run_end {
+                continue;
+            }
+            let lcn = run.lcn?;
+            let within = byte_off.checked_sub(run_start)?;
+            return self
+                .volume_offset
+                .checked_add(lcn.checked_mul(self.cluster_size)?)?
+                .checked_add(within);
+        }
+        None
     }
 
     fn read_volume_label(&self, mft_runs: &[Run], record_size: u64) -> Result<Option<String>> {
@@ -1088,7 +1126,7 @@ pub fn deleted_entries(
     ctx: &VolumeCtx<'_>,
     boot: &[u8],
     limits: &MetadataLimits,
-) -> Result<Vec<DeletedEntry>> {
+) -> Result<DeletedEntries> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
     let ntfs = NtfsCtx {
         source: ctx.source,
@@ -1106,24 +1144,37 @@ pub fn deleted_entries(
     let mft_attrs = parse_attrs(&rec0)?;
     let mft_data = pick_data(&mft_attrs).context("NTFS: $MFT has no unnamed $DATA attribute")?;
     let mft_runs = mft_data.runs.clone();
-    let count = mft_data
+    let total_records = mft_data
         .data_size
         .checked_div(geom.record_size)
-        .unwrap_or(0)
-        .min(limits.max_mft_scan_bytes / geom.record_size.max(1))
-        .min(limits.max_entries as u64);
+        .unwrap_or(0);
+    // H-35: `max_entries` bounds emitted entries only.  The scan itself is
+    // bounded by the size of `$MFT` and the byte budget, and every record left
+    // unscanned is reported instead of disappearing silently.
+    let scan_records = total_records.min(limits.max_mft_scan_bytes / geom.record_size.max(1));
+    let mut scan = MetadataScanStats {
+        mft_unscanned: total_records.saturating_sub(scan_records),
+        ..MetadataScanStats::default()
+    };
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
     let bitmap = read_volume_bitmap(&ntfs, &mft_runs, &geom, limits).unwrap_or_default();
     let mut out = Vec::new();
 
-    for index in 0..count {
+    for index in 0..scan_records {
         if out.len() >= limits.max_entries {
             break;
         }
-        let Ok(rec) = ntfs.read_record(&mft_runs, index, geom.record_size) else {
+        scan.mft_scanned = scan.mft_scanned.saturating_add(1);
+        let Ok(mut rec) = ntfs.read_record_raw(&mft_runs, index, geom.record_size) else {
+            scan.mft_skipped = scan.mft_skipped.saturating_add(1);
             continue;
         };
         if rec.get(0..4) != Some(b"FILE") {
+            // Unused/zeroed MFT slots are not damaged records.
+            continue;
+        }
+        if apply_fixup(&mut rec, geom.bps).is_err() {
+            scan.mft_skipped = scan.mft_skipped.saturating_add(1);
             continue;
         }
         if u16_at(&rec, 0x10).unwrap_or(0) == 0 {
@@ -1139,16 +1190,13 @@ pub fn deleted_entries(
             continue;
         };
         let seq = u16_at(&rec, 0x10).unwrap_or(0);
-        let record_phys = ctx
-            .offset
-            .checked_add(index.saturating_mul(geom.record_size))
-            .unwrap_or(ctx.offset);
+        let record_phys = ntfs.record_physical(&mft_runs, index.saturating_mul(geom.record_size));
         let meta = ntfs_record_meta(&NtfsRecordMetaCtx {
             attrs: &attrs,
             data,
             geom: &geom,
             limits,
-            count,
+            count: total_records,
             seq,
         });
         let unsupported = meta.unsupported;
@@ -1157,7 +1205,7 @@ pub fn deleted_entries(
         entry.mtime = meta.mtime;
         entry.notes = meta.notes;
         entry.unsupported = unsupported;
-        entry.record_offset = Some(record_phys);
+        entry.record_offset = record_phys;
 
         if let Some(bytes) = &data.resident {
             if let Some(entry) = ntfs_resident_entry(limits, bytes, unsupported, entry) {
@@ -1189,7 +1237,7 @@ pub fn deleted_entries(
         }
         out.push(entry);
     }
-    Ok(out)
+    Ok(DeletedEntries { entries: out, scan })
 }
 
 /// Bounded parser entry point for the `ntfs_deleted_mft` fuzz target.
@@ -1207,7 +1255,9 @@ pub fn deleted_entries_fuzz(
         partition_index: None,
         partition_type: None,
     };
-    deleted_entries(&ctx, boot, limits).unwrap_or_default()
+    deleted_entries(&ctx, boot, limits)
+        .map(|deleted| deleted.entries)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

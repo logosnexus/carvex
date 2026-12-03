@@ -1728,3 +1728,39 @@ decision, and the consequences.
 - **Consequences:** no production recovery path, CLI flag, report field or
   default changes; golden D0 and G8 are unaffected. The repository's n = 10
   recall claim remains [REPORTED]; these tests do not enlarge that corpus.
+
+## D-83. NTFS record provenance and `$MFT` coverage are explicit (H-35, 2026-12-02)
+
+- **Context:** the deleted-record scan reported `ctx.offset + index *
+  record_size`, i.e. the volume start plus the offset inside `$MFT`, never the
+  `$MFT` start or its runlist. On a `mkntfs` volume whose `$MFT` starts at LCN 4
+  a record at index 8 was reported at 8,192 instead of 24,576, and that value
+  feeds `offset`, `lba`, the output file name and the physical provenance
+  fallback. The same loop also capped the *scan* at `max_entries` (4,096), so
+  later records were never examined, and it silently dropped read/fixup
+  failures.
+- **Decision:** map record byte `i * record_size` through the parsed `$MFT`
+  runlist (volume offset + LCN × cluster size + within-run offset). A sparse or
+  unmapped record yields no physical offset rather than a false one. The scan
+  bound is `min($MFT data_size / record_size, max_mft_scan_bytes /
+  record_size)`; `max_entries` now bounds **emitted** entries only, matching
+  FAT. Records left beyond the byte budget are counted as `mft_unscanned` and
+  reported with `METADATA_MFT_LIMIT`; a `FILE` record with a read error or
+  update-sequence mismatch is counted as `mft_skipped` and reported with
+  `METADATA_MFT_SKIPPED`. Both codes are in the exit-3 incomplete set. Zeroed
+  or unused `$MFT` slots are not damage and stay silent. `pick_data` now
+  filters on attribute type `0x80` so a non-`$DATA` attribute cannot be
+  mistaken for the `$MFT` stream.
+- **Counters:** the counts live in `MetadataPassStats` and in the existing
+  `METADATA` summary text (`; NTFS $MFT records: X scanned, Y skipped, Z
+  unscanned`). No JSON `stats` key was added: the report schema and the
+  exact-key default-report tests stay unchanged, and a FAT run emits no suffix.
+- **Evidence:** `tests/metadata.rs` covers the A.5 probe (8,192 → 24,576 and
+  LBA 16 → 48), a second `$MFT` run (417,792/LBA 816), a 5,000-record `$MFT`
+  with record 4,500 emitted, a 200 KiB scan bound (4,800 unscanned), and a torn
+  fixup (1 skipped). Red evidence is `/tmp/opencode/h35-red-evidence.log`; the
+  green suite is `/tmp/opencode/h35-metadata-all.log` (33/33).
+- **Consequences:** no default-scan change, no new CLI flag, no report-schema
+  change, and no golden D0 change (D0 has no NTFS metadata rows). FAT `S-META`
+  exact/name counts are unchanged. NTFS metadata file names and `offset`/`lba`
+  values change by design because the old values were wrong.
