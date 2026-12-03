@@ -24,6 +24,41 @@
 | Validation tools | `actionlint 1.7.12`, `cargo-fuzz 0.13.2` with `nightly 1.102.0-nightly`, `cargo-llvm-cov 0.9.1`; `qpdf 12.4.2`, `ewfacquire`/`ewfexport`/`ewfverify` 20140816-2+b2 now installed |
 | Missing | `pdftoppm`, `qemu-img`, a real Windows runner (Wine 10.0 available for packaged `.exe`) |
 
+### H0 — round-2 harness archive and X17 runner fix (2026-12-02)
+
+The external round-2 revision for `b54d722` was copied verbatim in two parts:
+`docs/harness-b54d722.md` (SHA-256
+`29fe2dc64310d622f0d827c7c7cfb6be802b3078376d21997957b7be559911c1`) and
+`docs/addition-harness-b54d722.md` (SHA-256
+`9c7fd2b6a60c6f70d736941a0e1f08ef8306fb0b1c2f9d123f70b4de28e4b029`).
+The base revision carries H-01…H-33 and the earlier eight-item Part P; the
+addition carries the twelve-item Part R (H-34…H-45) and its Phase H6 order.
+For this round the addition is authoritative for H-34…H-45; the base remains
+authoritative for H0–H5. The repository root `harness.md` was not changed.
+
+```text
+Task: H0 / H-26 — an installed qemu-img must not fail the review runner
+Change: scripts/review_repro.py (X17 returns pass when the tool exists; summary
+        reports "N skipped"), scripts/test_review_repro.py (new), scripts/gate.sh
+        (runner unit test; --require-all under LAZARE_REQUIRE_IMAGES=1),
+        docs/harness-b54d722.md, docs/addition-harness-b54d722.md, CHANGELOG.md,
+        docs/PROGRESS.md
+New tests: scripts/test_review_repro.py — X17 with a stub qemu-img; two missing
+        fixtures are skips; --require-all promotes skips; a real failure still
+        fails; an XPASS still fails
+Evidence: red /tmp/opencode/h26-red.log (2 failures: X17 returned a non-empty
+        string; summary omitted "2 skipped") -> green
+        /tmp/opencode/h26-green.log (5/5 unittest cases)
+Gate: python3 scripts/test_review_repro.py 5/5; review_repro with no images and
+        no qemu-img -> 34 scenarios, 0 failures, 0 XPASS, 5 skipped; with a stub
+        qemu-img -> X17 PASS, 34 scenarios, 0 failures, 0 XPASS, 4 skipped.
+        The A.5 baseline and full gate are recorded in the H0 baseline row.
+Measurement: no product behaviour or performance change; the X17 check remains
+        covered by the deterministic Rust VMDK regression test.
+Residual risk / next: the Python X17 scenario still does not execute a VMDK
+        check itself; that is unchanged and the Rust test is authoritative.
+```
+
 ### H0 verification — `harness-30beaa3` (2026-11-28)
 
 The external revision for `30beaa3` was copied verbatim to
