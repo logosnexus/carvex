@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
 > Last updated: 2026-12-02 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35; earlier rows are dated records). Every status below
+> Part R H-35/H-34; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -107,6 +107,10 @@ Deviations and Q9 disposition:
 - Row 18 contradicts A.5: the 10⁶-`endobj` input does not take 0.04 s; it was
   still running after 600 s, and 10 k→200 k scales ≈8× per 4× size. This is
   recorded as the measured H-44 baseline rather than a regression against A.5.
+- Row 10 is the A.5 *before* value; it was measured before H-34. H-34 changes
+  the same probe to report finished bytes (< `image_size`) with a matching
+  throughput; the `TIME_LIMIT`, `nondeterministic_stop` and exit-3 contract
+  is unchanged.
 - Row 11 is the A.5 *before* value; H-35 changes it to 24,576/LBA 48 by design.
   FAT `--metadata` rows (rows 1–2) are unchanged.
 
@@ -150,6 +154,40 @@ Residual risk / next: records beyond the byte budget are reported, not
 
 The warning names and the decision not to add JSON `stats` keys are recorded
 in `docs/DECISIONS.md` D-83.
+
+### Part R H-34 — time-budget coverage accounting (2026-12-02)
+
+```text
+Task: H-34 — an expired --time-budget (or SIGINT) must not report full scan
+        coverage
+Change: src/scan.rs — scan_throughput takes the `Stop` controller and treats
+        the scan pass as stopped when `stop.interrupted() || stop.expired()`;
+        bytes_scanned is the sum of finished scan tasks (min with the planned
+        bytes) and throughput is bytes_scanned / elapsed. A run whose scan
+        pass completed keeps full coverage even if a later stage stops.
+New tests: tests/work_budgets.rs — SlowSource (sleep per read) proves
+        `time_budget_reports_only_finished_scan_bytes`; a 512 KiB JPEG run
+        proves `completed_scan_keeps_full_coverage`; tests/time_budget_cli.rs
+        — the A.5 SIGSTOP/SIGCONT probe on a 4 GiB sparse image with
+        `--time-budget 1`, asserting TIME_LIMIT, bytes_scanned < image_size
+        and throughput == bytes_scanned / duration.
+Evidence: red /tmp/opencode/h34-red-lib.log (8388608 of 8388608 claimed) and
+        /tmp/opencode/h34-red-cli.log (4294967296 of 4294967296 claimed),
+        both with the old call site -> green /tmp/opencode/h34-green-lib.log
+        (6/6) and /tmp/opencode/h34-green-cli.log (1/1).
+Gate: cargo fmt --check and clippy -D warnings green; full gate
+        /tmp/opencode/h34-full-gate.log -> GATE GREEN (34 scenarios, 0
+        failures, 2 skipped X08/X17, golden G7 8/8, 0 failed tests, fn_len 0)
+Measurement: no default-scan change; a normal run completes the scan pass and
+        keeps bytes_scanned == image_size (G7/golden D0 unchanged). No new
+        report key; the existing fields carry the distinction.
+Residual risk / next: scan_progress counts finished 64 KiB tasks, so the last
+        in-flight chunk is reported as unscanned rather than guessed; this is
+        the intended conservative lower bound.
+```
+
+The decision, including why no additive key was added, is D-84 in
+`docs/DECISIONS.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
