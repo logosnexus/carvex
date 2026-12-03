@@ -1765,14 +1765,18 @@ fn finish_scan_warnings(
 
 fn scan_throughput(
     t0: Instant,
-    interrupted: bool,
+    stop: &Stop,
     scan_progress: &Progress,
     total_to_scan: u64,
 ) -> (Duration, u64, f64) {
     let elapsed = t0.elapsed();
-    // For an interrupted run, report only finished scan tasks; an in-flight
-    // chunk is a lower bound rather than claiming the whole image was read.
-    let bytes_scanned = if interrupted {
+    // A SIGINT or an expired wall-clock budget can stop the scan pass. Report
+    // only finished scan tasks in that case; an in-flight chunk is a lower
+    // bound rather than claiming the whole image was read (H-34). A run that
+    // completes the scan pass still reports full coverage even if a later
+    // stage (carving, fragment recovery, writing) is cut short.
+    let stopped_early = stop.interrupted() || stop.expired();
+    let bytes_scanned = if stopped_early {
         scan_progress
             .done
             .load(Ordering::Relaxed)
@@ -1967,7 +1971,7 @@ pub fn run_scan(
         &mut warnings,
     );
     let (elapsed, bytes_scanned, throughput) =
-        scan_throughput(t0, interrupted, &scan_progress, plan.bytes_in_extents);
+        scan_throughput(t0, &stop, &scan_progress, plan.bytes_in_extents);
     let input_info = build_input_info(image, image_len, image_identity, ctx);
     if input_info.unchanged == Some(false) {
         warnings.push(Warning::new(
