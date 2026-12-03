@@ -1150,12 +1150,20 @@ fn merge_metadata_report(
     report.stats.carved = report.stats.carved.saturating_add(stats.added);
     report.stats.bytes_written = report.stats.bytes_written.saturating_add(added_bytes);
     report.warnings.extend(warnings);
+    let mft = if stats.mft_scanned == 0 && stats.mft_skipped == 0 && stats.mft_unscanned == 0 {
+        String::new()
+    } else {
+        format!(
+            "; NTFS $MFT records: {} scanned, {} skipped, {} unscanned",
+            stats.mft_scanned, stats.mft_skipped, stats.mft_unscanned
+        )
+    };
     report.warnings.push(Warning::new(
         "METADATA",
         format!(
             "deleted-metadata pass examined {} candidate(s), added {} file(s), \
-             annotated {} existing row(s) and suppressed {} duplicate(s)",
-            stats.candidates, stats.added, stats.attached, stats.duplicates
+             annotated {} existing row(s) and suppressed {} duplicate(s){}",
+            stats.candidates, stats.added, stats.attached, stats.duplicates, mft
         ),
     ));
 }

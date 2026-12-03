@@ -181,13 +181,40 @@ pub(crate) fn sanitize_name(raw: &str, limit: usize) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// Coverage counters for the NTFS `$MFT` scan (H-35).
+///
+/// FAT32 recovery leaves these at zero.  `mft_unscanned` counts records that
+/// exist in `$MFT` but fall beyond `max_mft_scan_bytes`; `mft_skipped` counts
+/// records that looked like real MFT records but could not be read or fixed up.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MetadataScanStats {
+    /// Records examined by the NTFS deleted-record scan.
+    pub mft_scanned: usize,
+    /// Records with a read error or update-sequence (fixup) mismatch.
+    pub mft_skipped: usize,
+    /// Records beyond the `$MFT` scan bound.
+    pub mft_unscanned: u64,
+}
+
+/// Deleted entries plus the coverage counters of the scan that found them.
+#[derive(Debug, Default, Clone)]
+pub struct DeletedEntries {
+    /// Recovered candidates.
+    pub entries: Vec<DeletedEntry>,
+    /// NTFS `$MFT` coverage counters (zero for FAT32).
+    pub scan: MetadataScanStats,
+}
+
 /// Dispatch metadata recovery for a selected volume.
-pub fn deleted_entries(ctx: &VolumeCtx<'_>, limits: &MetadataLimits) -> Result<Vec<DeletedEntry>> {
+pub fn deleted_entries(ctx: &VolumeCtx<'_>, limits: &MetadataLimits) -> Result<DeletedEntries> {
     let boot = ctx.read_vec(ctx.offset, 512)?;
     if boot.get(3..7) == Some(b"NTFS") {
         ntfs::deleted_entries(ctx, &boot, limits)
     } else {
-        fat32::deleted_entries(ctx, &boot, limits)
+        fat32::deleted_entries(ctx, &boot, limits).map(|entries| DeletedEntries {
+            entries,
+            scan: MetadataScanStats::default(),
+        })
     }
 }
 
