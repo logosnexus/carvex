@@ -1914,3 +1914,64 @@ decision, and the consequences.
   with the same N+3 region counts, and the 40 k / 20 k ratio falls from 4.19 to
   2.03. Peak memory holds one FAT copy per parsed volume instead of re-reading
   it; H-43's unreadable-metadata policy still governs every metadata read.
+
+## D-88. B-06 cost and memory are bounded without changing its joins (H-39, 2026-12-04)
+
+- **Context:** four B-06 (bifragment) costs, all only reachable with
+  `--fragment-recovery`. (1) `find_footers` collected every footer hit in the
+  image and truncated to `min(4 × max_frag_candidates, 8192)` only after
+  sorting, so a free area filled with repeated `IEND` chunks grew peak RSS
+  linearly: 158 / 287 / 541 MiB at 192 / 384 / 768 MiB against a 76–77 MiB
+  baseline, and `--max-memory 64M` did not bind. (2) `tail_window_plausible`
+  was a 32-byte read per footer × tail start and was never cached: one
+  truncated JPEG head in a random free area issued 7.8–8.5 M `pread64` and hit
+  `FRAGMENT_TIME_LIMIT`. (3) The kept-file re-read (`contiguous_range_has_gap`)
+  and the multi-footer probe had no stop check and no scan cap. (4) The join
+  enumeration had no wall-clock safety check, unlike the rest of the stage.
+- **Decision:** (1) `find_footers` keeps at most the `cap` smallest offsets per
+  type while scanning (an ordered append that stops a type once full), stops
+  reading chunks once every type is full, and charges the bounded lists to
+  `MemoryBudget`. The result is exactly sort-then-truncate, so the earliest
+  `cap` footers — the observable B-06 behaviour — are unchanged. The scan also
+  stops at a `scan_end` derived from the heads: a usable footer must sit inside
+  a head's `max_size + max_gap × cluster + max_size` window, which keeps sparse
+  multi-GiB volumes flat. (2) `gap_cluster_flags` now returns a third
+  `tail_plausible` vector derived from the same 32-byte prefix it already
+  reads (with one fallback read when the 64-byte filler sample crossed the
+  extent end), so the per-footer tail probe is an O(1) lookup instead of a
+  syscall. The flags are computed once per volume extent and shared by all
+  heads. (3) Filler-join enumeration keeps the best `max_frag_candidates`
+  joins in an exact `BinaryHeap<RankedJoin>` ordered by `join_rank`. For a
+  fixed tail `unexplained_gap = gap - matches` is monotone non-decreasing as
+  the cut moves backwards, so the scan stops once it exceeds the worst retained
+  rank; this is exactly equivalent to enumerating, sorting and truncating.
+  (4) `contiguous_range_has_multiple_footers` is capped at 16 MiB and
+  `contiguous_range_has_gap` at `cluster_size × 4096`, both with `stop.check()`.
+  (5) The inner loops check a per-run `frag_deadline`; a wall-clock stop still
+  sets `nondeterministic_stop` and work-unit counts remain authoritative.
+- **Non-decisions:** the head and join budgets are not split (no starvation was
+  measured; D-71/D-77 semantics stay), `--max-memory`, `--max-size`,
+  `--max-gap`, the footer `cap` and every B-06 scoring/threshold are unchanged.
+- **Evidence:** `scripts/h17_gap_matrix.py` on the pre-H39 and final binaries
+  is byte-identical after ignoring run metadata: zeros 3/3, random 0/3,
+  otherfile 2/3, 0 spliced stitches, same exits, warnings and file hashes in all
+  three gap classes (§A.4 B-06). *S-FOOTERMEM* `VmHWM`: pre 158 / 287 / 541 MiB
+  → post 92 / 93 / 93 MiB at 192 / 384 / 768 MiB (baseline 76 / 77 / 77), flat
+  across sizes and stable over three repeats at 192 MiB. *S-TAILPROBE* at
+  192 MiB and defaults: pre rc=3 after 41.7 s with `FRAGMENT_TIME_LIMIT`, post
+  rc=0 after 1.3–1.4 s with no warning and the identical output SHA-256
+  `8183a016…`; `pread64` under `strace -f -c` fell from >8.1 M (pre timed out
+  at 600 s) to 49,326. *P4 scale* (one head, 1 / 2 / 4 / 8 GiB): pre
+  3.66 / 6.02 / 11.89 / 23.52 s with `FRAGMENT_TIME_LIMIT` at 2 / 4 / 8 GiB;
+  post 1.31 / 2.04 / 3.15 / 5.67 s with no warning. Targeted
+  `fragment_recovery` is 11/11 and the new `scan.rs` unit tests cover the
+  footer bound, the cached tail flag and the top-K equivalence; the full
+  `scripts/gate.sh` is green.
+- **Consequences:** footer memory is now the bounded `cap` lists plus the
+  existing 16 MiB stitch allowance (the measured delta over the no-fragment
+  baseline is that allowance, ~1 MiB of footer state on top); the dominant
+  syscall disappears; sparse volumes no longer scan to the end for footers.
+  Every change is opt-in, so default scans, scores, output names, golden D0 and
+  `scripts/repro_xfail.txt` are unchanged. Both known-good B-06 oracles (the
+  Appendix-C fixtures and the A.4 gap matrix) report the same joins and hashes
+  as before.

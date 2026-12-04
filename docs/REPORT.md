@@ -428,6 +428,22 @@ it emits `FRAGMENT_TIME_LIMIT`, sets `nondeterministic_stop: true`, and also
 exits 3. Both paths write a partial report. Every probe and join is inside the
 H-10 panic boundary and the H-05/H-06 validator budgets.
 
+H-39 bounds the stage's cost without changing a single join. The footer index
+keeps only the earliest `min(4 × max-frag-candidates, 8192)` hits per type while
+scanning, charges them to `--max-memory`, and stops once every type is full or
+the remaining volume is past every head's usable window. The per-tail
+plausibility probe is cached once per cluster from the same 64-byte block read
+that classifies filler and headers, so it costs no extra syscall; the filler
+join pool keeps the best joins in an exact bounded heap and prunes a tail once
+its monotone unexplained gap can no longer enter. The kept-file gap sample and
+the multi-footer probe are capped and stop-checked. On the A.5 probes the footer
+peak is flat at 92–93 MiB across 192/384/768 MiB (was 158/287/541), the 192 MiB
+tail-probe case finishes in ≈1.3 s with no warning (was 41.7 s and
+`FRAGMENT_TIME_LIMIT`), and the sparse P4 case is 1.3/2.0/3.2/5.7 s at
+1/2/4/8 GiB (was 3.7/6.0/11.9/23.5 s with the limit hit at 2 GiB and above).
+The A.4 B-06 fixtures and `scripts/h17_gap_matrix.py` return byte-identical
+joins and hashes before and after.
+
 A join is emitted only when the authoritative `validity` is `verified`; the
 stage-1 lexical PDF exception is no longer accepted. Join buffers and accepted
 stitches are charged to the same `--max-memory` budget, so budget exhaustion

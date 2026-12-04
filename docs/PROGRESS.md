@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-12-03 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43/H-37; earlier rows are dated records). Every status below
+> Last updated: 2026-12-04 (H0 Appendix A.5 baseline on the `a40477f` build and
+> Part R H-35/H-34/H-36/H-43/H-37/H-39; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -379,6 +379,82 @@ the review-repro/X08b/X26 checks. G8 prints PERF GREEN; its informational
 
 The decision is D-87 in `docs/DECISIONS.md`; the report text is §3.12 and §3.6a
 of `docs/REPORT.md`.
+
+### Part R H-39 — bounded B-06 footer list, tail probe and inner loops (2026-12-04)
+
+```text
+Task: H-39 — bound the B-06 footer list and charge it to --max-memory, make the
+        per-footer tail probe O(1), stop the inner loops and the sparse-volume
+        footer scan, and keep every join identical.
+Change: src/scan.rs (find_footers keeps the earliest cap hits per type while
+        scanning, stops at a head-derived scan_end and charges the lists to
+        MemoryBudget; gap_cluster_flags returns a cached tail_plausible vector
+        derived from the same 32-byte prefix, shared once per extent; exact
+        top-K BinaryHeap<RankedJoin> with monotone unexplained_gap pruning;
+        GapJoinCtx/tail_gap_joins keep filler_candidate_joins within the
+        120-line lint; cap + stop checks in contiguous_range_has_gap and
+        contiguous_range_has_multiple_footers; frag_deadline checks).
+New tests: src/scan.rs mod h39_tests —
+        footer_scan_stops_at_head_window, cached_tail_probe_matches_uncached_probe
+        and bounded_join_pool_matches_sort_truncate (exact sort-then-truncate
+        equivalence over six limits). tests/fragment_recovery.rs stays 11/11.
+```
+
+`--fragment-recovery` is opt-in, so the default path is untouched. All numbers
+below use the pre-H39 binary from `08cd9e3` and the final binary after the gate.
+
+**A.4 B-06 equivalence** (`scripts/h17_gap_matrix.py`; pre vs final, ignoring
+`wall_s` and `binary_sha256`): the JSON is equal, with zeros 3/3, random 0/3,
+otherfile 2/3 exact recall and 0 spliced stitches in every class. Exits,
+warning codes and carved-file SHA-256 values are identical.
+
+**S-FOOTERMEM** (`VmHWM`, repeated `IEND` + one truncated head, `--mode
+unallocated --threads 1 --max-memory 64M`):
+
+| Image | Baseline (no `--fragment-recovery`) | Before | After |
+|---:|---:|---:|---:|
+| 192 MiB | 76 MiB | 158 MiB | 92 MiB (92–93 over 3 runs) |
+| 384 MiB | 77 MiB | 287 MiB | 93 MiB |
+| 768 MiB | 77 MiB | 541 MiB | 93 MiB |
+
+The list is flat across sizes. The remaining delta over the no-fragment
+baseline is the pre-existing 16 MiB B-06 stitch allowance; the new footer state
+adds about 1 MiB.
+
+**S-TAILPROBE** (192 MiB, one truncated JPEG head, random free area,
+`--fragment-recovery` at defaults):
+
+| Run | Result | Wall | Output SHA-256 |
+|---|---|---:|---|
+| Before, defaults | rc=3, `FRAGMENT_TIME_LIMIT` | 41.7 s | `8183a016…` |
+| After, defaults | rc=0, no warning | 1.3–1.4 s | `8183a016…` |
+| Before, `--frag-time-limit 600000` | rc=0 | 42.9 s | `8183a016…` |
+| After, `--frag-time-limit 600000` | rc=0 | 1.3 s | `8183a016…` |
+
+Under `strace -f -c -e trace=pread64`, the after run issues 49,326 `pread64`
+(the intentional per-cluster 64-byte gap samples); the before run exceeded
+8.1 M in 600 s and was stopped.
+
+**P4 scale** (sparse FAT32, one truncated head + one complete JPEG,
+`--mode raw --min-size 1`, second value is with `--fragment-recovery`):
+
+| Volume | Before default | Before fragment | After default | After fragment |
+|---:|---:|---:|---:|---:|
+| 1 GiB | 0.39 s | 3.66 s | 0.49 s | 1.31 s |
+| 2 GiB | 0.50 s | 6.02 s (`FRAGMENT_TIME_LIMIT`) | 0.67 s | 2.04 s |
+| 4 GiB | 1.06 s | 11.89 s (`FRAGMENT_TIME_LIMIT`) | 1.19 s | 3.15 s |
+| 8 GiB | 1.59 s | 23.52 s (`FRAGMENT_TIME_LIMIT`) | 1.54 s | 5.67 s |
+
+Evidence: `/tmp/opencode/h39/gap-pre.json`, `gap-post4.json`, `final/
+footermem.log`, `final/tailprobe.log`, `final/tailprobe-strace.log`,
+`final/p4.log`; the full gate log is `/tmp/opencode/h39/gate2.log` — GATE
+GREEN (exit 0), including `cargo test`, both clippy size/argument lints,
+rustdoc, cargo-deny/audit, MSRV, release build, G9, perf, review repro
+34/0, X08b/X26, G7 golden and the benchmark smoke; the only non-green line is
+the allowed stale-`dist` skip outside CI.
+
+The decision is D-88 in `docs/DECISIONS.md`; the report text is §3.6 of
+`docs/REPORT.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
