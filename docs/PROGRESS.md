@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
 > Last updated: 2026-12-03 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36; earlier rows are dated records). Every status below
+> Part R H-35/H-34/H-36/H-43; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -247,6 +247,82 @@ Residual risk / next: Q15 (the LSB-first bitmap read needs a real-tool VHD
 
 The decision is D-85 in `docs/DECISIONS.md`; the report text is §3.9 and
 §3.15 of `docs/REPORT.md`.
+
+### Part R H-43 — error fallbacks are unknown, not empty (2026-12-03)
+
+```text
+Task: H-43 — classify every unwrap_or_default() site; use one read helper for
+        filesystem metadata I/O; stop converting failed metadata reads into
+        empty data; make an unreadable NTFS $Bitmap explicitly unknown; and
+        check PDF xref-stream payload length and /W[0] semantics.
+Change: src/fs/mod.rs (MetadataReads; read_or_unreadable; VolumeCtx.reads;
+        DeletedEntry.allocation_unknown; partition-table errors propagate),
+        src/fs/fat32.rs (head length clamped before reading; helper),
+        src/fs/ntfs.rs (reads on NtfsCtx; head helper and note; $Bitmap
+        Result<Option>, allocation_unknown, no overwritten_clusters claim),
+        src/scan.rs (MetadataPassSpec/read context; report refresh; optional
+        overwritten_clusters; allocation_state_unknown reason/check),
+        src/cli.rs (pass the RegionLog and --on-read-error; refresh regions
+        and UNREADABLE_REGION after the metadata pass),
+        src/signatures/pdf_validate.rs (payload >= entries x stride; /W[0]=0
+        defaults type 1).
+New tests: tests/metadata.rs — unreadable_fat32_head_is_recorded_not_silently_empty,
+        unreadable_ntfs_head_is_recorded_and_noted,
+        unreadable_ntfs_bitmap_is_allocation_unknown_in_the_report;
+        src/fs/fat32.rs — head_is_clamped_to_the_volume_before_reading;
+        tests/pdf_structure_validation.rs — zero_width_xref_type_defaults_to_one
+        and short_xref_stream_payload_is_suspect.
+Fixtures: tests/fixtures/pdf_xref_stream_w0.pdf and
+        pdf_xref_stream_short.pdf (generated; qpdf 12.4.2 oracle).
+Evidence: red /tmp/opencode/h43-red.log — with the fixes disabled all six
+        tests fail (FAT32 clamp, FAT32/NTFS head regions, $Bitmap unknown, and
+        both PDF fixtures); green /tmp/opencode/h43-green.log and
+        /tmp/opencode/h43-green2.log — unit 1/1, metadata 30 passed + 6
+        explicit tool SKIPs, PDF 10/10.
+Oracle: qpdf --check accepts pdf_xref_stream_w0.pdf (operation succeeded with
+        warnings; unrelated Resources warnings) and reports for
+        pdf_xref_stream_short.pdf "Cross-reference stream data has the wrong
+        size; expected = 12; actual = 9". CarveX before: both files used the
+        short-payload path or type 0; after: w0 is decoded/verified and the
+        short payload is partial/suspect.
+```
+
+The 29 sites found on `a40477f` (the review count is correct) are classified
+below. Five were I/O sinks and were fixed; the other 24 are formatting, slice
+or `Option` uses where an absent value really means absent. The current tree has
+25 occurrences: the 24 benign sites plus the FAT32 line, which still applies
+`unwrap_or_default()` only to the helper's already-recorded `Option` so the
+failure has a region entry before the value is treated as empty.
+
+| Site | Kind | Decision |
+|---|---|---|
+| `cli.rs:606` | formatting `Option` | unchanged |
+| `fs/fat32.rs:553` | I/O `Result` (head) | clamp readable prefix; helper; record region |
+| `fs/fat32.rs:774` | fuzz entry `Option` | unchanged |
+| `fs/mod.rs:832` | I/O `Result` (partition table) | propagate with `?` |
+| `fs/mod.rs:937` | I/O `Result` (partition table) | propagate with `?` |
+| `fs/ntfs.rs:1092` | I/O `Result` (head) | helper; `metadata_head_unreadable` note |
+| `fs/ntfs.rs:1160` | I/O/`Option` (`$Bitmap`) | `Result<Option>`; unknown allocation; no overwrite claim |
+| `fs/ntfs.rs:1260` | fuzz entry `Option` | unchanged |
+| `report.rs:121,122,129,130,132,142,143` | CSV formatting `Option` | unchanged |
+| `scan.rs:2530` | replacement buffer `Option` | unchanged |
+| `signatures/jpeg.rs:211` | slice `get` | unchanged |
+| `signatures/pdf.rs:200` | slice `get` | unchanged |
+| `pdf_validate.rs:323,331,492,503,852,1070,1211,1226,1367` | slice `get` after range checks | unchanged; `read_be` is now prechecked by the xref decoder |
+| `pdf_validate.rs:877` | diagnostic `Option` | unchanged |
+| `signatures/repair.rs:175` | max-object `Option` | unchanged |
+
+Measurement: a failing source that returns `Err` for the FAT32 head records one
+`UnreadableRegion` and emits no row; the NTFS head records one region and keeps
+the row with `metadata_head_unreadable`; the unreadable `$Bitmap` row has no
+`overwritten_clusters` key, carries `allocation_state_unknown` in its notes and
+its `validity_reason`, and the `overwritten_clusters` check is `ok: null`. The
+PDF `/W [0 2 1]` fixture is `decoded`/`verified`; the 9-byte payload fixture is
+`partial`/`suspect` with the `xref_entries` check false. No default scan or
+golden D0 change.
+
+The decision is D-86 in `docs/DECISIONS.md`; the report text is §3.9 and §3.16
+of `docs/REPORT.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 

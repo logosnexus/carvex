@@ -159,6 +159,34 @@ fn tiny_validator_budget_is_unverified_not_suspect() {
 }
 
 #[test]
+fn zero_width_xref_type_defaults_to_one() {
+    // H-43: PDF 32000-1 7.5.8.2 says /W[0] = 0 means every entry is type 1.
+    // Oracle: qpdf --check accepts the file (with unrelated page warnings).
+    let dir = tempfile::tempdir().unwrap();
+    let (file, carved) = scan("pdf_xref_stream_w0.pdf", dir.path());
+    let source = fs::read(fixture("pdf_xref_stream_w0.pdf")).unwrap();
+    assert_eq!(carved, source, "output bytes must be unchanged");
+    assert_eq!(file["validation"], "decoded");
+    assert_eq!(file["validity"], "verified");
+    assert_eq!(check(&file, "xref_entries")["ok"], true);
+    assert_eq!(check(&file, "root_catalog")["ok"], true);
+}
+
+#[test]
+fn short_xref_stream_payload_is_suspect() {
+    // H-43: a payload shorter than entries x stride used to read type 0 past
+    // the end and pass. Oracle: qpdf reports the wrong xref stream size.
+    let dir = tempfile::tempdir().unwrap();
+    let (file, _) = scan("pdf_xref_stream_short.pdf", dir.path());
+    assert_eq!(file["validation"], "partial");
+    assert_eq!(file["validity"], "suspect");
+    let xref = check(&file, "xref_entries");
+    assert_eq!(xref["ok"], false);
+    let note = xref["note"].as_str().unwrap_or_default();
+    assert!(note.contains("payload"), "unexpected note: {note}");
+}
+
+#[test]
 fn bounded_xref_stream_is_verified() {
     let dir = tempfile::tempdir().unwrap();
     let (file, carved) = scan("pdf_xref_stream.pdf", dir.path());

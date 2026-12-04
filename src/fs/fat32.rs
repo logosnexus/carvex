@@ -550,7 +550,18 @@ fn build_fat32_deleted_entry(
         .checked_add(start.saturating_sub(2).saturating_mul(geom.cluster_size))
         .context("FAT32: file cluster offset overflow")?;
     let head_len = usize::try_from(size.min(512)).unwrap_or(512);
-    let head = ctx.read_vec(file_phys, head_len).unwrap_or_default();
+    // Clamp before reading: a file that ends at the volume edge is legitimate
+    // and keeps its readable prefix instead of being dropped without a note.
+    let readable_head = volume_end
+        .saturating_sub(file_phys)
+        .min(u64::try_from(head_len).unwrap_or(u64::MAX));
+    let head = if readable_head == 0 {
+        Vec::new()
+    } else {
+        let readable_head = usize::try_from(readable_head).unwrap_or(usize::MAX);
+        ctx.read_or_unreadable(file_phys, readable_head)?
+            .unwrap_or_default()
+    };
     // An allocated FAT chain plus mismatching content is a guess, not evidence
     // of recovery: never emit a partial row for it.
     if signature_match(&head).is_none() {
@@ -770,6 +781,7 @@ pub fn deleted_entries_fuzz(
         max_len: image.len() as u64,
         partition_index: None,
         partition_type: None,
+        reads: Default::default(),
     };
     deleted_entries(&ctx, boot, limits).unwrap_or_default()
 }
@@ -780,6 +792,7 @@ pub fn deleted_entries_fuzz(
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fs::DEFAULT_METADATA_LIMITS;
     use crate::io::tests::MemSource;
 
     fn boot() -> Vec<u8> {
@@ -807,8 +820,73 @@ mod tests {
             max_len: 1024,
             partition_index: None,
             partition_type: None,
+            reads: Default::default(),
         };
         assert!(parse(&ctx, &[0u8; 100]).is_err());
+    }
+
+    #[test]
+    fn head_is_clamped_to_the_volume_before_reading() {
+        // H-43: the head read must use the readable prefix, not fail and turn
+        // the file into an empty value.  The geometry intentionally includes
+        // cluster 3 while the volume view ends 100 bytes into it.
+        const DATA_START: usize = 19 * 512;
+        const CLUSTER_SIZE: usize = 4096;
+        let mut payload = vec![0u8; 3000];
+        payload[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let file_phys = DATA_START + CLUSTER_SIZE;
+        let mut image = vec![0u8; file_phys + payload.len()];
+        image[file_phys..file_phys + payload.len()].copy_from_slice(&payload);
+        let src = MemSource::new(image);
+        let ctx = VolumeCtx {
+            source: &src,
+            offset: 0,
+            max_len: (file_phys + 100) as u64,
+            partition_index: None,
+            partition_type: None,
+            reads: Default::default(),
+        };
+        let geom = Fat32Geometry {
+            bps: 512,
+            spc: 8,
+            reserved: 1,
+            num_fats: 1,
+            fat_size: 18,
+            total_from_boot: 2048,
+            available_sectors: 2048,
+            total_sectors: 2048,
+            data_start_sector: 19,
+            data_start_byte: DATA_START as u64,
+            total_clusters: 254,
+            cluster_size: CLUSTER_SIZE as u64,
+            fat_bytes_needed: 1024,
+            fat_offset: 512,
+            volume_len: 2048 * 512,
+            root_cluster: 2,
+            serial: 0,
+        };
+        let fat = vec![0u8; 2048];
+        let mut entry = [0u8; 32];
+        entry[0] = 0xE5;
+        entry[1..12].copy_from_slice(b"DELETED PNG");
+        entry[11] = 0x20;
+        entry[0x1A..0x1C].copy_from_slice(&3u16.to_le_bytes());
+        entry[0x1C..0x20].copy_from_slice(&3000u32.to_le_bytes());
+        let short: Vec<u8> = entry.iter().take(11).copied().collect();
+        let spec = Fat32DeletedEntryCtx {
+            ctx: &ctx,
+            geom: &geom,
+            fat: &fat,
+            limits: &DEFAULT_METADATA_LIMITS,
+            volume_end: (file_phys + 100) as u64,
+            phys: DATA_START as u64,
+            entry_index: 0,
+        };
+        let out = build_fat32_deleted_entry(&spec, &entry, &short, &[], 3, 3000)
+            .unwrap()
+            .expect("the readable 100-byte prefix must keep the entry");
+        assert_eq!(out.total_length(), 100);
+        assert!(out.notes.iter().any(|note| note == "truncated_by_volume"));
     }
 
     #[test]
@@ -829,6 +907,7 @@ mod tests {
             max_len: 16 * 512,
             partition_index: Some(1),
             partition_type: Some("FAT32".into()),
+            reads: Default::default(),
         };
         let fs = parse(&ctx, &boot()).unwrap();
         assert_eq!(fs.kind, FsKind::Fat32);

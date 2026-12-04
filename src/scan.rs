@@ -1,5 +1,6 @@
 use crate::fs::{
-    self as fsx, FsInfo, MetadataLimits, MetadataPieceKind, VolumeCtx, DEFAULT_METADATA_LIMITS,
+    self as fsx, FsInfo, MetadataLimits, MetadataPieceKind, MetadataReads, VolumeCtx,
+    DEFAULT_METADATA_LIMITS,
 };
 use crate::io::{read_exact_at, ImageSource, RegionLog, UnreadableRegion};
 use crate::signatures::png::{
@@ -5424,6 +5425,8 @@ pub struct MetadataPassSpec<'a> {
     pub known: &'a mut HashSet<String>,
     /// Bytes already written by earlier passes, charged to `--max-output`.
     pub initial_output_bytes: u64,
+    /// Metadata read policy and unreadable-region log (H-43).
+    pub reads: MetadataReads<'a>,
 }
 
 fn metadata_limits(opts: &ScanOptions) -> MetadataLimits {
@@ -5500,14 +5503,22 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
         }
     }
     if entry.metadata_source == "fat32_dir_entry" || entry.metadata_source == "ntfs_deleted_mft" {
-        checks.push(ValidationCheck::new(
-            "overwritten_clusters",
-            Some(entry.overwritten_clusters == 0),
-            format!(
-                "{} cluster(s)/run(s) marked allocated after deletion",
-                entry.overwritten_clusters
-            ),
-        ));
+        if entry.allocation_unknown {
+            checks.push(ValidationCheck::new(
+                "overwritten_clusters",
+                None,
+                "allocation state could not be read; overwrite state is unknown",
+            ));
+        } else {
+            checks.push(ValidationCheck::new(
+                "overwritten_clusters",
+                Some(entry.overwritten_clusters == 0),
+                format!(
+                    "{} cluster(s)/run(s) marked allocated after deletion",
+                    entry.overwritten_clusters
+                ),
+            ));
+        }
     }
     checks
 }
@@ -5582,6 +5593,7 @@ struct MetadataPassCtx<'a> {
     limits: &'a MetadataLimits,
     vlimits: ValidationLimits,
     deadline: Option<Instant>,
+    reads: MetadataReads<'a>,
 }
 
 struct MetadataPassState<'a> {
@@ -5625,6 +5637,7 @@ fn deleted_entries_for_volume(
         max_len,
         partition_index: volume.partition_index,
         partition_type: volume.partition_type.clone(),
+        reads: ctx.reads,
     };
     match catch_unwind(AssertUnwindSafe(|| {
         fsx::deleted_entries(&volume_ctx, ctx.limits)
@@ -5738,6 +5751,7 @@ fn metadata_labels(
 ) -> (Validation, Status, Validity, String, Vec<String>) {
     let downgrade = entry.unsupported
         || entry.overwritten_clusters > 0
+        || entry.allocation_unknown
         || entry.lfn_checksum_mismatch
         || read_failed
         || budget_limited
@@ -5767,6 +5781,8 @@ fn metadata_labels(
             "unsupported"
         } else if entry.overwritten_clusters > 0 {
             "overwritten_clusters"
+        } else if entry.allocation_unknown {
+            "allocation_state_unknown"
         } else if read_failed {
             "metadata_read_failed"
         } else {
@@ -5893,7 +5909,11 @@ fn metadata_carved_file(spec: &MetadataRowSpec<'_>, ctx: &MetadataPassCtx<'_>) -
         original_name: spec.entry.name.clone(),
         mtime: spec.entry.mtime.clone(),
         contiguous_assumed: spec.contiguous_assumed.then_some(true),
-        overwritten_clusters: Some(spec.entry.overwritten_clusters),
+        overwritten_clusters: if spec.entry.allocation_unknown {
+            None
+        } else {
+            Some(spec.entry.overwritten_clusters)
+        },
         metadata_notes: Some(spec.entry.notes.clone()),
         sparse_bytes: Some(spec.entry.sparse_bytes()),
     }
@@ -6051,6 +6071,7 @@ pub fn run_metadata_pass(
         start_seq,
         known,
         initial_output_bytes,
+        reads,
     } = spec;
     let limits = metadata_limits(opts);
     let deadline = if limits.time_budget.is_zero() {
@@ -6081,6 +6102,7 @@ pub fn run_metadata_pass(
         limits: &limits,
         vlimits: ValidationLimits::new(opts.max_validator_memory),
         deadline,
+        reads,
     };
     let mut state = MetadataPassState {
         stats: &mut stats,
