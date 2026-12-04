@@ -17,6 +17,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How the bytes of a recovered metadata piece are stored.
@@ -274,6 +275,10 @@ pub struct FsInfo {
     pub label: Option<String>,
     /// Format-specific diagnostic details.
     pub details: BTreeMap<String, String>,
+    /// FAT32 table read by parsing, reused by the metadata pass (H-37).
+    /// Not part of the report and not serialized.
+    #[serde(skip)]
+    pub(crate) fat_cache: Option<Arc<[u8]>>,
 }
 
 impl FsInfo {
@@ -388,7 +393,7 @@ impl std::fmt::Display for RegionKind {
 /// this run read it.  `offset`/`len` delimit the containing range; for
 /// `free`/`allocated` entries the bytes actually read are the matching
 /// extents inside that range.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Region {
     /// Region kind (volume, gap, unreadable, etc.).
     pub kind: RegionKind,
@@ -613,11 +618,15 @@ impl VolumeSet {
 
         let mut regions = flatten_regions(tagged, self.image_len, whole_image_scanned);
         if !plan.is_empty() {
+            // `plan` is sorted and merged by `scan::plan_extents`, so one
+            // binary search per region replaces the O(regions x plan) scan.
             for region in &mut regions {
                 if region.scanned {
+                    let index = plan.partition_point(|e| e.end() <= region.offset);
                     region.extent_id = plan
-                        .iter()
-                        .position(|e| e.offset <= region.offset && region.offset < e.end());
+                        .get(index)
+                        .filter(|e| e.offset <= region.offset)
+                        .map(|_| index);
                 }
             }
         }
@@ -643,8 +652,9 @@ fn clamp_extent(extent: Extent, start: u64, end: u64) -> Option<Extent> {
     })
 }
 
-/// Remove `covered` byte ranges from `base`. Used only to make pathological
-/// overlapping partition metadata produce a non-overlapping coverage map.
+/// Remove `covered` byte ranges from `base`.  Kept as the test oracle for the
+/// H-37 differential test; production flattening no longer needs it.
+#[cfg(test)]
 fn subtract_extents(base: Extent, covered: &[Extent]) -> Vec<Extent> {
     let mut parts = vec![base];
     for cut in covered {
@@ -681,33 +691,42 @@ fn flatten_regions(
 ) -> Vec<Region> {
     // Lower priority wins when malformed partition metadata overlaps.
     tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
-    let mut covered: Vec<Extent> = Vec::new();
-    let mut out = Vec::new();
+    let mut covered_end = 0u64;
+    let mut out = Vec::with_capacity(tagged.len());
     for item in tagged {
-        for extent in subtract_extents(item.extent, &covered) {
-            covered.push(extent);
-            out.push(Region {
-                kind: item.kind,
-                offset: extent.offset,
-                len: extent.len,
-                scanned: item.scanned,
-                partition_index: item.partition_index,
-                may_contain_allocated: item.may_contain_allocated,
-                extent_id: None,
-                summarized: false,
-            });
+        // Every earlier extent starts at or before this one, so the union of
+        // their coverage from `item.extent.offset` onwards is contiguous up to
+        // the largest covered end.  That leaves at most one suffix here, which
+        // replaces the old growing-`covered` subtraction (H-37).
+        let start = item.extent.offset.max(covered_end);
+        let end = item.extent.end();
+        if start >= end {
+            continue;
         }
+        out.push(Region {
+            kind: item.kind,
+            offset: start,
+            len: end - start,
+            scanned: item.scanned,
+            partition_index: item.partition_index,
+            may_contain_allocated: item.may_contain_allocated,
+            extent_id: None,
+            summarized: false,
+        });
+        covered_end = end;
     }
 
     // Any hole in the metadata is still image bytes. Mark it unscanned unless
-    // this run really read the whole image.
+    // this run really read the whole image.  The rows above are already sorted
+    // and non-overlapping, so this pass also keeps the report order stable.
+    let mut filled = Vec::with_capacity(out.len().saturating_add(2));
     let mut cursor = 0u64;
-    for extent in merge_extents(covered) {
-        if extent.offset > cursor {
-            out.push(Region {
+    for region in out {
+        if region.offset > cursor {
+            filled.push(Region {
                 kind: RegionKind::Gap,
                 offset: cursor,
-                len: extent.offset - cursor,
+                len: region.offset - cursor,
                 scanned: whole_image_scanned,
                 partition_index: None,
                 may_contain_allocated: false,
@@ -715,10 +734,11 @@ fn flatten_regions(
                 summarized: false,
             });
         }
-        cursor = cursor.max(extent.end());
+        cursor = cursor.max(region.end());
+        filled.push(region);
     }
     if cursor < image_len {
-        out.push(Region {
+        filled.push(Region {
             kind: RegionKind::Gap,
             offset: cursor,
             len: image_len - cursor,
@@ -729,8 +749,7 @@ fn flatten_regions(
             summarized: false,
         });
     }
-    out.sort_by_key(|r| r.offset);
-    out
+    filled
 }
 
 fn summarise_regions(regions: Vec<Region>, max_regions: u64) -> Vec<Region> {
@@ -838,6 +857,8 @@ pub struct VolumeCtx<'a> {
     pub partition_type: Option<String>,
     /// Metadata read policy and unreadable-region log (H-43).
     pub reads: MetadataReads<'a>,
+    /// FAT table already read while parsing the volume (H-37).
+    pub fat: Option<&'a [u8]>,
 }
 
 impl VolumeCtx<'_> {
@@ -1156,6 +1177,7 @@ pub fn probe(
         partition_index,
         partition_type,
         reads: MetadataReads::default(),
+        fat: None,
     };
 
     if boot.get(3..7) == Some(b"NTFS") && boot.get(510..512) == Some(&[0x55, 0xAA]) {
@@ -1416,5 +1438,132 @@ pub fn print_info(image: &Path, fs: &FsInfo) {
     );
     for (k, v) in &fs.details {
         println!("{k:<15}: {v}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::time::Instant;
+
+    /// The pre-H-37 implementation, kept only as the differential oracle.
+    fn flatten_regions_oracle(
+        mut tagged: Vec<TaggedRegion>,
+        image_len: u64,
+        whole_image_scanned: bool,
+    ) -> Vec<Region> {
+        tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
+        let mut covered: Vec<Extent> = Vec::new();
+        let mut out = Vec::new();
+        for item in tagged {
+            for extent in subtract_extents(item.extent, &covered) {
+                covered.push(extent);
+                out.push(Region {
+                    kind: item.kind,
+                    offset: extent.offset,
+                    len: extent.len,
+                    scanned: item.scanned,
+                    partition_index: item.partition_index,
+                    may_contain_allocated: item.may_contain_allocated,
+                    extent_id: None,
+                    summarized: false,
+                });
+            }
+        }
+        let mut cursor = 0u64;
+        for extent in merge_extents(covered) {
+            if extent.offset > cursor {
+                out.push(Region {
+                    kind: RegionKind::Gap,
+                    offset: cursor,
+                    len: extent.offset - cursor,
+                    scanned: whole_image_scanned,
+                    partition_index: None,
+                    may_contain_allocated: false,
+                    extent_id: None,
+                    summarized: false,
+                });
+            }
+            cursor = cursor.max(extent.end());
+        }
+        if cursor < image_len {
+            out.push(Region {
+                kind: RegionKind::Gap,
+                offset: cursor,
+                len: image_len - cursor,
+                scanned: whole_image_scanned,
+                partition_index: None,
+                may_contain_allocated: false,
+                extent_id: None,
+                summarized: false,
+            });
+        }
+        out.sort_by_key(|r| r.offset);
+        out
+    }
+
+    fn tagged_region(
+        offset: u64,
+        len: u64,
+        free: bool,
+        scanned: bool,
+        partition_index: Option<usize>,
+    ) -> TaggedRegion {
+        TaggedRegion {
+            extent: Extent { offset, len },
+            kind: if free {
+                RegionKind::Free
+            } else {
+                RegionKind::Allocated
+            },
+            scanned,
+            partition_index,
+            may_contain_allocated: !free && partition_index.is_some(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn flatten_matches_the_quadratic_oracle(
+            raw in prop::collection::vec(
+                (0u64..1_200, 1u64..300, any::<bool>(), any::<bool>(),
+                 prop::option::of(0usize..4)),
+                0..120,
+            ),
+            image_len in 0u64..2_000,
+            whole in any::<bool>(),
+        ) {
+            let tagged: Vec<TaggedRegion> = raw
+                .into_iter()
+                .map(|(offset, len, free, scanned, partition_index)| {
+                    tagged_region(offset, len, free, scanned, partition_index)
+                })
+                .collect();
+            prop_assert_eq!(
+                flatten_regions(tagged.clone(), image_len, whole),
+                flatten_regions_oracle(tagged, image_len, whole)
+            );
+        }
+    }
+
+    #[test]
+    fn flatten_regions_scales_to_20k_runs() {
+        // 20k free runs plus their allocated complement, as produced by a FAT
+        // volume with every second cluster allocated (H-37 acceptance).
+        let tagged: Vec<TaggedRegion> = (0..40_000u64)
+            .map(|i| tagged_region(i.saturating_mul(2), 1, i % 2 == 0, true, None))
+            .collect();
+        let started = Instant::now();
+        let regions = flatten_regions(tagged, 80_000, false);
+        let elapsed = started.elapsed();
+        assert!(regions.len() >= 40_000);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "flatten_regions took {elapsed:?} for 40k rows"
+        );
     }
 }

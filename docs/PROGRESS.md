@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
 > Last updated: 2026-12-03 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43; earlier rows are dated records). Every status below
+> Part R H-35/H-34/H-36/H-43/H-37; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -322,6 +322,62 @@ PDF `/W [0 2 1]` fixture is `decoded`/`verified`; the 9-byte payload fixture is
 golden D0 change.
 
 The decision is D-86 in `docs/DECISIONS.md`; the report text is §3.9 and §3.16
+of `docs/REPORT.md`.
+
+### Part R H-37 — linear region mapping and free-stream lookup (2026-12-03)
+
+```text
+Task: H-37 — remove the quadratic region flattening, the linear extent_id
+        lookup and the restart-from-zero free-stream lookup; read each FAT once
+        per volume and share it.
+Change: src/fs/mod.rs (flatten_regions keeps one covered_end and inserts gaps in
+        one ordered pass; subtract_extents is test-only as the oracle; Region
+        derives PartialEq/Eq; FsInfo.fat_cache Arc<[u8]> without serialization;
+        VolumeCtx.fat; extent_id via partition_point on the sorted plan),
+        src/image/free_stream.rs (prefix-sum starts; stateless partition_point
+        locate), src/fs/fat32.rs (parse stores the Arc; deleted_entries borrows
+        VolumeCtx.fat or reads it), src/fs/ntfs.rs (no FAT cache),
+        src/scan.rs (pass volume.fat_cache into the metadata VolumeCtx),
+        tests/metadata.rs (empty FAT cache in the test context).
+New tests: src/fs/mod.rs — flatten_matches_the_quadratic_oracle (2,000-case
+        proptest over nested/adjacent/overlapping layouts against the old
+        implementation) and flatten_regions_scales_to_20k_runs (40k rows, <2 s);
+        src/image/free_stream.rs —
+        prefix_sum_lookup_matches_the_linear_reference_on_50k_extents;
+        src/fs/fat32.rs — the_metadata_pass_reuses_the_fat_read_by_parsing
+        (counting source: exactly one FAT read).
+```
+
+Measurement on the C.6 `mkfat_runs.py` images (64,000,000 bytes, every second
+cluster allocated, `--mode unallocated --threads 1 --max-regions 200000`):
+
+| Free runs | Before | After | Speed-up | `regions[]` (both) |
+|---:|---:|---:|---:|---:|
+| 5,000 | 1.262 s | 0.133 s | 9.5x | 10,003 |
+| 10,000 | 4.793 s | 0.241 s | 19.9x | 20,003 |
+| 20,000 | 17.374 s | 0.373 s | 46.6x | 40,003 |
+| 40,000 | 72.728 s | 0.758 s | 95.9x | 80,003 |
+
+The 40 k / 20 k ratio fell from 4.19 to 2.03, so the slope is no longer
+quadratic. The complete `regions[]` arrays in the before/after reports compare
+equal at every size (10,003 / 20,003 / 40,003 / 80,003 rows, byte-identical
+after JSON parsing); the only differing top-level report keys are run metadata
+(`argv`, `output_dir`, `duration_ms`, `throughput_mib_s`, `started_at`,
+`started_at_unix`), so scan results did not change.
+
+Evidence: before `/tmp/opencode/h37/baseline.log`, after
+`/tmp/opencode/h37/after.log`; the targeted suites are `cargo test fs::tests`
+(6/6), `cargo test free_stream` (2/2) and `cargo test fs::fat32::tests` (4/4);
+`cargo check --all-targets --all-features --locked` is clean. Full gate:
+`/tmp/opencode/h37-full-gate.log` — GATE GREEN (exit 0), including G9 (54 scan
+options and 228 tests), coverage ≥70 %, G7 (all eight golden cases green) and
+the review-repro/X08b/X26 checks. G8 prints PERF GREEN; its informational
+`rand64m` relative line reads 1.123x against the frozen 0.030 s baseline
+(absolute 0.034 s, unrelated to H-37 and the same kind of noise recorded in
+`bench/results/gate_h28_h29_final.log`). `dist/` was not rebuilt, so
+`check_dist.sh` takes the allowed stale-dist skip outside CI.
+
+The decision is D-87 in `docs/DECISIONS.md`; the report text is §3.12 and §3.6a
 of `docs/REPORT.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
