@@ -762,11 +762,37 @@ fn decode_xref_entries(
             ));
         }
         budget -= count;
+        // H-43: every entry has a fixed stride; reading past the payload used
+        // to yield type 0 (a free entry) and accept a truncated stream.
+        let stride = w1
+            .checked_add(w2)
+            .and_then(|v| v.checked_add(w3))
+            .ok_or_else(|| Issue::fail("xref_entries", "xref stream entry stride overflow"))?;
+        let required = u64::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_mul(stride))
+            .and_then(|bytes| u64::try_from(cursor).ok()?.checked_add(bytes))
+            .ok_or_else(|| Issue::fail("xref_entries", "xref stream payload size overflow"))?;
+        if required > payload.len() as u64 {
+            return Err(Issue::fail(
+                "xref_entries",
+                format!(
+                    "xref stream payload is {} byte(s), but {count} entries of {stride} byte(s) require {}",
+                    payload.len(),
+                    required
+                ),
+            ));
+        }
         for item in 0..count {
             let number = first.checked_add(u64::try_from(item).unwrap_or(u64::MAX));
             let number = number
                 .ok_or_else(|| Issue::fail("xref_entries", "xref stream object number overflow"))?;
-            let (field_type, next) = read_be(payload, cursor, w1);
+            // PDF 32000-1 7.5.8.2: a zero-width type field defaults to 1.
+            let (field_type, next) = if w1 == 0 {
+                (1, cursor)
+            } else {
+                read_be(payload, cursor, w1)
+            };
             let (field_two, next) = read_be(payload, next, w2);
             let (field_three, next) = read_be(payload, next, w3);
             cursor = next;

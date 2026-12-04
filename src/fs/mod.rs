@@ -9,7 +9,8 @@ pub mod fat32;
 /// NTFS volume parsing and free-space cluster run enumeration.
 pub mod ntfs;
 
-use crate::io::{read_vec_at, ImageSource};
+use crate::image::record_unreadable_detail;
+use crate::io::{read_vec_at, ImageSource, OnReadError, RegionLog};
 use crate::util::{complement_extents, human_size, merge_extents, Extent};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -67,6 +68,9 @@ pub struct DeletedEntry {
     pub record_offset: Option<u64>,
     /// True when a feature prevents reliable recovery (never verified).
     pub unsupported: bool,
+    /// True when allocation metadata could not be read, so the overwrite state
+    /// is unknown rather than "not overwritten" (H-43).
+    pub allocation_unknown: bool,
 }
 
 impl DeletedEntry {
@@ -82,6 +86,7 @@ impl DeletedEntry {
             lfn_recovered: false,
             record_offset: None,
             unsupported: false,
+            allocation_unknown: false,
         }
     }
 
@@ -775,6 +780,50 @@ fn summarise_regions(regions: Vec<Region>, max_regions: u64) -> Vec<Region> {
     out
 }
 
+/// Read policy and log for filesystem metadata reads (H-43).
+#[derive(Clone, Copy, Default)]
+pub struct MetadataReads<'a> {
+    /// Unreadable ranges discovered while reading metadata, when a log exists.
+    pub regions: Option<&'a RegionLog>,
+    /// How a failed metadata read is handled (`--on-read-error`).
+    pub on_read_error: OnReadError,
+}
+
+/// Read exactly `len` metadata bytes, recording a failure as unreadable.
+///
+/// `Ok(None)` means the range could not be read and the caller must treat the
+/// metadata as unavailable; it must not substitute empty or zeroed bytes.
+/// Only `--on-read-error abort` returns `Err` (H-43).
+pub(crate) fn read_or_unreadable(
+    source: &dyn ImageSource,
+    reads: MetadataReads<'_>,
+    offset: u64,
+    len: usize,
+) -> Result<Option<Vec<u8>>> {
+    match read_vec_at(source, offset, len) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) => {
+            let available = source.len().saturating_sub(offset);
+            let record_len = (len as u64).min(available);
+            if let Some(regions) = reads.regions {
+                record_unreadable_detail(
+                    regions,
+                    offset,
+                    record_len,
+                    "metadata read error",
+                    Some(&format!("metadata read at byte {offset} failed: {err:#}")),
+                );
+            }
+            match reads.on_read_error {
+                OnReadError::Abort => Err(err).with_context(|| {
+                    format!("cannot read {len} metadata byte(s) at offset {offset}")
+                }),
+                OnReadError::ZeroFill | OnReadError::Skip => Ok(None),
+            }
+        }
+    }
+}
+
 /// Everything a filesystem parser needs to read one volume.
 pub struct VolumeCtx<'a> {
     /// Image source to read from.
@@ -787,9 +836,16 @@ pub struct VolumeCtx<'a> {
     pub partition_index: Option<usize>,
     /// Partition type name, when known.
     pub partition_type: Option<String>,
+    /// Metadata read policy and unreadable-region log (H-43).
+    pub reads: MetadataReads<'a>,
 }
 
 impl VolumeCtx<'_> {
+    /// Read a metadata range without turning a failure into empty data.
+    pub(crate) fn read_or_unreadable(&self, offset: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        read_or_unreadable(self.source, self.reads, offset, len)
+    }
+
     /// Method.
     pub fn read_vec(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
         let end = offset
@@ -829,7 +885,7 @@ pub fn detect(
         return Ok(fs);
     }
 
-    let parts = read_partition_table(source, len).unwrap_or_default();
+    let parts = read_partition_table(source, len)?;
     if parts.is_empty() {
         bail!("no FAT32/NTFS filesystem found at offset 0 and no usable MBR/GPT partition table");
     }
@@ -934,7 +990,7 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
         });
     }
 
-    let parts = read_partition_table(source, len).unwrap_or_default();
+    let parts = read_partition_table(source, len)?;
     if parts.is_empty() {
         bail!("no FAT32/NTFS filesystem found at offset 0 and no usable MBR/GPT partition table");
     }
@@ -1099,6 +1155,7 @@ pub fn probe(
         max_len,
         partition_index,
         partition_type,
+        reads: MetadataReads::default(),
     };
 
     if boot.get(3..7) == Some(b"NTFS") && boot.get(510..512) == Some(&[0x55, 0xAA]) {

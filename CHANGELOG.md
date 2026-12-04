@@ -58,6 +58,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-43 (Part R): unreadable filesystem metadata is now reported as unknown
+  instead of being turned into empty data. The five I/O `unwrap_or_default()`
+  sinks (FAT32/NTFS deleted-file heads, NTFS `$Bitmap`, and both partition-table
+  reads) use the `--on-read-error`-aware `MetadataReads` helper and record an
+  `UNREADABLE_REGION`; the other 24 sites are classified as formatting, slice
+  or `Option` uses in `docs/PROGRESS.md`. A failed NTFS `$Bitmap` now marks the
+  row `allocation_state_unknown`, omits `overwritten_clusters`, and never claims
+  zero overwritten clusters. The FAT32 head length is clamped to the readable
+  prefix before reading, and a truncated NTFS head keeps its row with a
+  `metadata_head_unreadable` note. PDF xref streams now require
+  `payload.len() >= entries x stride` and default `/W[0] = 0` to type 1;
+  a short payload is `partial`/`suspect` instead of `decoded`. Default scans,
+  scores, output names and golden D0 are unchanged.
 - H-36 (Part R): evidence containers now apply the read-error policy
   consistently. VHD and VMDK reads are wrapped like raw/split reads; a
   compressed E01 chunk whose zlib stream ends early records its decoded-prefix

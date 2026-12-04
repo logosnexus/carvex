@@ -3,6 +3,8 @@
 
 mod common;
 
+use carvex::fs::{MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
+use carvex::io::{ImageSource, OnReadError, RegionLog};
 use carvex::scan::{MetadataPassSpec, ScanMode, ScanOptions};
 use carvex::signatures::FileType;
 use common::{fat32_volume_sectors_spc, png_1x1, png_with_cluster_split, scan_options, JPEG_1X1};
@@ -10,6 +12,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -1001,6 +1004,53 @@ fn encode_runlist(runs: &[(u64, Option<i64>)]) -> Vec<u8> {
     out
 }
 
+/// In-memory image whose selected byte range always fails, for H-43 tests.
+struct FailingSource {
+    data: Vec<u8>,
+    fail_start: u64,
+    fail_end: u64,
+}
+
+impl ImageSource for FailingSource {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let end = offset.saturating_add(buf.len() as u64);
+        if end > self.fail_start && offset < self.fail_end {
+            return Err(io::Error::other("synthetic metadata read failure"));
+        }
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        if start >= self.data.len() {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.data.len() - start);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..n), self.data.get(start..start + n)) {
+            dst.copy_from_slice(src);
+        }
+        Ok(n)
+    }
+}
+
+fn volume_ctx<'a>(
+    source: &'a dyn ImageSource,
+    max_len: u64,
+    regions: &'a RegionLog,
+) -> VolumeCtx<'a> {
+    VolumeCtx {
+        source,
+        offset: 0,
+        max_len,
+        partition_index: None,
+        partition_type: None,
+        reads: MetadataReads {
+            regions: Some(regions),
+            on_read_error: OnReadError::ZeroFill,
+        },
+    }
+}
+
 fn direct_metadata_pass(
     image: &[u8],
     dir: &Path,
@@ -1026,8 +1076,157 @@ fn direct_metadata_pass(
         start_seq: 1,
         known: &mut known,
         initial_output_bytes: 0,
+        reads: carvex::fs::MetadataReads::default(),
     })
     .unwrap()
+}
+
+#[test]
+fn unreadable_fat32_head_is_recorded_not_silently_empty() {
+    let image = fat_image(&png_1x1(), None, true, false);
+    let file_phys = DATA_START + CLUSTER;
+    let source = FailingSource {
+        data: image.clone(),
+        fail_start: file_phys as u64,
+        fail_end: (file_phys + 512) as u64,
+    };
+    let log: RegionLog = RegionLog::default();
+    let ctx = volume_ctx(&source, image.len() as u64, &log);
+    let entries = carvex::fs::fat32::deleted_entries(
+        &ctx,
+        image.get(..512).unwrap(),
+        &DEFAULT_METADATA_LIMITS,
+    )
+    .unwrap();
+    assert!(entries.is_empty());
+    let regions = log.lock().unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].offset, file_phys as u64);
+}
+
+#[test]
+fn unreadable_ntfs_head_is_recorded_and_noted() {
+    let mut image = synthetic_ntfs_image();
+    insert_mft_record(
+        &mut image,
+        8,
+        &[
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value("head-unknown.png")),
+            nonresident_attr(0x80, &runlist(1, 100), 3000, 0),
+        ],
+        false,
+    );
+    let file_phys = 100 * CLUSTER;
+    let source = FailingSource {
+        data: image.clone(),
+        fail_start: file_phys as u64,
+        fail_end: (file_phys + 512) as u64,
+    };
+    let log: RegionLog = RegionLog::default();
+    let ctx = volume_ctx(&source, image.len() as u64, &log);
+    let deleted = carvex::fs::ntfs::deleted_entries(
+        &ctx,
+        image.get(..512).unwrap(),
+        &DEFAULT_METADATA_LIMITS,
+    )
+    .unwrap();
+    let entry = deleted
+        .entries
+        .iter()
+        .find(|entry| entry.name.as_deref() == Some("head-unknown.png"))
+        .expect("unreadable NTFS head entry was dropped");
+    assert!(entry
+        .notes
+        .iter()
+        .any(|note| note == "metadata_head_unreadable"));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn unreadable_ntfs_bitmap_is_allocation_unknown_in_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_nonresident_bitmap();
+    insert_mft_record(
+        &mut image,
+        8,
+        &[
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value("bitmap-unknown.png")),
+            nonresident_attr(0x80, &runlist(1, 100), png_1x1().len() as u64, 0),
+        ],
+        false,
+    );
+    let payload = png_1x1();
+    let file_off = 100 * CLUSTER;
+    image[file_off..file_off + payload.len()].copy_from_slice(&payload);
+    let good = common::MemSource::new(image.clone());
+    let set = carvex::fs::detect_all(&good, image.len() as u64).unwrap();
+    let log: RegionLog = RegionLog::default();
+    let source = FailingSource {
+        data: image,
+        fail_start: (120 * CLUSTER) as u64,
+        fail_end: (120 * CLUSTER + CLUSTER) as u64,
+    };
+    let mut opts = scan_options(FileType::all().to_vec(), ScanMode::Unallocated);
+    opts.metadata = true;
+    opts.min_size = 1;
+    let mut known = HashSet::new();
+    let (results, _, _) = carvex::scan::run_metadata_pass(MetadataPassSpec {
+        source: &source,
+        volumes: &set.volumes,
+        existing: &[],
+        opts: &opts,
+        out_dir: dir.path(),
+        start_seq: 1,
+        known: &mut known,
+        initial_output_bytes: 0,
+        reads: MetadataReads {
+            regions: Some(&log),
+            on_read_error: OnReadError::ZeroFill,
+        },
+    })
+    .unwrap();
+    let row = results
+        .iter()
+        .find(|result| result.file.sha256 == sha256(&payload))
+        .unwrap_or_else(|| panic!("no metadata row for the unknown-bitmap file"));
+    assert_eq!(row.file.overwritten_clusters, None);
+    let notes = row.file.metadata_notes.as_ref().expect("metadata notes");
+    assert!(notes.iter().any(|note| note == "allocation_state_unknown"));
+    assert_eq!(row.file.validity_reason, "allocation_state_unknown");
+    assert!(!log.lock().unwrap().is_empty());
+}
+
+/// Synthetic NTFS with a non-resident `$Bitmap` in cluster 120, so a source
+/// failure can make allocation state unreadable without breaking detection.
+fn synthetic_ntfs_nonresident_bitmap() -> Vec<u8> {
+    const RECORD: usize = 1024;
+    let mut image = synthetic_ntfs_image();
+    let bitmap_len = (image.len() / CLUSTER).div_ceil(8);
+    let mut bitmap = vec![0u8; bitmap_len];
+    let mft_clusters = (16 * RECORD).div_ceil(CLUSTER);
+    for cluster in 4..4 + mft_clusters {
+        if let Some(byte) = bitmap.get_mut(cluster / 8) {
+            *byte |= 1u8 << (cluster % 8);
+        }
+    }
+    if let Some(byte) = bitmap.get_mut(120 / 8) {
+        *byte |= 1u8 << (120 % 8);
+    }
+    image[120 * CLUSTER..120 * CLUSTER + bitmap_len].copy_from_slice(&bitmap);
+    insert_mft_record(
+        &mut image,
+        6,
+        &[
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value("$Bitmap")),
+            nonresident_attr(0x80, &runlist(1, 120), bitmap_len as u64, 0),
+        ],
+        false,
+    );
+    image[4 * CLUSTER + 6 * RECORD + 0x16] = 1;
+    image
 }
 
 /// A small NTFS volume built without external tools, so the recovery path is
