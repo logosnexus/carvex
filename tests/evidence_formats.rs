@@ -349,3 +349,226 @@ fn vmdk_report_records_logical_and_physical_identity() {
     assert_eq!(files[0]["size"], physical.len() as u64);
     assert!(files[0]["modified_unix"].is_number());
 }
+
+/// H-36: a split image with `.001`, `.002` and `.004` must warn about the
+/// missing `.003`, read only the prefix before the gap, and exit 3.
+#[test]
+fn split_gap_warns_and_stops_at_the_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0..3072u32).map(|i| i as u8).collect();
+    let third = data.len() / 3;
+    let first = dir.path().join("gap.001");
+    let second = dir.path().join("gap.002");
+    let fourth = dir.path().join("gap.004");
+    fs::write(&first, &data[..third]).unwrap();
+    fs::write(&second, &data[third..2 * third]).unwrap();
+    fs::write(&fourth, &data[2 * third..]).unwrap();
+
+    let opened = open_image(&first, InputFormat::Split).unwrap();
+    assert_eq!(opened.len, (2 * third) as u64);
+    assert!(
+        opened.warnings.iter().any(|w| w.code == "SPLIT_SEGMENT_GAP"
+            && w.message.contains('3')
+            && w.message.contains("gap.002")),
+        "missing split warning: {:?}",
+        opened.warnings
+    );
+    let mut actual = vec![0u8; opened.len as usize];
+    read_exact_at(opened.source.as_ref(), &mut actual, 0).unwrap();
+    assert_eq!(actual, data[..2 * third]);
+
+    let output = dir.path().join("gap-out");
+    let report_path = dir.path().join("gap-report.json");
+    let result = Command::new(bin())
+        .args([
+            "scan",
+            first.to_str().unwrap(),
+            "--input-format",
+            "split",
+            "--output",
+            output.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--types",
+            "jpeg",
+            "--min-size",
+            "1",
+            "--quiet",
+            "--json-report",
+            report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "SPLIT_SEGMENT_GAP"),
+        "missing SPLIT_SEGMENT_GAP: {report}"
+    );
+    assert_eq!(report["image_size"].as_u64().unwrap(), (2 * third) as u64);
+}
+
+/// H-36: VHD/VMDK are wrapped by the read-error policy.  A dynamic VHD whose
+/// allocated block points past EOF is zero-filled and recorded by default.
+#[test]
+fn vhd_short_read_uses_the_read_error_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0xABu8; 1024];
+    let mut image = build_vhd_dynamic(&data);
+    let beyond = ((image.len() / 512) as u32) + 8;
+    image[1536..1540].copy_from_slice(&beyond.to_be_bytes());
+    let path = dir.path().join("missing-block.vhd");
+    fs::write(&path, &image).unwrap();
+
+    let opts = carvex::io::OpenOptions {
+        on_read_error: carvex::io::OnReadError::ZeroFill,
+        ..Default::default()
+    };
+    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
+    let mut buf = vec![0xFFu8; 512];
+    assert_eq!(opened.source.read_at(0, &mut buf).unwrap(), 512);
+    assert!(
+        buf.iter().all(|b| *b == 0),
+        "short read was not zero-filled"
+    );
+    let regions = opened.unreadable_regions.lock().unwrap();
+    assert_eq!(regions.len(), 1, "regions: {regions:?}");
+    assert_eq!(regions[0].offset, 0);
+    assert_eq!(regions[0].len, 512);
+    assert!(regions[0].detail.is_some());
+
+    let opts = carvex::io::OpenOptions {
+        on_read_error: carvex::io::OnReadError::Abort,
+        ..Default::default()
+    };
+    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
+    let mut buf = vec![0u8; 512];
+    assert!(opened.source.read_at(0, &mut buf).is_err());
+    assert_eq!(opened.unreadable_regions.lock().unwrap().len(), 1);
+}
+
+/// H-36 (L24): a read that crosses the declared disk length is clamped to
+/// `len - offset`, even though the allocated block holds more bytes.
+#[test]
+fn vhd_read_crossing_the_declared_length_is_clamped() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0xABu8; 1024];
+    let path = dir.path().join("clamped.vhd");
+    fs::write(&path, build_vhd_dynamic(&data)).unwrap();
+
+    let opened =
+        carvex::io::open_image_with_options(&path, InputFormat::Vhd, &Default::default()).unwrap();
+    assert_eq!(opened.len, 1024);
+    let mut buf = vec![0xFFu8; 512];
+    assert_eq!(opened.source.read_at(1000, &mut buf).unwrap(), 24);
+    assert!(buf[..24].iter().all(|b| *b == 0xAB));
+    assert!(
+        opened.unreadable_regions.lock().unwrap().is_empty(),
+        "a clamp at the declared end is not an unreadable region"
+    );
+}
+
+/// H-36: a truncated flat VMDK extent is governed by the same policy.
+#[test]
+fn vmdk_short_read_uses_the_read_error_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0xCDu8; 1024];
+    let (descriptor, flat) = build_vmdk_flat(&data);
+    let descriptor_path = dir.path().join("short.vmdk");
+    let flat_path = dir.path().join("disk-flat.vmdk");
+    fs::write(&descriptor_path, descriptor).unwrap();
+    fs::write(&flat_path, flat).unwrap();
+
+    let opts = carvex::io::OpenOptions {
+        on_read_error: carvex::io::OnReadError::ZeroFill,
+        ..Default::default()
+    };
+    let opened =
+        carvex::io::open_image_with_options(&descriptor_path, InputFormat::Vmdk, &opts).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&flat_path)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let mut buf = vec![0xFFu8; 512];
+    assert_eq!(opened.source.read_at(0, &mut buf).unwrap(), 512);
+    assert!(buf.iter().all(|b| *b == 0));
+    let regions = opened.unreadable_regions.lock().unwrap();
+    assert_eq!(regions.len(), 1, "regions: {regions:?}");
+    assert_eq!(regions[0].offset, 0);
+    assert_eq!(regions[0].len, 512);
+}
+
+/// H-36 (Q15 mechanism): `--vhd-sector-bitmap honour` returns zeroes for a
+/// sector whose bit is clear; the default `ignore` keeps the old bytes.
+#[test]
+fn vhd_sector_bitmap_option_is_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0xABu8; 1024];
+    let mut image = build_vhd_dynamic(&data);
+    // The fixture's block bitmap lives at 2048; mark every sector present,
+    // then clear sector 1 (LSB-first).
+    image[2048..2048 + 16].fill(0xFF);
+    image[2048] &= !0x02;
+    let path = dir.path().join("bitmap.vhd");
+    fs::write(&path, &image).unwrap();
+
+    let ignore = carvex::io::OpenOptions::default();
+    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &ignore).unwrap();
+    let mut all = vec![0u8; 1024];
+    read_exact_at(opened.source.as_ref(), &mut all, 0).unwrap();
+    assert!(all.iter().all(|b| *b == 0xAB), "ignore changed the bytes");
+
+    let honour = carvex::io::OpenOptions {
+        vhd_sector_bitmap: carvex::io::VhdSectorBitmap::Honour,
+        ..Default::default()
+    };
+    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &honour).unwrap();
+    let mut all = vec![0u8; 1024];
+    read_exact_at(opened.source.as_ref(), &mut all, 0).unwrap();
+    assert!(all[..512].iter().all(|b| *b == 0xAB));
+    assert!(
+        all[512..].iter().all(|b| *b == 0),
+        "cleared bit was not honoured"
+    );
+}
+
+/// H-36: a `u64::MAX` stdin cap is a typed error, not an overflow panic.
+#[test]
+fn max_stdin_bytes_overflow_is_a_typed_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    let result = Command::new(bin())
+        .args([
+            "scan",
+            "-",
+            "--input-format",
+            "stdin",
+            "--output",
+            output.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--max-stdin-bytes",
+            "18446744073709551615",
+            "--quiet",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("too large"), "stderr: {stderr}");
+    assert!(!stderr.contains("panicked"), "stderr: {stderr}");
+}

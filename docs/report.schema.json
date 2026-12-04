@@ -254,7 +254,8 @@
       "properties": {
         "offset": { "type": "integer", "minimum": 0 },
         "len": { "type": "integer", "minimum": 0 },
-        "reason": { "type": "string" }
+        "reason": { "type": "string", "description": "Stable failure key without the request offset (H-36)" },
+        "detail": { "type": "string", "description": "First full error text for the merged range (H-36)" }
       }
     },
     "internal_error": {

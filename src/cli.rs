@@ -1,7 +1,7 @@
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::io::{
     open_image_with_options, sha256_source, FreeStreamSource, InputFormat, OnReadError,
-    OpenOptions, OpenedImage, RegionLog, UnreadableRegion,
+    OpenOptions, OpenedImage, RegionLog, UnreadableRegion, VhdSectorBitmap,
 };
 use crate::report;
 use crate::scan::{
@@ -72,6 +72,9 @@ struct InfoArgs {
     /// Maximum bytes spooled from stdin (0 = unlimited)
     #[arg(long, value_parser = parse_size, default_value = "0")]
     max_stdin_bytes: u64,
+    /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
+    #[arg(long, value_enum, default_value = "ignore")]
+    vhd_sector_bitmap: VhdSectorBitmap,
     /// Directory for the stdin spool file
     #[arg(long)]
     spool_dir: Option<PathBuf>,
@@ -102,6 +105,9 @@ struct ScanArgs {
     /// Maximum bytes spooled from stdin (0 = unlimited)
     #[arg(long, value_parser = parse_size, default_value = "0")]
     max_stdin_bytes: u64,
+    /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
+    #[arg(long, value_enum, default_value = "ignore")]
+    vhd_sector_bitmap: VhdSectorBitmap,
     /// Directory for the stdin spool file
     #[arg(long)]
     spool_dir: Option<PathBuf>,
@@ -372,8 +378,12 @@ fn info(args: InfoArgs) -> Result<i32> {
         on_read_error: args.on_read_error,
         max_stdin_bytes: args.max_stdin_bytes,
         spool_dir: args.spool_dir.clone(),
+        vhd_sector_bitmap: args.vhd_sector_bitmap,
     };
     let image = open_image_with_options(&args.image, args.input_format, &options)?;
+    for notice in &image.warnings {
+        eprintln!("warning[{}]: {}", notice.code, notice.message);
+    }
     let len = image.len;
     let source = image.source.as_ref();
 
@@ -896,11 +906,12 @@ fn write_abort_partial_report(spec: AbortReportSpec<'_, '_>) -> Result<()> {
         return Ok(());
     }
     let first = &unreadable_regions[0];
+    let reason = first.detail.as_deref().unwrap_or(&first.reason);
     warnings.push(Warning::new(
         "READ_ABORTED",
         format!(
-            "scan aborted at byte {} after an unreadable source range: {}",
-            first.offset, first.reason
+            "scan aborted at byte {} after an unreadable source range: {reason}",
+            first.offset
         ),
     ));
     let mut partial = scan::partial_report(input, opts, ctx, warnings);
@@ -1254,6 +1265,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
         on_read_error: args.on_read_error,
         max_stdin_bytes: args.max_stdin_bytes,
         spool_dir: args.spool_dir.clone(),
+        vhd_sector_bitmap: args.vhd_sector_bitmap,
     };
     let image: OpenedImage = open_image_with_options(&args.image, args.input_format, &options)?;
     let len = image.len;
@@ -1306,6 +1318,9 @@ fn scan(args: ScanArgs) -> Result<i32> {
         Err(_) => Vec::new(),
     };
     let mut warnings = selection.warnings;
+    for notice in &image.warnings {
+        warnings.push(Warning::new(&notice.code, notice.message.clone()));
+    }
     if let Some(warning) = unreadable_warning(&unreadable_regions) {
         warnings.push(warning);
     }

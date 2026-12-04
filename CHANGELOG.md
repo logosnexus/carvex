@@ -58,6 +58,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-36 (Part R): evidence containers now apply the read-error policy
+  consistently. VHD and VMDK reads are wrapped like raw/split reads; a
+  compressed E01 chunk whose zlib stream ends early records its decoded-prefix
+  tail instead of leaving silent zeroes. A split image with a missing middle
+  segment emits `SPLIT_SEGMENT_GAP`, reads only the segments before the gap and
+  exits 3; it never guesses the missing size or concatenates later segments.
+  Unreadable ranges merge on a stable offset-free key with the first full error
+  text in the additive optional `detail` field, `--max-stdin-bytes u64::MAX` is
+  a typed error instead of an overflow panic, and VHD allocated-block reads are
+  clamped to the declared disk size. The new `--vhd-sector-bitmap
+  ignore|honour` option implements the VHD sector bitmap behind an explicit
+  opt-in; the default stays `ignore` pending §9 Q15. Complete split sets,
+  default raw scans, scores, output names and golden D0 are unchanged.
 - H-34 (Part R): when `--time-budget` expires or SIGINT arrives during the
   scan pass, `bytes_scanned` now reports only finished scan tasks and
   `throughput_mib_s` equals `bytes_scanned / duration`, instead of claiming the

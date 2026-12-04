@@ -79,6 +79,22 @@ impl Default for OnReadError {
     }
 }
 
+/// Whether a dynamic VHD's sector bitmap is honoured (H-36, §9 Q15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VhdSectorBitmap {
+    /// Read block data as-is, ignoring the sector bitmap (pre-H-36 default).
+    Ignore,
+    /// Return zeroes for sectors whose bitmap bit is clear (VHD spec).
+    Honour,
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for VhdSectorBitmap {
+    fn default() -> Self {
+        Self::Ignore
+    }
+}
+
 /// A byte range that could not be read from the source, with the reason.
 #[derive(Debug, Clone, Serialize)]
 pub struct UnreadableRegion {
@@ -86,25 +102,59 @@ pub struct UnreadableRegion {
     pub offset: u64,
     /// Length of the unreadable region in bytes.
     pub len: u64,
-    /// Read failure reason.
+    /// Stable failure key, without the request offset (H-36).
     pub reason: String,
+    /// First human-readable failure text for this merged region (H-36).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A container-level warning raised while opening an image (H-36).
+#[derive(Debug, Clone)]
+pub struct OpenWarning {
+    /// Stable warning code.
+    pub code: String,
+    /// Human-readable explanation.
+    pub message: String,
 }
 
 /// Shared log of unreadable ranges discovered while reading an image.
 pub type RegionLog = Arc<Mutex<Vec<UnreadableRegion>>>;
 
-pub(crate) fn record_unreadable(log: &RegionLog, offset: u64, len: u64, reason: &str) {
+/// Record a failure with a stable key and keep the first full error text.
+///
+/// Coalescing uses the key, not a formatted offset, so consecutive damaged
+/// sectors or chunks merge into one range even when their request offsets
+/// differ (H-36). Arithmetic is checked; an overflowing range starts a new
+/// entry rather than wrapping.
+pub(crate) fn record_unreadable_detail(
+    log: &RegionLog,
+    offset: u64,
+    len: u64,
+    reason: &str,
+    detail: Option<&str>,
+) {
     if let Ok(mut regions) = log.lock() {
         if let Some(last) = regions.last_mut() {
-            if last.offset + last.len == offset && last.reason == reason {
-                last.len += len;
-                return;
+            let contiguous = last
+                .offset
+                .checked_add(last.len)
+                .is_some_and(|end| end == offset);
+            if contiguous && last.reason == reason {
+                if let Some(total) = last.len.checked_add(len) {
+                    last.len = total;
+                    if last.detail.is_none() {
+                        last.detail = detail.map(str::to_string);
+                    }
+                    return;
+                }
             }
         }
         regions.push(UnreadableRegion {
             offset,
             len,
             reason: reason.to_string(),
+            detail: detail.map(str::to_string),
         });
     }
 }
@@ -132,12 +182,15 @@ impl PolicySource {
     }
 
     fn handle_error(&self, offset: u64, buf: &mut [u8], error: &io::Error) -> io::Result<usize> {
-        let reason = format!("read error at byte {offset}: {error}");
+        // H-36: the coalescing key is stable and offset-free; the first full
+        // error text is kept separately.
+        let key = format!("read error ({:?})", error.kind());
+        let detail = format!("read error at byte {offset}: {error}");
         if self.policy == OnReadError::Abort {
-            record_unreadable(&self.regions, offset, buf.len() as u64, &reason);
+            record_unreadable_detail(&self.regions, offset, buf.len() as u64, &key, Some(&detail));
             return Err(io::Error::new(
                 error.kind(),
-                format!("read aborted: {reason}"),
+                format!("read aborted: {detail}"),
             ));
         }
 
@@ -166,7 +219,7 @@ impl PolicySource {
                     })?
                     .copy_from_slice(tmp);
             } else {
-                record_unreadable(&self.regions, lo, want as u64, &reason);
+                record_unreadable_detail(&self.regions, lo, want as u64, &key, Some(&detail));
             }
             cursor = hi;
         }
@@ -183,8 +236,37 @@ impl ImageSource for PolicySource {
         if buf.is_empty() {
             return Ok(0);
         }
+        let source_len = self.inner.len();
         match self.inner.read_at(offset, buf) {
-            Ok(n) => Ok(n),
+            Ok(n) if n == buf.len() => Ok(n),
+            Ok(n) => {
+                // H-36: a declared-length source that returns a short read
+                // before its logical end has an unreadable tail.  A short
+                // read that reaches the logical end is a normal EOF.
+                let tail_offset = offset.checked_add(n as u64).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "read-error offset")
+                })?;
+                if tail_offset >= source_len {
+                    return Ok(n);
+                }
+                let tail = buf
+                    .get_mut(n..)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "read-error tail"))?;
+                let readable = (source_len - tail_offset).min(tail.len() as u64) as usize;
+                let tail = tail
+                    .get_mut(..readable)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "read-error tail"))?;
+                let error = io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "source returned {n} of {} bytes before the declared end",
+                        n + tail.len()
+                    ),
+                );
+                let filled = self.handle_error(tail_offset, tail, &error)?;
+                n.checked_add(filled)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "read-error length"))
+            }
             Err(error) => self.handle_error(offset, buf, &error),
         }
     }
@@ -349,6 +431,8 @@ pub struct OpenedImage {
     /// Byte ranges that could not be read (H-22).  Filled by container
     /// readers and copied into the scan report by the CLI.
     pub unreadable_regions: RegionLog,
+    /// Container-level warnings raised while opening the image (H-36).
+    pub warnings: Vec<OpenWarning>,
     _temp_guard: Option<NamedTempFile>,
 }
 
@@ -372,6 +456,8 @@ pub struct OpenOptions {
     pub max_stdin_bytes: u64,
     /// Optional spool directory for container materialization.
     pub spool_dir: Option<PathBuf>,
+    /// Dynamic VHD sector-bitmap policy (default: ignore until Q15).
+    pub vhd_sector_bitmap: VhdSectorBitmap,
 }
 
 impl Default for OpenOptions {
@@ -381,6 +467,7 @@ impl Default for OpenOptions {
             on_read_error: OnReadError::ZeroFill,
             max_stdin_bytes: 0,
             spool_dir: None,
+            vhd_sector_bitmap: VhdSectorBitmap::Ignore,
         }
     }
 }
@@ -403,6 +490,31 @@ pub fn open_image_with_options(
             )
         },
     )?
+}
+
+/// Describe a missing split segment before the first gap (H-36).
+fn split_gap_warning(image: &SplitRaw, path: &Path) -> Option<OpenWarning> {
+    let missing = image.missing_segments();
+    if missing.is_empty() {
+        return None;
+    }
+    let last = image
+        .source_paths()
+        .last()
+        .map_or_else(|| path.display().to_string(), |p| p.display().to_string());
+    let list = missing
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(OpenWarning {
+        code: "SPLIT_SEGMENT_GAP".to_string(),
+        message: format!(
+            "split image is missing segment number(s) {list}; \
+             reading segments up to the gap (last: {last}) and \
+             ignoring any later segments"
+        ),
+    })
 }
 
 fn open_image_inner(
@@ -432,6 +544,7 @@ fn open_image_inner(
     };
 
     let regions: RegionLog = Arc::new(Mutex::new(Vec::new()));
+    let mut notices = Vec::new();
     let (source, len, paths): (Box<dyn ImageSource>, u64, Vec<PathBuf>) = match chosen {
         InputFormat::Auto => unreachable!("auto was resolved above"),
         InputFormat::Raw => (
@@ -445,6 +558,9 @@ fn open_image_inner(
         ),
         InputFormat::Split => {
             let image = SplitRaw::open(path)?;
+            if let Some(warning) = split_gap_warning(&image, path) {
+                notices.push(warning);
+            }
             let len = image.len();
             let paths = image.source_paths();
             (
@@ -458,22 +574,40 @@ fn open_image_inner(
             )
         }
         InputFormat::E01 => {
+            // E01 applies `--on-read-error` itself at chunk granularity; a
+            // second wrapper would record the same failure twice (H-36).
             let image = E01Image::open_with(path, options.on_read_error, Arc::clone(&regions))?;
             let len = image.len();
             let paths = image.source_paths();
             (Box::new(image), len, paths)
         }
         InputFormat::Vhd => {
-            let image = VhdImage::open(path)?;
+            let image = VhdImage::open_with(path, options.vhd_sector_bitmap)?;
             let len = image.len();
             let paths = image.source_paths();
-            (Box::new(image), len, paths)
+            (
+                Box::new(PolicySource::new(
+                    Box::new(image),
+                    options.on_read_error,
+                    Arc::clone(&regions),
+                )),
+                len,
+                paths,
+            )
         }
         InputFormat::Vmdk => {
             let image = VmdkImage::open_with(path, options.allow_external_extents)?;
             let len = image.len();
             let paths = image.source_paths();
-            (Box::new(image), len, paths)
+            (
+                Box::new(PolicySource::new(
+                    Box::new(image),
+                    options.on_read_error,
+                    Arc::clone(&regions),
+                )),
+                len,
+                paths,
+            )
         }
         InputFormat::Stdin => bail!("stdin cannot be opened from a path"),
     };
@@ -486,6 +620,7 @@ fn open_image_inner(
         identity: Some(identity),
         format: chosen,
         unreadable_regions: regions,
+        warnings: notices,
         _temp_guard: None,
     })
 }
@@ -497,7 +632,15 @@ fn open_stdin(options: &OpenOptions) -> Result<OpenedImage> {
     };
     let mut stdin = io::stdin().lock();
     let copied = if options.max_stdin_bytes > 0 {
-        let mut limited = stdin.take(options.max_stdin_bytes + 1);
+        // H-36: `+ 1` is checked so u64::MAX is a typed error, not an
+        // overflow panic in the release profile.
+        let probe = options.max_stdin_bytes.checked_add(1).with_context(|| {
+            format!(
+                "--max-stdin-bytes {} is too large to probe",
+                options.max_stdin_bytes
+            )
+        })?;
+        let mut limited = stdin.take(probe);
         io::copy(&mut limited, &mut temp).context("cannot read image from stdin")?
     } else {
         io::copy(&mut stdin, &mut temp).context("cannot read image from stdin")?
@@ -525,6 +668,7 @@ fn open_stdin(options: &OpenOptions) -> Result<OpenedImage> {
         identity: None,
         format: InputFormat::Stdin,
         unreadable_regions: Arc::new(Mutex::new(Vec::new())),
+        warnings: Vec::new(),
         _temp_guard: Some(temp),
     })
 }
@@ -709,6 +853,51 @@ mod tests {
         assert_eq!(regions.len(), 1);
         assert_eq!(regions[0].offset, READ_ERROR_SECTOR * 2);
         assert_eq!(regions[0].len, READ_ERROR_SECTOR);
+    }
+
+    #[test]
+    fn unreadable_regions_merge_on_a_stable_key_and_keep_the_first_detail() {
+        let regions: RegionLog = Arc::new(Mutex::new(Vec::new()));
+        record_unreadable_detail(
+            &regions,
+            0,
+            READ_ERROR_SECTOR,
+            "read error (Other)",
+            Some("first failure at byte 0"),
+        );
+        record_unreadable_detail(
+            &regions,
+            READ_ERROR_SECTOR,
+            READ_ERROR_SECTOR,
+            "read error (Other)",
+            Some("second failure at byte 512"),
+        );
+        record_unreadable_detail(
+            &regions,
+            READ_ERROR_SECTOR * 2,
+            READ_ERROR_SECTOR,
+            "checksum mismatch",
+            None,
+        );
+        // An overflowing end must start a new region instead of wrapping.
+        record_unreadable_detail(&regions, u64::MAX - 10, 20, "overflow", None);
+        record_unreadable_detail(&regions, 0, READ_ERROR_SECTOR, "overflow", None);
+
+        let regions = regions.lock().unwrap();
+        assert_eq!(regions.len(), 4, "regions: {regions:?}");
+        assert_eq!(regions[0].offset, 0);
+        assert_eq!(regions[0].len, READ_ERROR_SECTOR * 2);
+        assert_eq!(regions[0].reason, "read error (Other)");
+        assert_eq!(
+            regions[0].detail.as_deref(),
+            Some("first failure at byte 0")
+        );
+        assert_eq!(regions[1].offset, READ_ERROR_SECTOR * 2);
+        assert_eq!(regions[1].reason, "checksum mismatch");
+        assert_eq!(regions[2].offset, u64::MAX - 10);
+        assert_eq!(regions[2].reason, "overflow");
+        assert_eq!(regions[3].offset, 0);
+        assert_eq!(regions[3].reason, "overflow");
     }
 
     #[test]

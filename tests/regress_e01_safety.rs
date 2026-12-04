@@ -152,6 +152,167 @@ fn partial_final_chunk_is_tolerated() {
     );
 }
 
+/// Build a three-chunk compressed E01 whose final chunk is a complete zlib
+/// stream that inflates to only half of the declared chunk size (H-36).
+fn short_compressed_chunk_e01(dir: &Path) -> PathBuf {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    const CHUNK: usize = 32768;
+    fn compress(data: &[u8]) -> Vec<u8> {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    let chunks = [
+        compress(&vec![0x41u8; CHUNK]),
+        compress(&vec![0x42u8; CHUNK]),
+        compress(&vec![0x43u8; CHUNK / 2]),
+    ];
+
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"EVF\x09\x0d\x0a\xff\x00\x01\x00\x00\x00\x00");
+    le16(&mut buf, 9, 1);
+    le16(&mut buf, 11, 0);
+
+    let volume_data = 13 + 76;
+    let sectors_desc = volume_data + 24;
+    let sectors_data = sectors_desc + 76;
+    let table_desc = sectors_data + chunks.iter().map(Vec::len).sum::<usize>();
+    let table_data = table_desc + 76;
+    let done_desc = table_data + 24 + 3 * 4;
+
+    let mut vol = [0u8; 24];
+    le32(&mut vol, 8, (CHUNK / 512) as u32);
+    le32(&mut vol, 12, 512);
+    le64(&mut vol, 16, (CHUNK * 3 / 512) as u64);
+    section(&mut buf, &name16(b"volume"), sectors_desc as u64, &vol);
+    assert_eq!(buf.len(), sectors_desc);
+
+    let sectors_len = chunks.iter().map(Vec::len).sum::<usize>();
+    let mut sectors = [0u8; 76];
+    sectors[..7].copy_from_slice(b"sectors");
+    sectors[16..24].copy_from_slice(&(table_desc as u64).to_le_bytes());
+    sectors[24..32].copy_from_slice(&(sectors_len as u64).to_le_bytes());
+    buf.extend_from_slice(&sectors);
+    assert_eq!(buf.len(), sectors_data);
+
+    let mut offsets = Vec::new();
+    for chunk in &chunks {
+        offsets.push(buf.len() as u32);
+        buf.extend_from_slice(chunk);
+    }
+    assert_eq!(buf.len(), table_desc);
+
+    let mut table = vec![0u8; 24];
+    le32(&mut table, 0, 3);
+    le64(&mut table, 8, 0);
+    for offset in offsets {
+        table.extend_from_slice(&(0x8000_0000 | offset).to_le_bytes());
+    }
+    section(&mut buf, &name16(b"table"), done_desc as u64, &table);
+    assert_eq!(buf.len(), done_desc);
+    section(&mut buf, &name16(b"done"), 0, &[]);
+
+    let path = dir.join("short-zlib.E01");
+    fs::write(&path, &buf).unwrap();
+    path
+}
+
+/// H-36: a compressed E01 chunk that ends early records its unreadable tail
+/// and exits 3 under the default policy.
+#[test]
+fn short_compressed_chunk_records_the_unreadable_tail() {
+    let dir = tmp_dir("h36_e01_short");
+    let image = short_compressed_chunk_e01(&dir);
+    let output = dir.join("out");
+    let report = dir.join("report.json");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+        .args([
+            "scan",
+            image.to_str().unwrap(),
+            "--input-format",
+            "e01",
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--min-size",
+            "1",
+            "--quiet",
+            "--json-report",
+            report.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(3), "expected incomplete-run exit code");
+
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let warnings = value["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["code"] == "UNREADABLE_REGION"),
+        "missing UNREADABLE_REGION warning: {warnings:?}"
+    );
+    let regions = value["unreadable_regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1, "unexpected regions: {regions:?}");
+    assert_eq!(regions[0]["offset"], 65_536 + 16_384);
+    assert_eq!(regions[0]["len"], 16_384);
+    assert_eq!(regions[0]["reason"], "EWF compressed chunk ended early");
+    assert!(
+        regions[0]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("16384 of 32768"),
+        "missing detail: {}",
+        regions[0]
+    );
+}
+
+/// H-36: the same short stream is an error under `--on-read-error abort`.
+#[test]
+fn short_compressed_chunk_aborts_when_asked() {
+    let dir = tmp_dir("h36_e01_short_abort");
+    let image = short_compressed_chunk_e01(&dir);
+    let output = dir.join("out");
+    let report = dir.join("report.json");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+        .args([
+            "scan",
+            image.to_str().unwrap(),
+            "--input-format",
+            "e01",
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--min-size",
+            "1",
+            "--on-read-error",
+            "abort",
+            "--quiet",
+            "--json-report",
+            report.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "expected abort exit code");
+
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let warnings = value["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["code"] == "READ_ABORTED"),
+        "missing READ_ABORTED warning: {warnings:?}"
+    );
+    let regions = value["unreadable_regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1, "unexpected regions: {regions:?}");
+    assert_eq!(regions[0]["offset"], 65_536 + 16_384);
+    assert_eq!(regions[0]["len"], 16_384);
+}
+
 /// Build a two-chunk uncompressed E01 whose first chunk contains a JPEG that
 /// crosses into the second chunk.  Corrupting the second chunk forces a
 /// checksum mismatch while leaving the JPEG header intact.

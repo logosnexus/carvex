@@ -7,7 +7,7 @@
 // H-11: hostile container fields must be handled with checked access.
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{be_u32, be_u64, ones_complement};
+use super::{be_u32, be_u64, ones_complement, VhdSectorBitmap};
 use crate::io::{read_vec_at, ImageSource, RawFile};
 use anyhow::{bail, Context, Result};
 use std::io;
@@ -23,6 +23,7 @@ enum Layout {
         bat: Vec<u32>,
         block_size: u64,
         bitmap_bytes: u64,
+        sector_bitmap: VhdSectorBitmap,
     },
 }
 
@@ -37,6 +38,11 @@ pub struct VhdImage {
 impl VhdImage {
     /// Open a fixed or dynamic VHD and expose its guest-visible byte stream.
     pub fn open(path: &std::path::Path) -> Result<Self> {
+        Self::open_with(path, VhdSectorBitmap::Ignore)
+    }
+
+    /// Open a VHD with an explicit sector-bitmap policy (H-36, §9 Q15).
+    pub fn open_with(path: &std::path::Path, sector_bitmap: VhdSectorBitmap) -> Result<Self> {
         let file = RawFile::open(path)?;
         let file_len = file.len();
         if file_len < 2 * SECTOR {
@@ -129,6 +135,7 @@ impl VhdImage {
                 bat,
                 block_size,
                 bitmap_bytes,
+                sector_bitmap,
             },
         })
     }
@@ -143,6 +150,7 @@ impl VhdImage {
         bat: &[u32],
         block_size: u64,
         bitmap_bytes: u64,
+        sector_bitmap: VhdSectorBitmap,
         offset: u64,
         buf: &mut [u8],
     ) -> io::Result<usize> {
@@ -172,13 +180,40 @@ impl VhdImage {
                 done += zeros;
                 continue;
             }
+
+            // H-36: the allocated-block branch must never read past the
+            // declared disk length.
+            let remaining = (buf.len() - done) as u64;
+            let want = if sector_bitmap == VhdSectorBitmap::Honour {
+                // Honour one sector at a time so a cleared bit inside the
+                // block returns zeroes instead of the stored bytes.  VHD
+                // bitmaps are LSB-first within each byte.
+                let sector = within / SECTOR;
+                let sector_end = (sector + 1).saturating_mul(SECTOR);
+                let want = (sector_end - within).min(remaining).min(self.len - pos) as usize;
+                if !self.sector_present(entry, sector)? {
+                    let end = done.checked_add(want).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "VHD zero range")
+                    })?;
+                    buf.get_mut(done..end)
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "VHD read destination")
+                        })?
+                        .fill(0);
+                    done += want;
+                    continue;
+                }
+                want
+            } else {
+                (block_size - within).min(remaining).min(self.len - pos) as usize
+            };
+
             let file_offset = (u64::from(entry) * SECTOR)
                 .checked_add(bitmap_bytes)
                 .and_then(|n| n.checked_add(within))
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "VHD block offset overflow")
                 })?;
-            let want = (block_size - within).min((buf.len() - done) as u64) as usize;
             let end = done
                 .checked_add(want)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "VHD read range"))?;
@@ -192,6 +227,31 @@ impl VhdImage {
             done += n;
         }
         Ok(done)
+    }
+
+    /// Read one bit of a block's sector bitmap (H-36).  Returns `true` when
+    /// the sector is present; callers only ask when the policy is `honour`.
+    fn sector_present(&self, entry: u32, sector: u64) -> io::Result<bool> {
+        // Bitmap bits are packed LSB-first: bit 0 of byte 0 is sector 0.
+        let bit_offset = sector / 8;
+        let bitmap_offset = u64::from(entry)
+            .checked_mul(SECTOR)
+            .and_then(|n| n.checked_add(bit_offset))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "VHD bitmap offset overflow")
+            })?;
+        let mut byte = [0u8; 1];
+        let n = self.file.read_at(bitmap_offset, &mut byte)?;
+        if n != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "VHD sector bitmap is truncated",
+            ));
+        }
+        let shift = sector % 8;
+        byte.first()
+            .map(|b| (b >> shift) & 1 != 0)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "VHD bitmap read"))
     }
 }
 
@@ -210,7 +270,8 @@ impl ImageSource for VhdImage {
                 bat,
                 block_size,
                 bitmap_bytes,
-            } => self.read_dynamic(bat, *block_size, *bitmap_bytes, offset, buf),
+                sector_bitmap,
+            } => self.read_dynamic(bat, *block_size, *bitmap_bytes, *sector_bitmap, offset, buf),
         }
     }
 }

@@ -9,7 +9,7 @@
 // H-11: hostile container fields must be handled with checked access.
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{adler32, le_u16, le_u32, le_u64, record_unreadable, OnReadError, RegionLog};
+use super::{adler32, le_u16, le_u32, le_u64, record_unreadable_detail, OnReadError, RegionLog};
 use crate::io::{read_vec_at, ImageSource, RawFile};
 use anyhow::{bail, Context, Result};
 use flate2::read::ZlibDecoder;
@@ -247,6 +247,7 @@ impl E01Image {
                 return self.unreadable_or_bail(
                     chunk_start,
                     expected as u64,
+                    "EWF compressed chunk is truncated",
                     format!(
                         "EWF compressed chunk at byte {} is truncated",
                         reference.offset
@@ -266,12 +267,13 @@ impl E01Image {
                     io::Error::new(io::ErrorKind::InvalidData, "EWF decode buffer")
                 })?;
                 match decoder.read(target) {
-                    Ok(0) => break, // a short final chunk is zero-filled
+                    Ok(0) => break,
                     Ok(n) => filled += n,
                     Err(e) => {
                         return self.unreadable_or_bail(
                             chunk_start,
                             expected as u64,
+                            "cannot decompress EWF chunk",
                             format!(
                                 "cannot decompress EWF chunk at byte {}: {e}",
                                 reference.offset
@@ -279,6 +281,9 @@ impl E01Image {
                         );
                     }
                 }
+            }
+            if filled < expected {
+                self.record_short_tail(chunk_start, filled, expected, reference)?;
             }
             Ok(out)
         } else {
@@ -316,6 +321,7 @@ impl E01Image {
             self.unreadable_or_bail(
                 chunk_start,
                 expected as u64,
+                "checksum mismatch in EWF chunk",
                 format!(
                     "checksum mismatch in EWF chunk at byte {}",
                     reference.offset
@@ -324,15 +330,45 @@ impl E01Image {
         }
     }
 
+    /// Record the zero-filled tail of a compressed chunk that ended early.
+    ///
+    /// The decoded prefix is kept; the policy decides whether the run aborts
+    /// or the tail is recorded and zero-filled (H-36).
+    fn record_short_tail(
+        &self,
+        chunk_start: u64,
+        filled: usize,
+        expected: usize,
+        reference: &ChunkRef,
+    ) -> Result<()> {
+        let tail_offset = chunk_start
+            .checked_add(filled as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "EWF chunk range"))?;
+        let tail_len = (expected - filled) as u64;
+        let key = "EWF compressed chunk ended early";
+        let detail = format!(
+            "EWF compressed chunk at byte {} produced {filled} of {expected} bytes",
+            reference.offset
+        );
+        record_unreadable_detail(&self.unreadable, tail_offset, tail_len, key, Some(&detail));
+        if self.on_read_error == OnReadError::Abort {
+            bail!(detail);
+        }
+        Ok(())
+    }
+
     /// Apply the configured `--on-read-error` policy for an unreadable chunk.
-    fn unreadable_or_bail(&self, offset: u64, len: u64, reason: String) -> Result<Vec<u8>> {
+    fn unreadable_or_bail(
+        &self,
+        offset: u64,
+        len: u64,
+        key: &str,
+        detail: String,
+    ) -> Result<Vec<u8>> {
+        record_unreadable_detail(&self.unreadable, offset, len, key, Some(&detail));
         match self.on_read_error {
-            OnReadError::Abort => {
-                record_unreadable(&self.unreadable, offset, len, &reason);
-                bail!(reason)
-            }
+            OnReadError::Abort => bail!(detail),
             OnReadError::ZeroFill | OnReadError::Skip => {
-                record_unreadable(&self.unreadable, offset, len, &reason);
                 let mut out = Vec::new();
                 out.try_reserve_exact(len as usize)
                     .context("EWF zero-fill allocation failed")?;
