@@ -304,6 +304,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         partition_type: ctx.partition_type.clone(),
         label,
         details: ntfs_details(&geom, mft_data_size, mft_records, bitmap.len()),
+        fat_cache: None,
     })
 }
 
@@ -1302,6 +1303,7 @@ pub fn deleted_entries_fuzz(
         partition_index: None,
         partition_type: None,
         reads: Default::default(),
+        fat: None,
     };
     deleted_entries(&ctx, boot, limits)
         .map(|deleted| deleted.entries)
@@ -1352,6 +1354,7 @@ mod tests {
             partition_index: None,
             partition_type: None,
             reads: Default::default(),
+            fat: None,
         };
         assert!(parse(&ctx, &[0u8; 100]).is_err());
     }
