@@ -772,6 +772,25 @@ instead of an arithmetic-overflow panic. The optional `detail` field is the only
 report-schema addition; no score, emission rule, output name or default path
 changed.
 
+### 3.16. Unreadable metadata is unknown, not empty (H-43)
+
+Filesystem metadata reads now carry the same `--on-read-error` policy and
+`unreadable_regions[]` log as image reads. A failed FAT32 or NTFS deleted-file
+head read is recorded and, for NTFS, the row keeps a
+`metadata_head_unreadable` note instead of disappearing; the FAT32 head length
+is clamped to the readable volume prefix first, so a file at the volume edge
+keeps its prefix and `truncated_by_volume` note. An unreadable or absent NTFS
+`$Bitmap` yields `allocation_state_unknown`: the `overwritten_clusters` check is
+`ok: null`, the JSON field is absent, and the row's `validity_reason` is
+`allocation_state_unknown`. It never reports zero overwritten clusters for an
+unknown allocation state. The helper returns `Ok(None)` (or `Err` under
+`abort`) rather than valid-looking zero bytes; only an actual failed read or a
+malformed structure changes the result. Partition-table reads propagate their
+error instead of substituting an empty table. PDF xref-stream decoding requires
+the payload to cover `entries x stride`; a short payload fails `xref_entries`
+and stays `partial`/`suspect`. A zero-width `/W[0]` now defaults each entry to
+type 1, per PDF 32000-1 7.5.8.2.
+
 ---
 
 ## 4. Experimental Methodology

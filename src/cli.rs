@@ -1223,12 +1223,32 @@ fn apply_free_stream_pass(
     Ok(())
 }
 
+/// H-43: metadata reads can discover unreadable regions after the initial
+/// snapshot; report them and keep the exit code honest.
+fn refresh_metadata_regions(
+    report: &mut ScanReport,
+    regions: &crate::io::RegionLog,
+    warnings: &mut Vec<Warning>,
+) {
+    let refreshed: Vec<UnreadableRegion> = match regions.lock() {
+        Ok(regions) => regions.clone(),
+        Err(_) => Vec::new(),
+    };
+    report.unreadable_regions = refreshed.clone();
+    warnings.retain(|warning| warning.code != "UNREADABLE_REGION");
+    if let Some(warning) = unreadable_warning(&refreshed) {
+        warnings.push(warning);
+    }
+}
+
 fn apply_metadata_pass(
     report: &mut ScanReport,
     source: &dyn crate::io::ImageSource,
     volumes: &[FsInfo],
     opts: &ScanOptions,
     out_dir: &Path,
+    unreadable_regions: &crate::io::RegionLog,
+    on_read_error: OnReadError,
 ) -> Result<()> {
     if volumes.is_empty() {
         bail!("--metadata requires at least one selected volume");
@@ -1249,6 +1269,10 @@ fn apply_metadata_pass(
         start_seq,
         known: &mut known,
         initial_output_bytes,
+        reads: crate::fs::MetadataReads {
+            regions: Some(unreadable_regions),
+            on_read_error,
+        },
     })?;
     merge_metadata_report(report, results, stats, metadata_warnings);
     if opts.manifest {
@@ -1357,7 +1381,16 @@ fn scan(args: ScanArgs) -> Result<i32> {
         )?;
     }
     if args.metadata {
-        apply_metadata_pass(&mut report, source, &selection.volumes, &opts, &args.output)?;
+        apply_metadata_pass(
+            &mut report,
+            source,
+            &selection.volumes,
+            &opts,
+            &args.output,
+            &image.unreadable_regions,
+            args.on_read_error,
+        )?;
+        refresh_metadata_regions(&mut report, &image.unreadable_regions, &mut warnings);
     }
     finish_scan_report(
         report,

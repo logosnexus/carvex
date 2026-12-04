@@ -1836,3 +1836,48 @@ decision, and the consequences.
   CSV and golden D0 are unchanged. The optional `detail` field is additive in
   schema 2. VHD bitmap default and stdin limits are unchanged. Q15 and Q17 stay
   open; Q16 is untouched.
+
+## D-86. Unreadable metadata is unknown, not empty (H-43, 2026-12-03)
+
+- **Context:** the round-2 review listed 29 `unwrap_or_default()` sites. Most
+  are formatting, slice or `Option` uses where an absent value is genuinely
+  empty. Five were I/O sinks: the FAT32 deleted-file head, the NTFS deleted-file
+  head, the NTFS `$Bitmap`, and the two partition-table reads in
+  `fs/mod.rs`. A failed head read made the file look like it had no signature
+  and dropped it silently; a failed `$Bitmap` produced an empty bitmap, so
+  `bitmap_used` was false for every cluster and `overwritten_clusters` stayed
+  zero — an optimistic "not overwritten" for an unknown state. The PDF
+  xref-stream decoder also read past a short payload as type 0 (free) and
+  treated `/W[0] = 0` as type 0 instead of the spec default type 1.
+- **Decision:** (1) Every site is classified in the H-43 table in
+  `docs/PROGRESS.md`; only the five I/O sinks changed. (2) `MetadataReads`
+  carries the existing `RegionLog` and `--on-read-error` policy into the
+  filesystem parsers. `read_or_unreadable` records a failed read with
+  `record_unreadable_detail` and returns `Ok(None)` for `zero-fill`/`skip`
+  (or `Err` for `abort`); no failed read becomes valid-looking zero bytes.
+  (3) The FAT32 head length is clamped to the readable volume prefix before the
+  read, so a file at the volume edge keeps its prefix and its
+  `truncated_by_volume` note. (4) An unreadable NTFS head records the region,
+  annotates the entry with `metadata_head_unreadable`, and keeps the row
+  instead of dropping it. (5) An unreadable or structurally absent `$Bitmap`
+  becomes `allocation_unknown`: the entry gets the
+  `allocation_state_unknown` note, the `overwritten_clusters` check is
+  `ok: null`, the JSON field is absent, and the row's reason is
+  `allocation_state_unknown` rather than a zero-cluster claim. (6) The PDF
+  xref decoder requires `payload.len() >= entries × stride`, fails with the
+  `xref_entries` check otherwise, and defaults a zero-width type field to 1 as
+  PDF 32000-1 7.5.8.2 requires.
+- **Evidence:** the 29-site table and the red/green logs are in
+  `docs/PROGRESS.md` under H-43. Red `/tmp/opencode/h43-red.log` fails six tests
+  with the fixes disabled (FAT32 clamp, three metadata reads, both PDF
+  fixtures); green `/tmp/opencode/h43-green.log` and
+  `/tmp/opencode/h43-green2.log` pass the unit, metadata and PDF suites. The
+  PDF oracles are `qpdf --check`: the `/W [0 2 1]` fixture is accepted (with
+  unrelated page warnings) and the shortened fixture reports
+  "Cross-reference stream data has the wrong size; expected = 12; actual = 9".
+- **Consequences:** default scans, scores, output names, golden D0 and the 24
+  benign sites are unchanged. Only metadata or PDF validation that actually
+  hits an unreadable/truncated structure changes: it becomes explicitly
+  unknown or suspect instead of empty/free. `overwritten_clusters` remains an
+  optional JSON field, so the schema is unchanged. Metadata rows are still
+  never promoted to `verified` by metadata alone.

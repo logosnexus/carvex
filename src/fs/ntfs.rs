@@ -1,9 +1,10 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 use super::{
-    fat32::SliceSource, sanitize_name, DeletedEntries, DeletedEntry, FsInfo, FsKind,
-    MetadataLimits, MetadataPiece, MetadataPieceKind, MetadataScanStats, VolumeCtx,
+    fat32::SliceSource, read_or_unreadable, sanitize_name, DeletedEntries, DeletedEntry, FsInfo,
+    FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind, MetadataReads, MetadataScanStats,
+    VolumeCtx,
 };
-use crate::io::{read_vec_at, ImageSource};
+use crate::io::{read_vec_at, ImageSource, OnReadError};
 use crate::signatures::FileType;
 use crate::util::Extent;
 use anyhow::{bail, Context, Result};
@@ -31,6 +32,7 @@ struct NtfsCtx<'a> {
     volume_len: u64,
     cluster_size: u64,
     bytes_per_sector: u32,
+    reads: MetadataReads<'a>,
 }
 
 /// Sector count of an NTFS volume.
@@ -221,6 +223,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         volume_len: geom.volume_len,
         cluster_size: geom.bps as u64 * geom.spc as u64,
         bytes_per_sector: geom.bps,
+        reads: ctx.reads,
     };
 
     let mut rec0 = read_vec_at(ctx.source, geom.mft_abs, geom.record_size as usize)
@@ -626,7 +629,12 @@ impl NtfsCtx<'_> {
                     if phys_end > self.volume_offset.saturating_add(self.volume_len) {
                         bail!("NTFS: run points outside the volume");
                     }
-                    out.extend_from_slice(&read_vec_at(self.source, phys, take as usize)?);
+                    let take = usize::try_from(take).unwrap_or(usize::MAX);
+                    let Some(bytes) = read_or_unreadable(self.source, self.reads, phys, take)?
+                    else {
+                        bail!("NTFS: unreadable metadata range at byte {phys}");
+                    };
+                    out.extend_from_slice(&bytes);
                 }
                 None => out.resize(out.len().saturating_add(take as usize), 0),
             }
@@ -882,23 +890,48 @@ fn read_volume_bitmap(
     mft_runs: &[Run],
     geom: &NtfsGeometry,
     limits: &MetadataLimits,
-) -> Option<Vec<u8>> {
-    let rec = ntfs.read_record(mft_runs, 6, geom.record_size).ok()?;
+) -> Result<Option<Vec<u8>>> {
+    let rec = ntfs.read_record(mft_runs, 6, geom.record_size)?;
     if rec.get(0..4) != Some(b"FILE") {
-        return None;
+        return Ok(None);
     }
-    let attrs = parse_deleted_attrs(&rec, limits).ok()?;
-    let attr = attrs
+    let Ok(attrs) = parse_deleted_attrs(&rec, limits) else {
+        return Ok(None);
+    };
+    let Some(attr) = attrs
         .iter()
-        .find(|a| a.type_id == 0xB0 || a.type_id == 0x80)?;
-    let needed = usize::try_from(geom.total_clusters.div_ceil(8)).ok()?;
+        .find(|a| a.type_id == 0xB0 || a.type_id == 0x80)
+    else {
+        return Ok(None);
+    };
+    let Ok(needed) = usize::try_from(geom.total_clusters.div_ceil(8)) else {
+        return Ok(None);
+    };
     if needed as u64 > limits.max_work_bytes {
-        return None;
+        return Ok(None);
     }
     if let Some(bytes) = &attr.resident {
-        return bytes.get(..needed).map(<[u8]>::to_vec);
+        return Ok(bytes.get(..needed).map(<[u8]>::to_vec));
     }
-    ntfs.read_logical(&attr.runs, 0, needed as u64).ok()
+    ntfs.read_logical(&attr.runs, 0, needed as u64).map(Some)
+}
+
+/// Resolve `$Bitmap` for a metadata scan, honouring `--on-read-error`.
+///
+/// `None` means the allocation state is unknown (unreadable or structurally
+/// absent), never an empty bitmap that claims every cluster is free (H-43).
+fn bitmap_for_scan(
+    ctx: &VolumeCtx<'_>,
+    ntfs: &NtfsCtx<'_>,
+    mft_runs: &[Run],
+    geom: &NtfsGeometry,
+    limits: &MetadataLimits,
+) -> Result<Option<Vec<u8>>> {
+    match read_volume_bitmap(ntfs, mft_runs, geom, limits) {
+        Ok(bitmap) => Ok(bitmap),
+        Err(err) if ctx.reads.on_read_error == OnReadError::Abort => Err(err),
+        Err(_) => Ok(None),
+    }
 }
 
 fn bitmap_used(bitmap: &[u8], lcn: u64) -> bool {
@@ -1037,7 +1070,7 @@ struct NtfsRunSpecCtx<'a, 'b> {
     ctx: &'a VolumeCtx<'b>,
     ntfs: &'a NtfsCtx<'b>,
     geom: &'a NtfsGeometry,
-    bitmap: &'a [u8],
+    bitmap: Option<&'a [u8]>,
     limits: &'a MetadataLimits,
     volume_end: u64,
 }
@@ -1046,10 +1079,15 @@ fn ntfs_nonresident_pieces(
     spec: &NtfsRunSpecCtx<'_, '_>,
     data: &DeletedAttr,
     entry: &mut DeletedEntry,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, bool)> {
     let mut total = 0u64;
     let mut head: Vec<u8> = Vec::new();
+    let mut head_unreadable = false;
     let mut bad_run = false;
+    if spec.bitmap.is_none() {
+        entry.allocation_unknown = true;
+        entry.notes.push("allocation_state_unknown".to_string());
+    }
     for run in &data.runs {
         let offset = run
             .vcn
@@ -1084,12 +1122,16 @@ fn ntfs_nonresident_pieces(
                     bad_run = true;
                     break;
                 }
-                if bitmap_used(spec.bitmap, lcn) {
+                if spec.bitmap.is_some_and(|bitmap| bitmap_used(bitmap, lcn)) {
                     entry.overwritten_clusters = entry.overwritten_clusters.saturating_add(1);
                 }
-                if head.is_empty() {
+                if head.is_empty() && !head_unreadable {
                     let want = usize::try_from(length.min(512)).unwrap_or(512);
-                    head = read_vec_at(spec.ctx.source, phys, want).unwrap_or_default();
+                    match spec.ctx.read_or_unreadable(phys, want) {
+                        Ok(Some(bytes)) => head = bytes,
+                        Ok(None) => head_unreadable = true,
+                        Err(err) => return Err(err),
+                    }
                 }
                 entry.pieces.push(MetadataPiece {
                     kind: MetadataPieceKind::Physical,
@@ -1118,7 +1160,10 @@ fn ntfs_nonresident_pieces(
     if entry.overwritten_clusters > 0 {
         entry.notes.push("bitmap_cluster_allocated".to_string());
     }
-    Ok(head)
+    if head_unreadable {
+        entry.notes.push("metadata_head_unreadable".to_string());
+    }
+    Ok((head, head_unreadable))
 }
 
 /// Recover deleted NTFS `$MFT` records, bounded by `limits`.
@@ -1134,6 +1179,7 @@ pub fn deleted_entries(
         volume_len: geom.volume_len,
         cluster_size: geom.bps as u64 * geom.spc as u64,
         bytes_per_sector: geom.bps,
+        reads: ctx.reads,
     };
     let mut rec0 = read_vec_at(ctx.source, geom.mft_abs, geom.record_size as usize)
         .context("NTFS: cannot read $MFT record 0")?;
@@ -1157,7 +1203,7 @@ pub fn deleted_entries(
         ..MetadataScanStats::default()
     };
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
-    let bitmap = read_volume_bitmap(&ntfs, &mft_runs, &geom, limits).unwrap_or_default();
+    let bitmap = bitmap_for_scan(ctx, &ntfs, &mft_runs, &geom, limits)?;
     let mut out = Vec::new();
 
     for index in 0..scan_records {
@@ -1218,11 +1264,11 @@ pub fn deleted_entries(
             ctx,
             ntfs: &ntfs,
             geom: &geom,
-            bitmap: &bitmap,
+            bitmap: bitmap.as_deref(),
             limits,
             volume_end,
         };
-        let head = ntfs_nonresident_pieces(&run_spec, data, &mut entry)?;
+        let (head, head_unreadable) = ntfs_nonresident_pieces(&run_spec, data, &mut entry)?;
         if entry.pieces.is_empty() {
             if entry.unsupported {
                 out.push(entry);
@@ -1231,6 +1277,7 @@ pub fn deleted_entries(
         }
         if ntfs_signature_match(&head).is_none()
             && !entry.unsupported
+            && !head_unreadable
             && entry.overwritten_clusters == 0
         {
             continue;
@@ -1254,6 +1301,7 @@ pub fn deleted_entries_fuzz(
         max_len: image.len() as u64,
         partition_index: None,
         partition_type: None,
+        reads: Default::default(),
     };
     deleted_entries(&ctx, boot, limits)
         .map(|deleted| deleted.entries)
@@ -1303,6 +1351,7 @@ mod tests {
             max_len: 1024,
             partition_index: None,
             partition_type: None,
+            reads: Default::default(),
         };
         assert!(parse(&ctx, &[0u8; 100]).is_err());
     }
