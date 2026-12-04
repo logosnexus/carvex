@@ -951,6 +951,7 @@ impl Warning {
                 | "VOLUME_PARSE_FAILED"
                 | "FS_DETECTION_FAILED"
                 | "IMAGE_MODIFIED"
+                | "SPLIT_SEGMENT_GAP"
                 | "UNREADABLE_REGION"
                 | "READ_ABORTED"
                 | "CANDIDATE_SKIPPED_UNREADABLE"

@@ -657,6 +657,7 @@ mod tests {
             on_read_error: OnReadError::ZeroFill,
             max_stdin_bytes: 0,
             spool_dir: None,
+            vhd_sector_bitmap: crate::image::VhdSectorBitmap::Ignore,
         }
     }
 
