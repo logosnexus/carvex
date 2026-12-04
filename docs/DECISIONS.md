@@ -1881,3 +1881,36 @@ decision, and the consequences.
   unknown or suspect instead of empty/free. `overwritten_clusters` remains an
   optional JSON field, so the schema is unchanged. Metadata rows are still
   never promoted to `verified` by metadata alone.
+
+## D-87. Region flattening and free-stream lookup are linear (H-37, 2026-12-03)
+
+- **Context:** the report builder subtracted every already-covered extent from
+  every tagged region (`flatten_regions` / `subtract_extents`), so a FAT32
+  volume with N alternating free and allocated runs cost O(N²): the A.5 probe
+  took 0.67 / 2.53 / 10.19 / 39.19 s at 5 k / 10 k / 20 k / 40 k runs (about
+  ×4 per doubling) and region lookup used `plan.iter().position()`. On the same
+  host the reproduced baseline was 1.262 / 4.793 / 17.374 / 72.728 s.
+  `FreeStreamSource::locate` also restarted at extent 0 on every read, and the
+  FAT table was read once while parsing and again by the metadata pass.
+- **Decision:** (1) `flatten_regions` keeps one `covered_end` instead of a
+  growing `covered` vector. Because the tagged rows are sorted by offset, every
+  earlier row that crosses the current row's start covers it continuously up to
+  the largest covered end, so only one suffix can survive. Gap insertion is a
+  second ordered pass over the already sorted rows. (2) The old quadratic
+  `subtract_extents` stays in the test module as the oracle; a 2,000-case
+  proptest compares the two implementations over nested, adjacent, overlapping
+  and out-of-image layouts, and a 20 k-run timing test guards the slope.
+  (3) `extent_id` is assigned with `partition_point` on the sorted, merged scan
+  plan instead of a linear `position()`. (4) `FreeStreamSource` stores the
+  prefix-sum logical start of each extent and uses a stateless
+  `partition_point` lookup. The review's FIX-04 mutable/shared cursor is
+  rejected: `ImageSource::read_at(&self)` is shared by rayon workers and reads
+  are not monotonic. (5) The FAT table read by FAT32 parsing is stored as
+  `Arc<[u8]>` on `FsInfo` (not serialized) and shared through
+  `VolumeCtx::fat`; a standalone metadata call falls back to reading it.
+- **Consequences:** the `regions[]` rows, their order and the `--max-regions`
+  merge rules are unchanged; default scans, scores, output names, CSV and golden
+  D0 are unchanged. The measured after times are 0.133 / 0.241 / 0.373 / 0.758 s
+  with the same N+3 region counts, and the 40 k / 20 k ratio falls from 4.19 to
+  2.03. Peak memory holds one FAT copy per parsed volume instead of re-reading
+  it; H-43's unreadable-metadata policy still governs every metadata read.

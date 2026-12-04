@@ -468,9 +468,13 @@ metadata/runlist-assisted reassembly is implemented.
 `--free-stream` adds a second scan pass over the free extents of exactly one
 selected volume. The extents are concatenated in ascending physical order into
 a read-only logical stream; the scanner sees only that stream, so allocated
-clusters are never read by the pass. Only files whose fragments appear in
-ascending LBA order can be recovered this way; backwards-fragmented files are
-not supported. The flag is rejected with `--no-fs` and `--mode allocated`.
+clusters are never read by the pass. The stream stores the prefix-sum start of
+each extent and locates a logical offset with a stateless binary search, so a
+read does not rescan earlier extents and the lookup stays correct for
+non-monotonic reads from parallel workers (H-37). Only files whose fragments
+appear in ascending LBA order can be recovered this way; backwards-fragmented
+files are not supported. The flag is rejected with `--no-fs` and `--mode
+allocated`.
 
 Results from the second pass are deduplicated against the normal pass by
 SHA-256. An accepted row has `source="free-stream"` and physical `fragments[]`
@@ -695,10 +699,13 @@ volume.
 
 Each scanned region carries the `extent_id` of the scanner extent that reads
 it, matching the `extent_id` used by carved-file records. Unscanned regions
-have `extent_id: null`. `--max-regions` (default 4096, 0 = unlimited) merges
-adjacent rows with the same `scanned` state and sets `summarized: true` on the
-result; a merge across different original kinds uses the additive `mixed`
-kind. Coverage and `Σ len(scanned regions) == bytes_scanned` are never
+have `extent_id: null`. Both steps are linear in the number of rows: the tagged
+rows are sorted once and flattened with a single coverage end, and `extent_id`
+is assigned by binary search on the already sorted scan plan (H-37). The rows,
+their order and the `--max-regions` merge rules are unchanged. `--max-regions`
+(default 4096, 0 = unlimited) merges adjacent rows with the same `scanned`
+state and sets `summarized: true` on the result; a merge across different
+original kinds uses the additive `mixed` kind. Coverage and `Σ len(scanned regions) == bytes_scanned` are never
 relaxed. When the requested cap is smaller than the number of scanned/unscanned
 alternations, the exact map is retained instead of inventing a lossy summary.
 

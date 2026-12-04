@@ -12,6 +12,8 @@ use std::io;
 pub struct FreeStreamSource<'a> {
     backing: &'a dyn ImageSource,
     extents: Vec<Extent>,
+    /// Logical start offset of each extent (H-37).
+    starts: Vec<u64>,
     len: u64,
 }
 
@@ -26,12 +28,16 @@ impl<'a> FreeStreamSource<'a> {
                 .filter(|extent| extent.len > 0 && extent.end() > extent.offset)
                 .collect(),
         );
-        let len = extents
-            .iter()
-            .fold(0u64, |sum, extent| sum.saturating_add(extent.len));
+        let mut starts = Vec::with_capacity(extents.len());
+        let mut len = 0u64;
+        for extent in &extents {
+            starts.push(len);
+            len = len.saturating_add(extent.len);
+        }
         Self {
             backing,
             extents,
+            starts,
             len,
         }
     }
@@ -54,15 +60,16 @@ impl<'a> FreeStreamSource<'a> {
     /// Locate the extent containing `logical_offset`, returning its index and
     /// the byte offset inside that extent.
     fn locate(&self, logical_offset: u64) -> Option<(usize, u64)> {
-        let mut logical = 0u64;
-        for (index, extent) in self.extents.iter().enumerate() {
-            let extent_end = logical.saturating_add(extent.len);
-            if logical_offset >= logical && logical_offset < extent_end {
-                return Some((index, logical_offset - logical));
-            }
-            logical = extent_end;
-        }
-        None
+        // Stateless prefix-sum lookup: safe on the shared `&self` used by
+        // rayon workers and correct for non-monotonic reads (H-37).
+        let index = self
+            .starts
+            .partition_point(|start| *start <= logical_offset)
+            .checked_sub(1)?;
+        let start = *self.starts.get(index)?;
+        let extent = self.extents.get(index)?;
+        let within = logical_offset - start;
+        (within < extent.len).then_some((index, within))
     }
 
     /// Translate one logical byte offset into its physical image offset.
@@ -184,6 +191,44 @@ mod tests {
         assert_eq!(
             stream.physical_ranges(4, 4),
             vec![Extent { offset: 4, len: 1 }, Extent { offset: 7, len: 3 },]
+        );
+    }
+
+    #[test]
+    fn prefix_sum_lookup_matches_the_linear_reference_on_50k_extents() {
+        const N: usize = 50_000;
+        let backing = Mem(vec![0u8; N.saturating_mul(2)]);
+        let extents: Vec<Extent> = (0..N)
+            .map(|i| Extent {
+                offset: u64::try_from(i.saturating_mul(2)).unwrap_or(u64::MAX),
+                len: 1,
+            })
+            .collect();
+        let stream = FreeStreamSource::new(&backing, &extents);
+        assert_eq!(stream.len(), u64::try_from(N).unwrap_or(u64::MAX));
+        assert_eq!(stream.map_offset(0), Some(0));
+        assert_eq!(stream.map_offset(49_999), Some(99_998));
+        assert_eq!(stream.map_offset(50_000), None);
+
+        // Linear reference: walk the extents in logical order exactly as the
+        // pre-H-37 `locate` did.
+        let mut expected = Vec::new();
+        let mut logical = 0u64;
+        for extent in &extents {
+            expected.push(Extent {
+                offset: extent.offset,
+                len: extent.len,
+            });
+            logical = logical.saturating_add(extent.len);
+        }
+        assert_eq!(logical, stream.len());
+        assert_eq!(stream.physical_ranges(0, stream.len()), expected);
+        assert_eq!(
+            stream.physical_ranges(25_000, 10),
+            expected
+                .get(25_000..25_010)
+                .map(<[Extent]>::to_vec)
+                .unwrap_or_default()
         );
     }
 }

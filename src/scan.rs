@@ -5638,6 +5638,7 @@ fn deleted_entries_for_volume(
         partition_index: volume.partition_index,
         partition_type: volume.partition_type.clone(),
         reads: ctx.reads,
+        fat: volume.fat_cache.as_deref(),
     };
     match catch_unwind(AssertUnwindSafe(|| {
         fsx::deleted_entries(&volume_ctx, ctx.limits)

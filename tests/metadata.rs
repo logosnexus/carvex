@@ -1048,6 +1048,7 @@ fn volume_ctx<'a>(
             regions: Some(regions),
             on_read_error: OnReadError::ZeroFill,
         },
+        fat: None,
     }
 }
 

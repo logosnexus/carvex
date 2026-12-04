@@ -147,6 +147,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- H-37 (Part R): region flattening and free-stream lookup are now linear.
+  `flatten_regions` keeps one coverage end instead of subtracting every prior
+  extent, `extent_id` uses a binary search on the sorted scan plan,
+  `FreeStreamSource` stores extent prefix sums for a stateless
+  `partition_point` lookup, and each FAT is read once while parsing and shared
+  with the metadata pass. On the C.6 20k-run image the scan drops from 17.374 s
+  to 0.373 s and the 40k/20k ratio from 4.19 to 2.03. `regions[]` rows and
+  order, `--max-regions` semantics, default scans, scores, output names, CSV,
+  golden D0 and schema 1 are unchanged.
 - Prebuilt Linux and Windows binaries were rebuilt from `43dcf59bb01b` so the
   committed `dist/` artifacts include the H-09 fix. Both report
   `tool_info.commit = 43dcf59bb01b`; `dist/SHA256SUMS`, `dist/README.md` and the

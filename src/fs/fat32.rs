@@ -260,6 +260,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
     let label = String::from_utf8_lossy(boot.get(0x47..0x52).unwrap_or(&[]))
         .trim_end_matches([' ', '\0'])
         .to_string();
+    let fat_cache: std::sync::Arc<[u8]> = fat.into();
 
     Ok(FsInfo {
         kind: FsKind::Fat32,
@@ -276,6 +277,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         partition_type: ctx.partition_type.clone(),
         label: Some(label),
         details,
+        fat_cache: Some(fat_cache),
     })
 }
 
@@ -630,7 +632,12 @@ pub fn deleted_entries(
     limits: &MetadataLimits,
 ) -> Result<Vec<DeletedEntry>> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
-    let fat = ctx.read_vec(geom.fat_offset, geom.fat_bytes_needed as usize)?;
+    let fat = match ctx.fat {
+        Some(fat) => std::borrow::Cow::Borrowed(fat),
+        None => {
+            std::borrow::Cow::Owned(ctx.read_vec(geom.fat_offset, geom.fat_bytes_needed as usize)?)
+        }
+    };
     let cluster_bytes = usize::try_from(geom.cluster_size).context("FAT32: cluster too large")?;
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
     let mut out = Vec::new();
@@ -782,6 +789,7 @@ pub fn deleted_entries_fuzz(
         partition_index: None,
         partition_type: None,
         reads: Default::default(),
+        fat: None,
     };
     deleted_entries(&ctx, boot, limits).unwrap_or_default()
 }
@@ -821,6 +829,7 @@ mod tests {
             partition_index: None,
             partition_type: None,
             reads: Default::default(),
+            fat: None,
         };
         assert!(parse(&ctx, &[0u8; 100]).is_err());
     }
@@ -845,6 +854,7 @@ mod tests {
             partition_index: None,
             partition_type: None,
             reads: Default::default(),
+            fat: None,
         };
         let geom = Fat32Geometry {
             bps: 512,
@@ -908,6 +918,7 @@ mod tests {
             partition_index: Some(1),
             partition_type: Some("FAT32".into()),
             reads: Default::default(),
+            fat: None,
         };
         let fs = parse(&ctx, &boot()).unwrap();
         assert_eq!(fs.kind, FsKind::Fat32);
@@ -915,5 +926,71 @@ mod tests {
         assert_eq!(fs.total_clusters, 14);
         assert_eq!(fs.free_clusters, 13);
         assert_eq!(fs.label.as_deref(), Some("TESTVOL"));
+    }
+
+    struct CountingSource {
+        data: Vec<u8>,
+        fat_hits: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ImageSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let end = offset.saturating_add(buf.len() as u64);
+            if end > 512 && offset < 1024 {
+                self.fat_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let start = usize::try_from(offset).unwrap_or(usize::MAX);
+            if start >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn the_metadata_pass_reuses_the_fat_read_by_parsing() {
+        let mut img = vec![0u8; 16 * 512];
+        img[..512].copy_from_slice(&boot());
+        let fat = 512usize;
+        img[fat..fat + 4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
+        img[fat + 4..fat + 8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        img[fat + 8..fat + 12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        let src = CountingSource {
+            data: img,
+            fat_hits: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let ctx = VolumeCtx {
+            source: &src,
+            offset: 0,
+            max_len: 16 * 512,
+            partition_index: Some(1),
+            partition_type: Some("FAT32".into()),
+            reads: Default::default(),
+            fat: None,
+        };
+        let fs = parse(&ctx, &boot()).unwrap();
+        assert_eq!(src.fat_hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let metadata_ctx = VolumeCtx {
+            source: &src,
+            offset: 0,
+            max_len: 16 * 512,
+            partition_index: Some(1),
+            partition_type: Some("FAT32".into()),
+            reads: Default::default(),
+            fat: fs.fat_cache.as_deref(),
+        };
+        deleted_entries(&metadata_ctx, &boot(), &DEFAULT_METADATA_LIMITS).unwrap();
+        assert_eq!(
+            src.fat_hits.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the metadata pass read the FAT again instead of reusing the parse cache"
+        );
     }
 }
