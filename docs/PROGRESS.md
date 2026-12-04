@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-12-02 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34; earlier rows are dated records). Every status below
+> Last updated: 2026-12-03 (H0 Appendix A.5 baseline on the `a40477f` build and
+> Part R H-35/H-34/H-36; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -188,6 +188,65 @@ Residual risk / next: scan_progress counts finished 64 KiB tasks, so the last
 
 The decision, including why no additive key was added, is D-84 in
 `docs/DECISIONS.md`.
+
+### Part R H-36 — evidence-container policy, gaps and clamps (2026-12-03)
+
+```text
+Task: H-36 — apply the read-error policy to every evidence container, stop
+        silent split gaps and short E01 tails, stabilise unreadable-region
+        coalescing, check the stdin probe, clamp VHD reads, and put the VHD
+        sector bitmap behind an explicit option.
+Change: src/image/mod.rs (PolicySource around VHD/VMDK; short-read-as-tail;
+        checked stdin +1; VhdSectorBitmap option; OpenWarning; stable
+        reason/detail and checked coalescing), src/image/e01.rs (short zlib
+        tail records the decoded prefix; stable keys/details), src/image/split.rs
+        (all numeric siblings; contiguous prefix; missing list), src/image/vhd.rs
+        (bitmap honour, allocated-branch end clamp, LSB-first bit read),
+        src/cli.rs (--vhd-sector-bitmap on info/scan; image warnings in the
+        report; READ_ABORTED uses detail), src/scan.rs (SPLIT_SEGMENT_GAP in
+        the exit-3 set), src/io.rs (re-export), docs/report.schema.json
+        (optional detail).
+New tests: tests/evidence_formats.rs — split_gap_warns_and_stops_at_the_gap,
+        vhd_short_read_uses_the_read_error_policy,
+        vmdk_short_read_uses_the_read_error_policy,
+        vhd_sector_bitmap_option_is_explicit,
+        max_stdin_bytes_overflow_is_a_typed_error,
+        vhd_read_crossing_the_declared_length_is_clamped;
+        tests/regress_e01_safety.rs —
+        short_compressed_chunk_records_the_unreadable_tail and
+        short_compressed_chunk_aborts_when_asked; src/image/mod.rs —
+        unreadable_regions_merge_on_a_stable_key_and_keep_the_first_detail.
+Evidence: red /tmp/opencode/h36-red.log (with the six fixes disabled:
+        split gap, stdin, VHD clamp, bitmap, VHD/VMDK policy and both E01
+        short-stream tests fail) and /tmp/opencode/h36-red-merge.log (merge
+        disabled: 5 regions instead of 4) -> green
+        /tmp/opencode/h36-green.log (13 evidence + 6 E01 + 3 image tests).
+Measurement: A.5 S-SPLITGAP before 131,072 of 262,144 bytes, 0 files, no
+        warning, exit 0 -> after 131,072-byte prefix, SPLIT_SEGMENT_GAP,
+        exit 3. S-STDINMAX before "image parser panicked: attempt to add with
+        overflow", exit 1 -> after a typed "too large to probe" error, exit 1,
+        no "panicked". L14 short zlib before all three policies exit 0 with no
+        warning -> after default exit 3 + UNREADABLE_REGION over the 16,384-byte
+        tail, abort exit 1 + READ_ABORTED. VHD/VMDK before the policy was
+        bypassed -> after zero-fill records the range and abort errors. VHD
+        clamp before 512 bytes returned past a 1,024-byte disk -> after 24.
+        Bitmap default remains byte-identical; honour zeroes the cleared sector.
+        No score, emission rule, output name or golden D0 change; a complete
+        split set is unchanged.
+Gate: cargo fmt --check and clippy -D warnings green; targeted green logs
+        above; full gate /tmp/opencode/h36-full-gate.log -> GATE GREEN
+        (34 scenarios, 0 failures, 2 skipped X08/X17, golden G7 8/8,
+        0 failed tests, fn_len 0).
+Residual risk / next: Q15 (the LSB-first bitmap read needs a real-tool VHD
+        check before `honour` can become the default) and Q17 (an explicit
+        gap-filling option) remain open. Discovery starts at the lowest present
+        sibling, so a missing leading segment is not inferred because numbering
+        may conventionally start at .000 or .001. No acquired split set with a
+        genuinely missing segment was available.
+```
+
+The decision is D-85 in `docs/DECISIONS.md`; the report text is §3.9 and
+§3.15 of `docs/REPORT.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 

@@ -13,7 +13,7 @@ use std::path::Path;
 
 pub use crate::image::{
     open_image, open_image_with_options, FreeStreamSource, InputFormat, OnReadError, OpenOptions,
-    OpenedImage, RegionLog, SourceFile, SourceIdentity, UnreadableRegion,
+    OpenedImage, RegionLog, SourceFile, SourceIdentity, UnreadableRegion, VhdSectorBitmap,
 };
 
 /// A random-access, read-only byte source.

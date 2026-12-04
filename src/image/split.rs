@@ -5,6 +5,7 @@
 
 use crate::io::{ImageSource, RawFile};
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -14,15 +15,18 @@ pub struct SplitRaw {
     paths: Vec<PathBuf>,
     starts: Vec<u64>,
     len: u64,
+    missing: Vec<u64>,
 }
 
 impl SplitRaw {
     /// Discover the segment set containing `path` and open it read-only.
     ///
-    /// The segment number is the numeric file extension.  Discovery walks
-    /// both backwards and forwards so the caller may name any segment.
+    /// The segment number is the numeric file extension.  Every numeric
+    /// sibling with the same stem is inspected; the image is the contiguous
+    /// run starting at the lowest number.  A later segment across a gap is
+    /// never concatenated or guessed (H-36, §9 Q17).
     pub fn open(path: &Path) -> Result<Self> {
-        let paths = discover(path)?;
+        let (paths, missing) = discover(path)?;
         let mut files = Vec::with_capacity(paths.len());
         let mut starts = Vec::with_capacity(paths.len());
         let mut len = 0u64;
@@ -42,12 +46,18 @@ impl SplitRaw {
             paths,
             starts,
             len,
+            missing,
         })
     }
 
     /// Backing files tracked for source-change detection.
     pub(crate) fn source_paths(&self) -> Vec<PathBuf> {
         self.paths.clone()
+    }
+
+    /// Segment numbers missing before the first gap, in ascending order.
+    pub(crate) fn missing_segments(&self) -> &[u64] {
+        &self.missing
     }
 }
 
@@ -100,53 +110,69 @@ pub(crate) fn looks_like_split(path: &Path) -> bool {
     }
 }
 
-fn discover(path: &Path) -> Result<Vec<PathBuf>> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .context("split image needs a numeric segment extension")?;
+fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
     if !looks_like_split(path) {
         bail!(
             "split image '{}' needs a numeric extension such as .001",
             path.display()
         );
     }
-    let width = ext.len();
-    let start: u64 = ext.parse().context("invalid split segment number")?;
-
-    let mut paths = Vec::new();
-    let mut n = start;
-    loop {
-        let candidate = with_number(path, n, width);
-        if !candidate.is_file() {
-            break;
+    let stem = path.with_extension("");
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut siblings: BTreeMap<u64, PathBuf> = BTreeMap::new();
+    let entries = std::fs::read_dir(parent)
+        .with_context(|| format!("cannot list split segment directory '{}'", parent.display()))?;
+    for entry in entries {
+        let entry = entry.context("cannot read split segment directory entry")?;
+        let candidate = entry.path();
+        if candidate.with_extension("") != stem {
+            continue;
         }
-        paths.push(candidate);
-        if n == 0 {
-            break;
+        let Some(ext) = candidate.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if ext.is_empty() || ext.len() > 6 || !ext.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
-        n -= 1;
+        if let Ok(number) = ext.parse::<u64>() {
+            siblings.entry(number).or_insert(candidate);
+        }
     }
-    paths.reverse();
-
-    let mut n = start + 1;
-    loop {
-        let candidate = with_number(path, n, width);
-        if !candidate.is_file() {
-            break;
-        }
-        paths.push(candidate);
-        n += 1;
-    }
-
-    if paths.is_empty() {
+    if siblings.is_empty() {
         bail!("split image segment '{}' does not exist", path.display());
     }
-    Ok(paths)
-}
 
-fn with_number(path: &Path, n: u64, width: usize) -> PathBuf {
-    path.with_extension(format!("{n:0width$}"))
+    let present: Vec<u64> = siblings.keys().copied().collect();
+    let mut paths = Vec::new();
+    let Some(&first) = present.first() else {
+        bail!("split image segment '{}' does not exist", path.display());
+    };
+    let mut expected = first;
+    for (&number, candidate) in &siblings {
+        if number != expected {
+            break;
+        }
+        paths.push(candidate.clone());
+        expected = number
+            .checked_add(1)
+            .context("split segment number overflow")?;
+    }
+
+    let last = present.last().copied().unwrap_or(first);
+    let mut missing = Vec::new();
+    if let Some(&first_present) = present.first() {
+        let mut n = first_present;
+        while n <= last {
+            if !siblings.contains_key(&n) {
+                missing.push(n);
+            }
+            match n.checked_add(1) {
+                Some(next) => n = next,
+                None => break,
+            }
+        }
+    }
+    Ok((paths, missing))
 }
 
 #[cfg(test)]

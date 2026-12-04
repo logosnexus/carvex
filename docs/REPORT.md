@@ -616,22 +616,28 @@ evidence.
 ### 3.9. Read-error policy (H-22)
 
 `--on-read-error {abort|zero-fill|skip}` defaults to `zero-fill`, the behavior
-confirmed by the user during the review. E01 inflate/checksum failures and raw/split read
-errors are converted into a recorded `{offset, len, reason}` range plus an
-`UNREADABLE_REGION` warning. E01 failures are recorded at chunk granularity;
-raw and split reads are retried one 512-byte sector at a time, so good sectors
-in a failed request are retained. Zero-filled bytes are never treated as
-evidence: any output intersecting an unreadable range is not `verified` and
-carries an `overlaps_unreadable_region: false` check. With `skip`, candidates
-needing the unreadable bytes are dropped while unaffected files are unchanged.
+confirmed by the user during the review. E01 inflate/checksum failures and
+raw, split, VHD and VMDK read errors are converted into a recorded
+`{offset, len, reason}` range plus an `UNREADABLE_REGION` warning. E01 failures
+are recorded at chunk granularity; a compressed chunk whose zlib stream ends
+before the declared chunk size records the decoded prefix's unreadable tail.
+Raw, split, VHD and VMDK reads are retried one 512-byte sector at a time, so
+good sectors in a failed request are retained. A short read that reaches the
+source's declared end is a normal EOF; a short read before it is handled as an
+unreadable tail. Zero-filled bytes are never treated as evidence: any output
+intersecting an unreadable range is not `verified` and carries an
+`overlaps_unreadable_region: false` check. With `skip`, candidates needing the
+unreadable bytes are dropped while unaffected files are unchanged.
 
-With `abort`, the reader records the failed range before returning an error.
-The CLI then writes a schema-2 partial report with no carved files, the recorded
-`unreadable_regions[]`, `UNREADABLE_REGION` and `READ_ABORTED`, and returns the
-original error so the process exits 1. A completed run with unreadable ranges
-still exits 3 as an incomplete run. VHD and VMDK keep their own
-container-specific error semantics; real libewf and `.E02` controls are
-SKIPPED because `ewfacquire` is unavailable.
+The coalescing key in `reason` is stable and offset-free; the first full error
+text is kept in the additive optional `detail` field (schema 2). Consecutive
+failures with the same key and contiguous ranges merge into one region, and the
+range arithmetic is checked. With `abort`, the reader records the failed range
+before returning an error. The CLI then writes a schema-2 partial report with no
+carved files, the recorded `unreadable_regions[]`, `UNREADABLE_REGION` and
+`READ_ABORTED`, and returns the original error so the process exits 1. A
+completed run with unreadable ranges still exits 3 as an incomplete run. Real
+libewf and `.E02` controls are SKIPPED because `ewfacquire` is unavailable.
 
 ### 3.10. Container identity in reports (H-25)
 
@@ -743,6 +749,28 @@ claim only.
 - `--csv-report` outputs a flat table.
 - `--quiet` and `--verbose` control the log level.
 - The default output directory must be empty; `--force` allows overwriting.
+
+### 3.15. Evidence containers: gaps, clamping and policy (H-36)
+
+Split discovery now lists every numeric sibling with the same stem and reads
+the contiguous run starting at the lowest present number. If a number is
+missing before the last sibling, the image is read only up to the gap, the scan
+emits `SPLIT_SEGMENT_GAP` naming the missing numbers, and the run exits 3.
+Later segments are never concatenated and the size of a missing segment is
+never guessed. A complete segment set is unchanged. This implements the
+recommended §9 Q17 behaviour; the question remains open for a user decision on
+an explicit gap-filling option.
+
+A dynamic VHD read is clamped to the declared current size even when the
+allocated block contains more bytes. The per-sector presence bitmap is still
+ignored by default; `--vhd-sector-bitmap honour` makes a cleared bit return
+zeroes, with bits read LSB-first inside each bitmap byte. The default remains
+`ignore` until §9 Q15 is answered with a real-tool VHD check.
+
+`--max-stdin-bytes 18446744073709551615` is a typed "too large to probe" error
+instead of an arithmetic-overflow panic. The optional `detail` field is the only
+report-schema addition; no score, emission rule, output name or default path
+changed.
 
 ---
 
@@ -1046,7 +1074,7 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
 7. **Complex fragmented MFT.** The current NTFS parser reads `$MFT` through a single unnamed `$DATA` attribute; images with an attribute list or multiple `$MFT` extents may not be fully supported. Oversized FAT tables (> 512 MiB) are also rejected to avoid unbounded memory allocation.
 8. **No real-world Windows testing.**
 9. **Search-space confound (F-16).** CarveX `unallocated` scans only free space, while Foremost/Scalpel/PhotoRec scan the whole image; part of the recall/FP difference on mixed images is *definitional* of the mode, not just a matter of carving-algorithm quality. The full pair of modes (baseline on the same unallocated blob, CarveX on the whole image with and without the validator) has not been run to separate these two factors — the figures in §5 must be read under the stated conditions only and must not be generalized.
-10. **Evidence-source scope (B-04).** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table but does not interpret the per-sector presence bitmap inside an allocated block, so a partially written block may expose stale bytes. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
+10. **Evidence-source scope (B-04).** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
 11. **Resource-budget scope (R-01/R-02).** `--max-memory` bounds carve buffers,
    retained carved outputs and B-06 stitch buffers; it is not a total
    process-RSS allocator cap, and JPEG/PDF decoder internals are not fully
@@ -1070,9 +1098,13 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
     multi-segment image, real block device or Windows read failure was
     available. Raw/split sectors are retried at a fixed 512-byte granularity,
     which may be narrower or wider than a device's native failure unit. VHD and
-    VMDK errors are governed by their container readers, not by
-    `PolicySource`, and an abort partial report contains no carved files
-    because the run stopped before a complete candidate set existed.
+    VMDK reads are wrapped by the same policy; E01 keeps its chunk-level policy
+    because wrapping it again would record one failure twice. A compressed E01
+    chunk that ends early records the decoded prefix's unreadable tail. An abort
+    partial report contains no carved files because the run stopped before a
+    complete candidate set existed. Split gap handling is tested with synthetic
+    segment files; no acquired split set with a genuinely missing segment was
+    available.
 
 ---
 

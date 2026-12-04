@@ -1794,3 +1794,45 @@ decision, and the consequences.
 - **Consequences:** no default-scan change; the golden D0 run completes well
   inside the budget and is byte-identical. The A.5 row 10 measured on the
   pre-fix build remains recorded as the before value.
+
+## D-85. Container gaps, short E01 streams and VHD policy are explicit (H-36, 2026-12-03)
+
+- **Context:** the evidence-container readers bypassed `--on-read-error` for
+  VHD and VMDK; a compressed E01 chunk that inflated to fewer bytes than
+  declared left a silent zero tail; split discovery stopped at the first
+  missing segment without naming it; unreadable ranges were keyed by a reason
+  string containing the request offset, so contiguous failures never merged;
+  `--max-stdin-bytes u64::MAX + 1` panicked; and the VHD allocated-block branch
+  was not clamped to the declared disk size. The review's L21 "wraps to zero"
+  claim is false because the release profile checks overflow; the panic is
+  still a defect.
+- **Decision:** (1) VHD and VMDK are wrapped in `PolicySource`. E01 is not
+  double-wrapped: it applies the policy at chunk granularity, and a second
+  wrapper would record the same failure twice; its compressed short tail is
+  routed through the same helper. (2) A short read that reaches the source's
+  declared length remains normal EOF; a short read before it is an unreadable
+  tail. (3) Split discovery scans every numeric sibling, reads only the
+  contiguous prefix, emits `SPLIT_SEGMENT_GAP` naming the missing numbers and
+  exits 3; it never invents a missing segment's size or concatenates across the
+  gap. This is the §9 Q17 recommendation; Q17 remains open. (4) The coalescing
+  key is stable and offset-free; the first full error text is the additive
+  optional `detail` field, and range arithmetic is checked. (5) The stdin probe
+  uses `checked_add(1)` and returns a typed error. (6) The VHD allocated-block
+  read is clamped to `len - pos`. (7) The VHD sector bitmap is implemented only
+  behind `--vhd-sector-bitmap honour`; the default remains `ignore` pending
+  §9 Q15 and a real-tool VHD check. Bits are read LSB-first.
+- **Evidence:** `tests/evidence_formats.rs` covers the `.001/.002/.004` gap
+  (`SPLIT_SEGMENT_GAP`, exit 3, prefix length), VHD and VMDK short reads under
+  `zero-fill`/`abort`, the explicit bitmap option, the stdin typed error and
+  the VHD end clamp. `tests/regress_e01_safety.rs` covers a complete zlib
+  stream that inflates to 16,384 of 32,768 bytes (default: `UNREADABLE_REGION`
+  over the tail and exit 3; `abort`: exit 1 with `READ_ABORTED`). The merge and
+  checked-add unit test is in `src/image/mod.rs`. Red evidence:
+  `/tmp/opencode/h36-red.log` (eight failures with the fixes disabled) and
+  `/tmp/opencode/h36-red-merge.log` (merge disabled); green:
+  `/tmp/opencode/h36-green.log` (13 + 6 + 3 tests).
+- **Consequences:** a gapped split image now exits 3 with a warning and reads
+  only the prefix; a complete split set, default raw scan, scores, output names,
+  CSV and golden D0 are unchanged. The optional `detail` field is additive in
+  schema 2. VHD bitmap default and stdin limits are unchanged. Q15 and Q17 stay
+  open; Q16 is untouched.
