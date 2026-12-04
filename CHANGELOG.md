@@ -58,6 +58,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-39 (Part R): `--fragment-recovery` now bounds its B-06 footer index and
+  working memory instead of collecting every footer in the image. The footer
+  list keeps the earliest `min(4 × max-frag-candidates, 8192)` hits per type,
+  is charged to `--max-memory`, and stops at the last head's usable window; the
+  per-footer tail probe is cached once per cluster from the existing 64-byte
+  classification read, the filler join pool is an exact bounded top-K heap, and
+  the kept-file gap/multi-footer probes are capped and stop-checked. The A.5
+  192/384/768 MiB footer peaks fall from 158/287/541 MiB to a flat 92/93/93 MiB,
+  the 192 MiB tail-probe case finishes in ≈1.3 s without
+  `FRAGMENT_TIME_LIMIT` (was 41.7 s), and the sparse 8 GiB case drops from
+  23.5 s with the limit hit to 5.7 s. The A.4 B-06 fixtures and the gap matrix
+  produce byte-identical joins and hashes, so no scoring, threshold or default
+  changed.
 - H-43 (Part R): unreadable filesystem metadata is now reported as unknown
   instead of being turned into empty data. The five I/O `unwrap_or_default()`
   sinks (FAT32/NTFS deleted-file heads, NTFS `$Bitmap`, and both partition-table

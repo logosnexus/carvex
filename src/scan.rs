@@ -22,7 +22,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 use sha2::Digest;
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -3110,20 +3111,43 @@ fn find_footers(
     extents: &[Extent],
     kinds: &[FileType],
     opts: &ScanOptions,
+    budget: &MemoryBudget,
+    scan_end: u64,
 ) -> Result<HashMap<FileType, Vec<u64>>> {
     let mut found: HashMap<FileType, Vec<u64>> = kinds.iter().map(|&k| (k, Vec::new())).collect();
+    let cap = opts.max_frag_candidates.saturating_mul(4).min(8192);
+    // H-39: the bounded hit lists are working memory, so charge them to the
+    // shared permit pool. The estimate includes the per-entry map overhead.
+    let _footer_guard = BudgetGuard::reserve(
+        budget,
+        cap.saturating_mul(kinds.len()).saturating_mul(32) as u64,
+        "bounded fragment footer lists",
+    )?;
     // H-12b: fragment footer scanning also avoids a per-chunk task vector.
-    for task in TaskPlan::new(extents, 1024 * 1024).iter() {
+    'chunks: for task in TaskPlan::new(extents, 1024 * 1024).iter() {
+        // H-39: a footer can only follow a head inside that head's
+        // max-size/max-gap window; scanning past every such window cannot
+        // produce a usable footer. This keeps sparse multi-GiB volumes flat.
+        if task.start >= scan_end {
+            break 'chunks;
+        }
+        let allowed = (scan_end - task.start).min(task.scan_len);
         let mut buf = vec![0u8; task.read_len as usize];
         read_exact_at(source, &mut buf, task.start)
             .with_context(|| format!("cannot read fragment scan chunk at {}", task.start))?;
-        let searchable = buf.get(..task.scan_len as usize).unwrap_or(&buf);
+        let searchable = buf.get(..allowed as usize).unwrap_or(&buf);
         for &kind in kinds {
             let needle = footer_needle(kind);
             let Some(hits) = found.get_mut(&kind) else {
                 continue;
             };
+            if hits.len() >= cap {
+                continue;
+            }
             for rel in memchr::memmem::find_iter(searchable, needle) {
+                if hits.len() >= cap {
+                    break;
+                }
                 let mut footer_len = needle.len();
                 // PDF %%EOF is followed by an optional line ending that is
                 // part of the original file.  Include it so a stitch can be
@@ -3137,13 +3161,19 @@ fn find_footers(
                     }
                 }
                 let end = task.start + rel as u64 + footer_len as u64;
-                if end <= task.start + task.scan_len && hits.last() != Some(&end) {
+                if end <= scan_end && end <= task.start + task.scan_len && hits.last() != Some(&end)
+                {
                     hits.push(end);
                 }
             }
         }
+        if kinds
+            .iter()
+            .all(|kind| found.get(kind).is_some_and(|hits| hits.len() >= cap))
+        {
+            break 'chunks;
+        }
     }
-    let cap = opts.max_frag_candidates.saturating_mul(4).min(8192);
     for hits in found.values_mut() {
         hits.sort_unstable();
         hits.dedup();
@@ -3160,15 +3190,19 @@ fn contiguous_range_has_multiple_footers(
     kind: FileType,
     start: u64,
     len: u64,
+    stop: &Stop,
 ) -> bool {
     let needle = footer_needle(kind);
     let overlap = needle.len().saturating_sub(1);
     let mut buf = vec![0u8; 1024 * 1024];
     let mut carry = Vec::new();
     let mut offset = start;
-    let end = start.saturating_add(len);
+    let end = start.saturating_add(len.min(16 * 1024 * 1024));
     let mut count = 0usize;
     while offset < end {
+        if stop.check() {
+            return false;
+        }
         let want = (buf.len() - carry.len()) as u64;
         let take = (end - offset).min(want) as usize;
         buf[..carry.len()].copy_from_slice(&carry);
@@ -3281,21 +3315,26 @@ fn contiguous_range_has_gap(
     cluster_size: u64,
     start: u64,
     len: u64,
+    stop: &Stop,
 ) -> bool {
     if cluster_size == 0 || len <= cluster_size.saturating_mul(2) {
         return false;
     }
+    // H-39: bound the P5 re-read cost with a stop check and a small scan cap.
+    let scan_limit = cluster_size.saturating_mul(4096).min(len);
     let sample_len = cluster_size.min(64) as usize;
-    // One small read per cluster made ordinary images pay hundreds of syscalls
-    // for a stage that finds no head. Read a bounded block and inspect every
-    // cluster boundary inside it, preserving the exact same samples.
     let clusters_per_block = (256 * 1024u64 / cluster_size).max(1);
     let span = cluster_size.saturating_mul(clusters_per_block);
     let mut buf = vec![0u8; span.saturating_add(sample_len as u64) as usize];
     let step = usize::try_from(cluster_size).unwrap_or(usize::MAX);
     let mut offset = start.saturating_add(cluster_size);
-    let end = start.saturating_add(len).saturating_sub(cluster_size);
+    let end = start
+        .saturating_add(scan_limit)
+        .saturating_sub(cluster_size);
     while offset < end {
+        if stop.check() {
+            return false;
+        }
         let block_end = end.min(offset.saturating_add(span));
         let take = (block_end - offset) as usize;
         let read_len = take + sample_len;
@@ -3324,23 +3363,48 @@ fn gap_cluster_flags(
     base: u64,
     cluster_size: u64,
     extent_end: u64,
-) -> (Vec<bool>, Vec<bool>) {
+    stop: &Stop,
+    deadline: Instant,
+) -> GapFlags {
     let sample_len = cluster_size.min(64) as usize;
     let mut window = vec![0u8; sample_len];
     let clusters = extent_end.saturating_sub(base) / cluster_size;
     let mut filler = Vec::with_capacity(clusters.saturating_add(1) as usize);
     let mut header = Vec::with_capacity(clusters.saturating_add(1) as usize);
+    let mut tail_plausible = Vec::with_capacity(clusters.saturating_add(1) as usize);
     for index in 0..=clusters {
+        if index % 4096 == 0 && (stop.check() || Instant::now() >= deadline) {
+            break;
+        }
         let Some(offset) = base.checked_add(index.saturating_mul(cluster_size)) else {
             filler.push(false);
             header.push(false);
+            tail_plausible.push(false);
             continue;
         };
         let readable = read_exact_at(source, &mut window, offset).is_ok();
+        let is_header = readable && starts_with_file_header(&window);
+        // H-39: `tail_window_plausible` samples exactly 32 bytes, so derive
+        // the cached decision from the same prefix. If the 64-byte filler
+        // sample crossed the extent end but 32 bytes are still readable, make
+        // the one fallback read needed to keep the two paths identical.
+        let mut probe = [0u8; 32];
+        let (probe_ok, probe_bytes): (bool, &[u8]) = if readable {
+            (true, &window[..window.len().min(probe.len())])
+        } else if read_exact_at(source, &mut probe, offset).is_ok() {
+            (true, probe.as_slice())
+        } else {
+            (false, &[])
+        };
+        let probe_is_header = probe_ok && starts_with_file_header(probe_bytes);
+        let probe_all_zero = probe_ok && probe_bytes.iter().all(|&byte| byte == 0);
         filler.push(readable && window_is_gap_like(&window));
-        header.push(readable && starts_with_file_header(&window));
+        header.push(is_header);
+        // H-39: same semantics as tail_window_plausible() but from the
+        // already-read window, so the tail probe is O(1) per lookup.
+        tail_plausible.push(probe_ok && !probe_all_zero && !probe_is_header);
     }
-    (filler, header)
+    (filler, header, tail_plausible)
 }
 
 fn cluster_flag(flags: &[bool], base: u64, cluster_size: u64, offset: u64) -> bool {
@@ -3391,6 +3455,39 @@ fn join_rank(join: &FragmentJoin) -> (u8, u64, std::cmp::Reverse<u64>, u64, u64,
     )
 }
 
+type JoinRank = (u8, u64, std::cmp::Reverse<u64>, u64, u64, u64, u64);
+
+/// H-39: heap entry ordered by [`join_rank`] only. Two joins with the same rank
+/// are the same geometry, so dropping one is not observable. The heap keeps the
+/// best `max_frag_candidates` filler joins while they are enumerated and its
+/// root supplies the worst retained rank, which lets the monotone gap scan stop
+/// early without changing the sort-then-truncate result.
+#[derive(Clone, Copy)]
+struct RankedJoin {
+    rank: JoinRank,
+    join: FragmentJoin,
+}
+
+impl PartialEq for RankedJoin {
+    fn eq(&self, other: &Self) -> bool {
+        self.rank == other.rank
+    }
+}
+
+impl Eq for RankedJoin {}
+
+impl PartialOrd for RankedJoin {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedJoin {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank.cmp(&other.rank)
+    }
+}
+
 /// H-30: derive PNG bifragment candidates from the chunk CRC-32 oracle.
 ///
 /// The oracle is only a candidate generator. Every join returned here still
@@ -3408,7 +3505,47 @@ struct CandidateJoinsCtx<'a> {
     fs: &'a FsInfo,
     extents: &'a [Extent],
     opts: &'a ScanOptions,
+    budget: &'a MemoryBudget,
     stop: &'a Stop,
+    /// H-39: B-06's fragment-stage wall-clock safety net. Work units remain
+    /// authoritative; this only bounds a single head's expensive enumeration.
+    frag_deadline: Instant,
+    /// H-39: one gap-flag pass per volume extent, shared by every head in it.
+    gap_flags: &'a RefCell<GapFlagCache>,
+}
+
+type GapFlagKey = (u64, u64, u64);
+type GapFlags = (Vec<bool>, Vec<bool>, Vec<bool>);
+
+#[derive(Default)]
+struct GapFlagCache {
+    entries: HashMap<GapFlagKey, GapFlags>,
+    bytes: u64,
+}
+
+impl GapFlagCache {
+    /// Return the flags for one volume extent, computing and caching them on
+    /// first use. Cloning keeps the borrow short; the cache itself is released
+    /// to the shared budget when the fragment pass ends.
+    fn flags(
+        &mut self,
+        source: &dyn ImageSource,
+        budget: &MemoryBudget,
+        key: GapFlagKey,
+        stop: &Stop,
+        deadline: Instant,
+    ) -> GapFlags {
+        if let Some(flags) = self.entries.get(&key) {
+            return (flags.0.clone(), flags.1.clone(), flags.2.clone());
+        }
+        let flags = gap_cluster_flags(source, key.0, key.1, key.2, stop, deadline);
+        let bytes = (flags.0.len() + flags.1.len() + flags.2.len()) as u64;
+        if budget.reserve(bytes, "caching B-06 gap flags").is_ok() {
+            self.bytes = self.bytes.saturating_add(bytes);
+            self.entries.insert(key, flags.clone());
+        }
+        flags
+    }
 }
 
 /// Compute a CRC-32 over `ctype` and a byte range split across two sources.
@@ -3680,20 +3817,138 @@ fn png_crc_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<FragmentJo
     out
 }
 
+/// H-39: keep only the best `limit` filler joins by [`join_rank`]. This is
+/// exactly equivalent to enumerating every join, sorting and truncating: a
+/// candidate ranked after the current worst retained one can never enter the
+/// final prefix.
+fn offer_join(pool: &mut BinaryHeap<RankedJoin>, limit: usize, join: FragmentJoin) {
+    let ranked = RankedJoin {
+        rank: join_rank(&join),
+        join,
+    };
+    if pool.len() < limit {
+        pool.push(ranked);
+    } else if pool.peek().is_some_and(|worst| ranked.rank < worst.rank) {
+        pool.pop();
+        pool.push(ranked);
+    }
+}
+
+struct GapJoinCtx<'a, 'b> {
+    ctx: &'a CandidateJoinsCtx<'b>,
+    base: u64,
+    head_span: u64,
+    gap_filler: &'a [bool],
+    gap_headers: &'a [bool],
+}
+
+/// Enumerate the gaps in front of one plausible tail, offering each candidate
+/// to the bounded pool. H-39: for a fixed tail, `unexplained_gap = gap -
+/// matches` is monotone non-decreasing as the cut moves backwards (each extra
+/// cluster adds one to `gap` and at most one to `matches`). Once it exceeds the
+/// worst rank still retained, no later gap can enter the final top-K.
+fn tail_gap_joins(
+    g: &GapJoinCtx<'_, '_>,
+    footer_end: u64,
+    tail_start: u64,
+    pool: &mut BinaryHeap<RankedJoin>,
+    limit: usize,
+) {
+    let ctx = g.ctx;
+    let worst_unexplained = if pool.len() >= limit {
+        pool.peek().map(|worst| worst.rank.1)
+    } else {
+        None
+    };
+    for gap in 1..=ctx.opts.max_gap {
+        if ctx.stop.check() {
+            break;
+        }
+        let Some(gap_bytes) = ctx.fs.cluster_size.checked_mul(gap) else {
+            break;
+        };
+        let Some(cut) = tail_start.checked_sub(gap_bytes) else {
+            break;
+        };
+        if cut <= ctx.cand.offset || cut.saturating_sub(ctx.cand.offset) > g.head_span {
+            continue;
+        }
+        if !range_covered(ctx.extents, ctx.cand.offset, cut) {
+            continue;
+        }
+        let gap_matches = gap_cluster_matches(
+            g.gap_filler,
+            g.gap_headers,
+            g.base,
+            ctx.fs.cluster_size,
+            cut,
+            tail_start,
+        );
+        if let Some(worst) = worst_unexplained {
+            if gap.saturating_sub(gap_matches) > worst {
+                break;
+            }
+        }
+        // A real split has file data on both sides of the gap. A sub-gap of
+        // filler extends the head into zeros, and a tail that begins with
+        // filler is not a file remainder. The head's own first cluster and a
+        // short tail's zero padding are exempt: compact fixtures use
+        // repeated-byte markers.
+        let previous = cut.saturating_sub(ctx.fs.cluster_size);
+        let head_has_room = previous >= ctx.cand.offset.saturating_add(ctx.fs.cluster_size);
+        let tail_spans_cluster = footer_end.saturating_sub(tail_start) >= ctx.fs.cluster_size;
+        if (head_has_room && cluster_flag(g.gap_filler, g.base, ctx.fs.cluster_size, previous))
+            || (tail_spans_cluster
+                && cluster_flag(g.gap_filler, g.base, ctx.fs.cluster_size, tail_start))
+        {
+            continue;
+        }
+        offer_join(
+            pool,
+            limit,
+            FragmentJoin {
+                cut,
+                tail_start,
+                footer_end,
+                gap_clusters: gap,
+                gap_matches,
+                png_oracle: false,
+            },
+        );
+    }
+}
+
 fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<FragmentJoin> {
     let mut joins = Vec::new();
     if ctx.fs.cluster_size == 0 || !is_cluster_boundary(ctx.cand.offset, ctx.fs) {
         return joins;
     }
+    // H-39: the same tail start is probed once per footer that can follow it.
+    // A bounded memo avoids millions of identical 32-byte reads without
+    // changing which joins are considered. Keep the first offsets once full:
+    // footers are visited in ascending order, so later footers reuse exactly
+    // those probes; evicting would destroy the useful part of the memo.
+    const TAIL_PROBE_CACHE: usize = 8192;
+    let mut tail_probe: HashMap<u64, bool> = HashMap::new();
     let base = cluster_base(ctx.fs);
     let available = ctx.cand.extent_end.saturating_sub(ctx.cand.offset);
     let head_span = ctx.opts.max_size.min(available);
     let max_tail_clusters = (ctx.opts.max_size / ctx.fs.cluster_size).max(1);
-    let join_pool_limit = ctx.opts.max_frag_candidates.saturating_mul(4).max(1024);
-    let (gap_filler, gap_headers) =
-        gap_cluster_flags(ctx.source, base, ctx.fs.cluster_size, ctx.cand.extent_end);
+    let join_pool_limit = ctx.opts.max_frag_candidates.max(1);
+    let mut pool: BinaryHeap<RankedJoin> = BinaryHeap::with_capacity(join_pool_limit);
+    let (gap_filler, gap_headers, tail_plausible_flags) = ctx.gap_flags.borrow_mut().flags(
+        ctx.source,
+        ctx.budget,
+        (base, ctx.fs.cluster_size, ctx.cand.extent_end),
+        ctx.stop,
+        ctx.frag_deadline,
+    );
 
+    let mut checked = 0u64;
     for &footer_end in footers {
+        if ctx.stop.check() {
+            break;
+        }
         if footer_end <= ctx.cand.offset.saturating_add(ctx.fs.cluster_size) {
             continue;
         }
@@ -3705,6 +3960,10 @@ fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<F
             .checked_add((end_before_footer - base) / ctx.fs.cluster_size * ctx.fs.cluster_size)
             .unwrap_or(base);
         for _tail_clusters in 1..=max_tail_clusters {
+            checked = checked.wrapping_add(1);
+            if checked % 4096 == 0 && (ctx.stop.check() || Instant::now() >= ctx.frag_deadline) {
+                break;
+            }
             if tail_start <= ctx.cand.offset.saturating_add(ctx.fs.cluster_size)
                 || tail_start.saturating_sub(ctx.cand.offset) > head_span
             {
@@ -3714,61 +3973,31 @@ fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<F
             if tail_len > ctx.opts.max_size {
                 break;
             }
-            if tail_window_plausible(ctx.source, tail_start)
-                && range_covered(ctx.extents, tail_start, footer_end)
-            {
-                for gap in 1..=ctx.opts.max_gap {
-                    let Some(gap_bytes) = ctx.fs.cluster_size.checked_mul(gap) else {
-                        break;
+            let plausible = match tail_probe.get(&tail_start) {
+                Some(plausible) => *plausible,
+                None => {
+                    let plausible = if let Some(flag) = tail_plausible_flags.get(
+                        tail_start.saturating_sub(base) as usize / ctx.fs.cluster_size as usize,
+                    ) {
+                        *flag
+                    } else {
+                        tail_window_plausible(ctx.source, tail_start)
                     };
-                    let Some(cut) = tail_start.checked_sub(gap_bytes) else {
-                        break;
-                    };
-                    if cut <= ctx.cand.offset || cut.saturating_sub(ctx.cand.offset) > head_span {
-                        continue;
+                    if tail_probe.len() < TAIL_PROBE_CACHE {
+                        tail_probe.insert(tail_start, plausible);
                     }
-                    if !range_covered(ctx.extents, ctx.cand.offset, cut) {
-                        continue;
-                    }
-                    // A real split has file data on both sides of the gap. A
-                    // sub-gap of filler extends the head into zeros, and a tail
-                    // that begins with filler is not a file remainder. The
-                    // head's own first cluster and a short tail's zero padding
-                    // are exempt: compact fixtures use repeated-byte markers.
-                    let previous = cut.saturating_sub(ctx.fs.cluster_size);
-                    let head_has_room =
-                        previous >= ctx.cand.offset.saturating_add(ctx.fs.cluster_size);
-                    let tail_spans_cluster =
-                        footer_end.saturating_sub(tail_start) >= ctx.fs.cluster_size;
-                    if (head_has_room
-                        && cluster_flag(&gap_filler, base, ctx.fs.cluster_size, previous))
-                        || (tail_spans_cluster
-                            && cluster_flag(&gap_filler, base, ctx.fs.cluster_size, tail_start))
-                    {
-                        continue;
-                    }
-                    joins.push(FragmentJoin {
-                        cut,
-                        tail_start,
-                        footer_end,
-                        gap_clusters: gap,
-                        gap_matches: gap_cluster_matches(
-                            &gap_filler,
-                            &gap_headers,
-                            base,
-                            ctx.fs.cluster_size,
-                            cut,
-                            tail_start,
-                        ),
-                        png_oracle: false,
-                    });
-                    // Keep the pool bounded without discarding good joins that
-                    // are enumerated late (a tail far from its footer).
-                    if joins.len() >= join_pool_limit {
-                        joins.sort_by_key(join_rank);
-                        joins.truncate(join_pool_limit / 2);
-                    }
+                    plausible
                 }
+            };
+            if plausible && range_covered(ctx.extents, tail_start, footer_end) {
+                let gap_ctx = GapJoinCtx {
+                    ctx,
+                    base,
+                    head_span,
+                    gap_filler: &gap_filler,
+                    gap_headers: &gap_headers,
+                };
+                tail_gap_joins(&gap_ctx, footer_end, tail_start, &mut pool, join_pool_limit);
             }
             let Some(previous) = tail_start.checked_sub(ctx.fs.cluster_size) else {
                 break;
@@ -3776,6 +4005,10 @@ fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<F
             tail_start = previous;
         }
     }
+    joins.extend(pool.into_iter().map(|ranked| ranked.join));
+    // The pool holds the best prefix in heap order; sort it back into the
+    // deterministic rank order the join attempt pass consumes.
+    joins.sort_by_key(join_rank);
     joins
 }
 
@@ -4252,6 +4485,7 @@ fn classify_fragment_heads(
     kept: &[CarvedData],
     volumes: &[FsInfo],
     opts: &ScanOptions,
+    stop: &Stop,
 ) -> FragmentHeadClassification {
     let mut required: HashMap<(u64, FileType), bool> = candidates
         .iter()
@@ -4278,12 +4512,14 @@ fn classify_fragment_heads(
                 cluster_size,
                 file.candidate.offset,
                 file.output_len,
+                stop,
             ) || (file.candidate.kind == FileType::Pdf
                 && contiguous_range_has_multiple_footers(
                     source,
                     file.candidate.kind,
                     file.candidate.offset,
                     file.output_len,
+                    stop,
                 ));
             (suspicious, suspicious)
         };
@@ -4397,6 +4633,12 @@ impl FragmentScanState {
         } else {
             false
         }
+    }
+
+    /// H-39: absolute deadline for the fragment stage. Inner loops consult it
+    /// so one head cannot overshoot the wall-clock safety net.
+    fn deadline(&self, opts: &ScanOptions) -> Instant {
+        self.started + opts.frag_time_limit
     }
 }
 
@@ -4539,14 +4781,34 @@ fn scan_fragment_footers(
     extents: &[Extent],
     heads: &[(&Candidate, &FsInfo)],
     opts: &ScanOptions,
+    budget: &MemoryBudget,
     state: &FragmentScanState,
     warnings: &mut Vec<Warning>,
 ) -> (HashMap<FileType, Vec<u64>>, bool) {
     let mut found: HashMap<FileType, Vec<u64>> =
         opts.types.iter().map(|&kind| (kind, Vec::new())).collect();
     let mut footer_failed = false;
+    // H-39: bound the footer scan to the union of the heads' usable windows.
+    // A footer farther than `head + 2*max_size + max_gap*cluster` can never be
+    // joined to any head (see `has_plausible_footer`), so limiting the scan
+    // there preserves exactly the usable footer set.
+    let scan_end = heads
+        .iter()
+        .filter_map(|(cand, fs)| {
+            if fs.cluster_size == 0 {
+                return None;
+            }
+            Some(
+                cand.offset
+                    .saturating_add(opts.max_size.saturating_mul(2))
+                    .saturating_add(opts.max_gap.saturating_mul(fs.cluster_size))
+                    .saturating_add(64),
+            )
+        })
+        .max()
+        .unwrap_or(0);
     if !heads.is_empty() && !state.time_limit {
-        match find_footers(source, extents, &opts.types, opts) {
+        match find_footers(source, extents, &opts.types, opts, budget, scan_end) {
             Ok(footers) => found = footers,
             Err(e) => {
                 warnings.push(Warning::new(
@@ -4572,6 +4834,10 @@ struct FragmentJoinCtx<'a> {
     opts: &'a ScanOptions,
     budget: &'a Arc<MemoryBudget>,
     stop: &'a Stop,
+    /// H-39: fragment-stage wall-clock safety net shared by the inner loops.
+    frag_deadline: Instant,
+    /// H-39: shared gap flags for all heads in the same volume extent.
+    gap_flags: &'a RefCell<GapFlagCache>,
 }
 
 #[derive(Default)]
@@ -4710,8 +4976,10 @@ fn attempt_head_joins(
         found,
         extents,
         opts,
-        budget: _,
+        budget,
         stop,
+        frag_deadline,
+        gap_flags,
     } = *ctx;
     let Some(footer_hits) = found.get(&cand.kind) else {
         return Ok(None);
@@ -4726,7 +4994,10 @@ fn attempt_head_joins(
             fs,
             extents,
             opts,
+            budget: budget.as_ref(),
             stop,
+            frag_deadline,
+            gap_flags,
         },
         footer_hits,
     );
@@ -4899,7 +5170,7 @@ fn recover_fragments(
             nondeterministic_stop: false,
         });
     }
-    let classification = classify_fragment_heads(source, candidates, &kept, volumes, opts);
+    let classification = classify_fragment_heads(source, candidates, &kept, volumes, opts, stop);
     let mut state = FragmentScanState::new(started, &kept, opts, internal_errors);
     let probe_ctx = FragmentProbeCtx {
         source,
@@ -4911,8 +5182,9 @@ fn recover_fragments(
         classification: &classification,
     };
     let heads = probe_fragment_heads(&probe_ctx, &mut state, warnings, internal_errors)?;
+    let gap_flags = RefCell::new(GapFlagCache::default());
     let (found, footer_failed) =
-        scan_fragment_footers(source, extents, &heads, opts, &state, warnings);
+        scan_fragment_footers(source, extents, &heads, opts, budget, &state, warnings);
 
     // Pass two: bounded join attempts for heads that actually failed deep
     // validation. The work-unit budget stays authoritative across both passes.
@@ -4936,6 +5208,8 @@ fn recover_fragments(
                 opts,
                 budget,
                 stop,
+                frag_deadline: state.deadline(opts),
+                gap_flags: &gap_flags,
             };
             if let Some(data) =
                 attempt_head_joins(&join_ctx, &mut state, warnings, internal_errors)?
@@ -4946,6 +5220,7 @@ fn recover_fragments(
         }
     }
 
+    budget.release(gap_flags.borrow().bytes);
     append_fragment_warnings(&state, warnings);
     Ok(finalize_fragment_files(kept, state))
 }
@@ -6566,4 +6841,150 @@ pub fn print_summary(report: &ScanReport) {
     println!("Validity: verified = content checked; structural = content not checked");
     println!("          suspect = integrity check failed; partial = salvaged prefix");
     println!("Output: {}", report.output_dir);
+}
+
+#[cfg(test)]
+mod h39_tests {
+    use super::*;
+
+    /// H-39 P6: the footer pass must not read past the last head's usable
+    /// window. A footer beyond it can never be joined, so scanning there only
+    /// costs I/O (the sparse multi-GiB p4 regression).
+    #[test]
+    fn footer_scan_stops_at_head_window() {
+        let len = 4 * 1024 * 1024u64;
+        let footer = 3 * 1024 * 1024u64;
+        let mut data = vec![0u8; len as usize];
+        data[footer as usize..footer as usize + 2].copy_from_slice(&[0xFF, 0xD9]);
+        let window = 1024 * 1024u64;
+
+        let source = CountingSource::new(data.clone());
+        let extents = [Extent { offset: 0, len }];
+        let budget = MemoryBudget::new(64 * 1024 * 1024);
+        let found = find_footers(
+            &source,
+            &extents,
+            &[FileType::Jpeg],
+            &ScanOptions::default(),
+            &budget,
+            window,
+        )
+        .unwrap();
+        assert!(found[&FileType::Jpeg].is_empty());
+        // Chunks read one 16-byte overlap past the window; nothing past that.
+        assert!(
+            source.max_read_end.load(Ordering::SeqCst) <= window + 16,
+            "footer scan read to {} for a {} byte window",
+            source.max_read_end.load(Ordering::SeqCst),
+            window
+        );
+
+        let source = CountingSource::new(data);
+        let found = find_footers(
+            &source,
+            &extents,
+            &[FileType::Jpeg],
+            &ScanOptions::default(),
+            &budget,
+            len,
+        )
+        .unwrap();
+        assert_eq!(found[&FileType::Jpeg], vec![footer + 2]);
+    }
+
+    /// H-39 P4: the cached `tail_plausible` flag must be byte-for-byte the same
+    /// decision as the uncached 32-byte probe it replaces.
+    #[test]
+    fn cached_tail_probe_matches_uncached_probe() {
+        const CLUSTER: usize = 4096;
+        let mut data = vec![0u8; CLUSTER * 6];
+        let at = |index: usize| index * CLUSTER;
+        // 0: zeros; 1: JPEG header; 2: ordinary bytes; 3: zero prefix with a
+        // non-zero second half; 4: PNG header; 5: PDF header.
+        data[at(1)..at(1) + 3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        for byte in &mut data[at(2)..at(3)] {
+            *byte = 0x41;
+        }
+        data[at(4)..at(4) + 8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        data[at(5)..at(5) + 5].copy_from_slice(b"%PDF-");
+        let source = CountingSource::new(data);
+        let extent_end = (CLUSTER * 6) as u64;
+        let (_, _, flags) = gap_cluster_flags(
+            &source,
+            0,
+            CLUSTER as u64,
+            extent_end,
+            &Stop::new(Instant::now(), Duration::ZERO, None),
+            Instant::now() + Duration::from_secs(60),
+        );
+        for (index, flag) in flags.iter().enumerate().take(6) {
+            let offset = at(index) as u64;
+            assert_eq!(
+                *flag,
+                tail_window_plausible(&source, offset),
+                "cluster {index} decided differently by the cached flag"
+            );
+        }
+    }
+
+    /// H-39: keeping the best `limit` joins in a heap yields exactly the same
+    /// prefix (and order) as a full sort followed by truncation.
+    #[test]
+    fn bounded_join_pool_matches_sort_truncate() {
+        let joins: Vec<FragmentJoin> = (0..64u64)
+            .map(|index| FragmentJoin {
+                cut: 1_000 + index * 8,
+                tail_start: 2_000 + index * 8,
+                footer_end: 3_000 + index * 8,
+                gap_clusters: index % 7 + 1,
+                gap_matches: index % 3,
+                png_oracle: false,
+            })
+            .collect();
+        for limit in [1usize, 2, 5, 16, 64, 128] {
+            let mut pool = BinaryHeap::new();
+            for join in &joins {
+                offer_join(&mut pool, limit, *join);
+            }
+            let mut got: Vec<FragmentJoin> = pool.into_iter().map(|ranked| ranked.join).collect();
+            got.sort_by_key(join_rank);
+            let mut expected = joins.clone();
+            expected.sort_by_key(join_rank);
+            expected.truncate(limit);
+            let got_keys: Vec<JoinRank> = got.iter().map(join_rank).collect();
+            let expected_keys: Vec<JoinRank> = expected.iter().map(join_rank).collect();
+            assert_eq!(got_keys, expected_keys, "limit {limit}");
+        }
+    }
+
+    struct CountingSource {
+        data: Vec<u8>,
+        max_read_end: AtomicU64,
+    }
+
+    impl CountingSource {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                data,
+                max_read_end: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl ImageSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(self.data.len());
+            let take = buf.len().min(self.data.len() - start);
+            buf[..take].copy_from_slice(&self.data[start..start + take]);
+            let end = (start + take) as u64;
+            self.max_read_end.fetch_max(end, Ordering::SeqCst);
+            Ok(take)
+        }
+    }
 }
