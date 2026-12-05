@@ -2190,3 +2190,49 @@ decision, and the consequences.
 - **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
   246 tests, G9 55 options / 246 tests, status green, golden 8/8, and the only
   skip is the allowed stale `dist/` item.
+
+## D-93. Waiter-aware budget, indexed unreadable regions and compact warnings (H-42, 2026-12-05)
+
+- **Context:** review-v6 P8 found that `MemoryBudget::reserve` called
+  `notify_all()` after a *successful* reservation (which frees nothing) and
+  that `release` always signalled. P17 measured `apply_unreadable_regions` as
+  O(kept × unreadable × ranges) over a completion-ordered snapshot. P16
+  reported per-candidate warnings and retained result descriptors, but the
+  62 k-output case had not been measured. The review's FIX-06 sketch
+  (`notify_one` on release) is unsafe: waiters request different sizes, so the
+  woken waiter may not fit while one that does fit stays asleep with nothing
+  left to release.
+- **Decision:** (1) a waiter increments `waiters` under the same mutex that
+  guards `used` before it parks; a successful reservation no longer signals;
+  `release` signals `notify_all` only when `waiters > 0`. (2) `UnreadableIndex`
+  sorts the snapshot by `(offset, len)` and stores a prefix maximum end, so one
+  overlap query is a binary search even when region ends are not monotone.
+  (3) the 62 k-output case was measured first; see the evidence below. Warnings
+  are aggregated at report assembly by `(code, type)`: the first occurrence
+  keeps its message, offset and size, later occurrences only increment an
+  additive `count`, and `count` is omitted for a single warning. The JSON
+  report is written with `serde_json::to_writer_pretty` through a `BufWriter`
+  into the atomic temporary file instead of materialising a second full pretty
+  byte vector. `tests/memory_budget.rs` is unchanged.
+- **Evidence:** on the H-42 fixture (62,169 633-byte JPEGs at 4 KiB strides in
+  a 243 MiB raw image, `--threads 4`, JSON report unless stated), peak `VmHWM` was
+  **18,776 → 17,728 KiB** for 1,500 outputs and **638,396 → 542,540 KiB** for
+  62,169 outputs. The same 62,169-output run without a report is
+  **178,360 → 178,228 KiB**, so retained descriptors dominate the no-report
+  peak and the serialized report was the removable extra copy. The new
+  report's `files[]` array is identical to the saved pre-change report's
+  (62,169 rows, zero warnings); the streaming writer reproduces the saved
+  79,589,404-byte JSON report byte-for-byte. Under a temporary `notify_one`
+  patch the guard test times out after 10 s ("only the 10-byte waiter fits
+  after the 5-byte release"); with `notify_all` the stress, guard, unreadable
+  index and warning aggregation tests pass. A same-machine A/B against the
+  pre-H-42 Q14 binary (five interleaved runs) measured `s9_4m` **0.917×** and
+  `rand64m` **1.046×** (both within the G8 10 % bound).
+- **Non-decisions:** no new CLI flag or warning code; a warning that occurs
+  once keeps its pre-H-42 JSON shape (`count` omitted); `--max-candidates`
+  remains the hard bound on retained records; `notify_one` is not used. H-44
+  and H-45 remain open.
+- **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
+  250 tests, G9 55 options / 250 tests, status green, golden 8/8, perf green,
+  and the only skip is the allowed stale `dist/` item. `tests/memory_budget.rs`
+  is unchanged and its 4 tests pass.
