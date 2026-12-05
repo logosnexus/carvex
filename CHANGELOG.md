@@ -9,13 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - H-38 (Part R): `--sync {each,batch,none}` selects the output durability
-  policy. `each` is the unchanged default: every temporary file is flushed
-  before its rename. `batch` flushes up to 256 temporary files, renames the
-  batch and flushes each touched directory once; `none` is an explicit opt-out.
-  The manifest and atomic report now use the same `publish_file` path and
-  policy, and a failed temporary-file cleanup emits `OUTPUT_CLEANUP_FAILED`
-  instead of being discarded. The default and output layout are unchanged
-  pending §9 Q14.
+  policy. `batch` is the default after §9 Q14: up to 256 temporary files are
+  flushed concurrently on the worker pool, the batch is renamed, and each
+  touched directory is flushed once. `each` keeps the historical per-file
+  flush-before-rename order and `none` is an explicit opt-out. The manifest and
+  atomic report use the same `publish_file` path and policy, and a failed
+  temporary-file cleanup emits `OUTPUT_CLEANUP_FAILED` instead of being
+  discarded. Output names, bytes, `SHA256SUMS` and report rows are unchanged;
+  the flat output layout is kept.
 - H0: archive the external round-2 harness revisions for `a40477f` verbatim as
   `docs/harness-a40477f.md` and `docs/addition-harness-a40477f.md`; the root
   `harness.md` is unchanged.

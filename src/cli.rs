@@ -193,7 +193,7 @@ struct ScanArgs {
     #[arg(long, value_enum, default_value_t = AlignMode::None)]
     align: AlignMode,
     /// Output durability: each (flush every file), batch, or none
-    #[arg(long, value_enum, default_value_t = SyncMode::Each)]
+    #[arg(long, value_enum, default_value_t = SyncMode::Batch)]
     sync: SyncMode,
     /// Allow writing into a non-empty output directory
     #[arg(long)]

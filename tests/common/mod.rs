@@ -66,7 +66,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         suppress_nested: true,
         validate: ValidationMode::Structure,
         align: AlignMode::None,
-        sync: carvex::scan::SyncMode::Each,
+        sync: carvex::scan::SyncMode::Batch,
         force: false,
         quiet: true,
         verbose: false,
