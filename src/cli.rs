@@ -185,7 +185,8 @@ struct ScanArgs {
     /// PDF %%EOF selection strategy
     #[arg(long, value_enum, default_value_t = PdfEofMode::Smart)]
     pdf_eof: PdfEofMode,
-    /// Drop later files with an identical SHA-256
+    /// Drop later files with an identical SHA-256; identical B-06 joins are
+    /// always collapsed (L5)
     #[arg(long)]
     dedupe_hashes: bool,
     /// Keep images/PDFs embedded inside a complete carved container

@@ -658,6 +658,44 @@ The decision is D-91 in `docs/DECISIONS.md`; the report text is §3.3, §3.4 and
 (`GATE GREEN`): 245 tests, G9 55 options / 245 tests, status green, golden 8/8,
 with only the allowed stale `dist/` skip.
 
+### Part R H-41 — alignment uses the real cluster base; join dedupe documented (2026-12-04)
+
+```text
+Task: H-41 — `--align auto` and `--align cluster` must test the volume's real
+      cluster grid (L3/S-ALIGN), and the join-vs-join dedupe semantics must be
+      documented (L5). §9 Q18 asked whether to use the real cluster base.
+Change: src/scan.rs (aligned() calls is_cluster_boundary for auto and cluster;
+        AlignMode::Cluster help text names the data area),
+        src/cli.rs (--dedupe-hashes help states that identical B-06 joins are
+        always collapsed), docs/REPORT.md §3.6/§3.7 (join dedupe semantics),
+        tests/scan_integration.rs (new S-ALIGN regression test).
+New tests: tests/scan_integration.rs —
+        cluster_alignment_uses_the_fat_data_area_base.
+```
+
+**Before/after measurement.** The S-ALIGN image is a FAT32 volume made with
+`mkfs.vfat -a -F 32 -s 8 -S 512 -f 2 -R 33`; its BPB data start is byte
+**147,968**, which is 512 bytes past a 4,096-byte cluster boundary, and a
+640×480 baseline JPEG sits at the true start of cluster 50 (byte **344,576**).
+Before the fix `--align none` and `--align sector` carved **1** file each,
+while `--align auto` and `--align cluster` carved **0**. After the fix all four
+modes carve **1**. The `none` and `sector` output directories, carved bytes and
+report rows are byte-identical between the pre-fix Q14 binary and this tree,
+so default output is unchanged. The library regression uses the fixture FAT32
+volume, whose data area starts at 9,728 (not cluster-aligned): it carves the
+cluster-50 JPEG with `none`, `auto` and `cluster`. NTFS keeps the old grid
+because its `data_start` equals the volume offset.
+
+The L5 review note is semantics, not a defect: identical join-vs-join bytes are
+always collapsed, while `--dedupe-hashes` additionally seeds the kept-file
+hashes and therefore collapses a join that duplicates an earlier contiguous
+carve. The flag help and REPORT now state that; no code changed.
+
+The decision is D-92 in `docs/DECISIONS.md`; the report text is §3.6 and §3.7
+of `docs/REPORT.md`. The full `scripts/gate.sh` run exits 0 (`GATE GREEN`): 246
+tests, G9 55 options / 246 tests, status green, golden 8/8, with only the
+allowed stale `dist/` skip.
+
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
 The external revision for `fb97875` was copied verbatim to

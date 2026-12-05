@@ -146,7 +146,7 @@ Main options:
 | `--complete-only` | `off` | Only write files whose footer was found, not verified (see validity) |
 | `--verified-only` | `off` | Only write files whose authoritative validity is verified |
 | `--pdf-eof <PDF_EOF>` | `smart` | PDF %%EOF selection strategy |
-| `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256 |
+| `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256; identical B-06 joins are always collapsed (L5) |
 | `--keep-nested` | `off` | Keep images/PDFs embedded inside a complete carved container |
 | `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--align <ALIGN>` | `none` | Candidate alignment: none (historical), auto, cluster, sector |
@@ -586,7 +586,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 245 tests (59 unit + 15 `cli_contract` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 4 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 3 `region_coverage` + 6 `regress_e01_safety` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 4 `regress_vmdk_safety` + 7 `repair_validation` + 6 `scan_integration` + 1 `time_budget_cli` + 1 `validity_model` + 3 `volume_parse_errors` + 6 `work_budgets` + 6 `write_durability`).
+The current suite has 246 tests (59 unit + 15 `cli_contract` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 4 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 3 `region_coverage` + 6 `regress_e01_safety` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 4 `regress_vmdk_safety` + 7 `repair_validation` + 7 `scan_integration` + 1 `time_budget_cli` + 1 `validity_model` + 3 `volume_parse_errors` + 6 `work_budgets` + 6 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

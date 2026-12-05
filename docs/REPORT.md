@@ -476,7 +476,9 @@ joins and hashes before and after.
 A join is emitted only when the authoritative `validity` is `verified`; the
 stage-1 lexical PDF exception is no longer accepted. Join buffers and accepted
 stitches are charged to the same `--max-memory` budget, so budget exhaustion
-aborts the scan instead of silently continuing. Each accepted record has
+aborts the scan instead of silently continuing. Identical join-vs-join bytes
+are always collapsed; `--dedupe-hashes` additionally collapses a join that
+duplicates an earlier contiguous carve (H-41/L5). Each accepted record has
 `source="bgc"`, exactly two `fragments[]` entries, a `checks` count, a
 `confidence` score and an `alternatives` count. These JSON fields are optional
 and omitted when B-06 is disabled. Schema 1 strips `alternatives`; CSV appends
@@ -608,7 +610,7 @@ After carving:
 - **`--min-score`:** discard weak structures.
 - **`--complete-only`:** discard files with no footer found (footer found is not a verification claim).
 - **`--verified-only`:** discard files whose authoritative `validity` is not `verified`.
-- **`--dedupe-hashes`:** keep the first record for each SHA-256.
+- **`--dedupe-hashes`:** keep the first record for each SHA-256, including a B-06 join whose bytes duplicate an earlier contiguous carve. Identical join-vs-join bytes are always collapsed even without the flag (H-41/L5).
 - **Nested suppression:** discard candidates entirely contained within a larger complete file. For example, a JPEG image embedded in a PDF, or a PDF embedded in a PDF.
 - **A candidate file is written only once** per `(offset, type)` pair.
 

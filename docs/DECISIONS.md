@@ -2153,3 +2153,40 @@ decision, and the consequences.
 - **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
   245 tests, G9 55 options / 245 tests, status green, golden 8/8, and the only
   skip is the allowed stale `dist/` item.
+
+## D-92. Cluster alignment uses the volume's real data-area base (H-41/§9 Q18, 2026-12-04)
+
+- **Context:** review-v6 L3 (S-ALIGN) showed that `aligned()` measured the
+  cluster grid from `fs.offset` (the volume start), while B-06's
+  `is_cluster_boundary` uses `cluster_base(fs) = max(data_start, offset)`. On
+  a FAT32 volume whose data area does not start on a cluster boundary, a file
+  at the true start of a data cluster was rejected by `--align auto` and
+  `--align cluster`. L5 observed that join-vs-join duplicate bytes are always
+  collapsed while `--dedupe-hashes` only seeds the kept-file hashes. §9 Q18
+  asked whether to switch to the volume's real cluster base. The user answered
+  on 2026-12-04 with the recommended option: yes, update `--help` and the
+  CHANGELOG; the default `--align none` does not change.
+- **Decision:** `aligned()` now calls `is_cluster_boundary(offset, fs)` for
+  `--align auto` (inside a detected volume) and `--align cluster`, so both use
+  the same cluster base as B-06. The `AlignMode::Cluster` help text says
+  "Cluster boundary of the volume's data area" instead of "relative to the
+  volume start". For NTFS `data_start == offset`, so its grid is unchanged.
+  L5 is documented, not changed: identical join-vs-join bytes are always
+  collapsed; `--dedupe-hashes` additionally collapses a join that duplicates
+  an earlier contiguous carve. The `--dedupe-hashes` help and REPORT §3.6/§3.7
+  say so.
+- **Evidence:** the S-ALIGN layout (`mkfs.vfat -a -F 32 -s 8 -S 512 -f 2
+  -R 33`, data start 147,968 = 512 bytes past a 4,096-byte boundary) with a
+  baseline JPEG at the true start of cluster 50 (344,576) carved 1 file with
+  `none` and `sector` but 0 with `auto` and `cluster` before the fix, and 1
+  file with every mode after it. The `none` and `sector` output directories,
+  carved bytes and report rows are byte-identical before and after. The new
+  `cluster_alignment_uses_the_fat_data_area_base` test pins `none`, `auto` and
+  `cluster` on the fixture FAT32 volume (data start 9,728). No default output,
+  candidate range, score or validity changes.
+- **Non-decisions:** `--align none` stays the default and is untouched;
+  `--align sector` is untouched; no warning, exit code or report field was
+  added. Q15 and Q17 remain open; Q5, Q8 and Q9 remain open.
+- **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
+  246 tests, G9 55 options / 246 tests, status green, golden 8/8, and the only
+  skip is the allowed stale `dist/` item.
