@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-41 (Part R): `--align auto` and `--align cluster` now use the volume's
+  real cluster base (`data_start`), the same grid as B-06, instead of the
+  volume start. On a FAT32 volume whose data area is not cluster-aligned, a
+  file at the true start of a data cluster is now carved by both modes (the
+  S-ALIGN case: 0 → 1 file); `--align none` and `--align sector` output is
+  byte-identical, and NTFS is unchanged. `--dedupe-hashes` now documents that
+  identical B-06 join-vs-join bytes are always collapsed and the flag
+  additionally collapses a join duplicating an earlier contiguous carve
+  (H-41/L5; no code change).
 - H-40 (Part R): repair revalidation now honours `--max-validator-memory`
   (L9), and PNG crop inflation stops at the declared raw size instead of
   accumulating it per inflate step (P15). The `--max-validator-memory` and

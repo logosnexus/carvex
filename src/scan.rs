@@ -416,7 +416,7 @@ pub enum AlignMode {
     None,
     /// Cluster boundary for FS-aware modes, sector boundary for raw.
     Auto,
-    /// Cluster boundary relative to the volume start.
+    /// Cluster boundary of the volume's data area.
     Cluster,
     /// 512-byte sector boundary.
     Sector,
@@ -2397,19 +2397,16 @@ fn volume_at(volumes: &[FsInfo], offset: u64) -> Option<&FsInfo> {
 }
 
 fn aligned(offset: u64, align: AlignMode, volumes: &[FsInfo]) -> bool {
-    let cluster_ok = |fs: &FsInfo| {
-        offset
-            .checked_sub(fs.offset)
-            .is_some_and(|rel| fs.cluster_size != 0 && rel % fs.cluster_size == 0)
-    };
     match align {
         AlignMode::None => true,
         AlignMode::Sector => offset % 512 == 0,
         AlignMode::Auto => match volume_at(volumes, offset) {
-            Some(fs) => cluster_ok(fs),
+            Some(fs) => is_cluster_boundary(offset, fs),
             None => offset % 512 == 0,
         },
-        AlignMode::Cluster => volume_at(volumes, offset).is_some_and(cluster_ok),
+        AlignMode::Cluster => {
+            volume_at(volumes, offset).is_some_and(|fs| is_cluster_boundary(offset, fs))
+        }
     }
 }
 

@@ -6,7 +6,10 @@ use carvex::fs;
 use carvex::io::ImageSource;
 use carvex::scan::{run_scan, AlignMode, ScanContext, ScanInput, ScanMode, ScanOptions};
 use carvex::signatures::{FileType, Status, Validation, ValidationMode};
-use common::{fat32_volume, mixed_raw_image, pdf_min, png_1x1, scan_options, MemSource, JPEG_1X1};
+use common::{
+    fat32_volume, fat32_volume_sectors_spc, mixed_raw_image, pdf_min, png_1x1, scan_options,
+    MemSource, JPEG_1X1,
+};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
@@ -202,4 +205,36 @@ fn alignment_restricts_candidate_starts_without_changing_results_on_aligned_data
     let (_dir, report) = run(image, opts, None, "aligned.raw");
     assert_eq!(report.files.len(), 1);
     assert_eq!(report.files[0].offset % 512, 0);
+}
+
+#[test]
+fn cluster_alignment_uses_the_fat_data_area_base() {
+    // H-41/L3 (S-ALIGN): this FAT32 volume puts the data area at byte 9,728,
+    // which is 1,536 bytes past a 4,096-byte cluster boundary. A JPEG at the
+    // true start of cluster 50 is a cluster boundary, even though it is not
+    // aligned relative to the volume start.
+    let mut image = fat32_volume_sectors_spc(2048, 8);
+    let src = MemSource::new(image.clone());
+    let fs_info = fs::detect(&src, src.len(), None, None).unwrap();
+    assert_eq!(fs_info.cluster_size, 4_096);
+    assert_ne!(fs_info.data_start % fs_info.cluster_size, 0);
+    let offset = fs_info.data_start + (50 - 2) * fs_info.cluster_size;
+    let offset = usize::try_from(offset).unwrap();
+    let jpeg = JPEG_1X1;
+    image[offset..offset + jpeg.len()].copy_from_slice(jpeg);
+
+    for align in [AlignMode::None, AlignMode::Auto, AlignMode::Cluster] {
+        let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+        opts.min_size = 1;
+        opts.min_score = 0;
+        opts.align = align;
+        let (_dir, report) = run(image.clone(), opts, Some(&fs_info), "align-fat.img");
+        assert_eq!(
+            report.files.len(),
+            1,
+            "align={align:?} must carve the cluster-50 JPEG: {:#?}",
+            report.files
+        );
+        assert_eq!(report.files[0].offset as usize, offset);
+    }
 }
