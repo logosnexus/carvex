@@ -26,9 +26,9 @@ fn vm_hwm_kib() -> Option<u64> {
     None
 }
 
-/// Returns correct bytes for the count, discovery and carving reads, then
-/// corrupted bytes for the write stage's re-read (the fourth full-source
-/// read), exercising H-08's SOURCE_CHANGED path.
+/// Returns correct bytes for the discovery and carving reads, then corrupted
+/// bytes for the write stage's re-read (the third full-source read after the
+/// H-38 one-pass discovery), exercising H-08's SOURCE_CHANGED path.
 struct SecondReadChanges {
     data: Vec<u8>,
     full_reads: Arc<AtomicUsize>,
@@ -45,7 +45,7 @@ impl ImageSource for SecondReadChanges {
             return Ok(0);
         }
         let count = self.full_reads.fetch_add(1, Ordering::SeqCst) + 1;
-        let source = if start == 0 && buf.len() >= self.data.len() && count == 4 {
+        let source = if start == 0 && buf.len() >= self.data.len() && count == 3 {
             let mut changed = self.data.clone();
             if let Some(last) = changed.last_mut() {
                 *last ^= 0x01;

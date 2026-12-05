@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
 > Last updated: 2026-12-04 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43/H-37/H-39; earlier rows are dated records). Every status below
+> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -455,6 +455,86 @@ the allowed stale-`dist` skip outside CI.
 
 The decision is D-88 in `docs/DECISIONS.md`; the report text is §3.6 of
 `docs/REPORT.md`.
+
+### Part R H-38 — one-pass discovery and an explicit output durability policy (2026-12-04)
+
+```text
+Task: H-38 — stop reading the image twice, hoist the per-output directory work,
+        unify the two write paths behind one durability policy, and keep the
+        default (`each`) unchanged until §9 Q14 is answered.
+Change: src/scan.rs (SyncMode {each,batch,none}; publish_file, sync_directory,
+        discard_output_tmp, write_file_atomic(..., sync),
+        write_manifest_with_sync, flush_output_batch, PendingOutput; one-pass
+        count_scan_task with SCAN_HITS_PER_TASK = 4096 and scan_task fallback;
+        hit lists reserved in MemoryBudget; per-parent create_dir_all cache;
+        POSIX rename replaces without exists()/remove_file();
+        OUTPUT_CLEANUP_FAILED warning; candidate_limit_warning,
+        ensure_output_parent, stage_output and publish_scan_outputs extracted
+        for the line/argument lints), src/cli.rs (--sync plumbing and manifest
+        policy), tests/common/mod.rs (sync = Each).
+New tests: tests/write_durability.rs — sync_modes_write_identical_outputs_and_
+        manifest, thread_counts_produce_identical_outputs,
+        read_budget::one_pass_reads_at_most_one_point_one_times_the_image,
+        interrupted::sigint_mid_write_leaves_no_temp_files and
+        strace_order::data_flush_precedes_rename (skipped without strace).
+        src/scan.rs mod h38_tests — single_pass_keeps_the_scan_task_prefix,
+        single_pass_caps_the_hit_list_but_not_the_count and
+        cleanup_failure_is_reported.
+```
+
+The CLI default remains `--sync each`; the mechanism is complete but no default
+durability or output-layout change is committed before Q14. The A/B below is
+the 256 MiB / 3,000-JPEG A.5 fixture (`many_jpeg.py`) with the pre-H38 `d9b965e`
+binary and the final tree, `--mode raw --threads 1`.
+
+**S-FSYNC** (`strace -f -c -e trace=fsync,fdatasync,rename,openat,mkdir,
+mkdirat,statx,newfstatat,unlink,unlinkat`):
+
+| Syscall | Pre `each` | Post `each` | Post `batch` | Post `none` |
+|---|---:|---:|---:|---:|
+| `fsync` | 3,000 | 3,000 | 3,012 (3,000 data + 12 dirs) | 0 |
+| `rename` | 3,001 | 3,001 | 3,001 | 3,001 |
+| `openat` | 3,006 | 3,006 | 3,018 | 3,006 |
+| `mkdir` | 3,001 (3,000 errors) | 2 (1 error) | 2 (1 error) | 2 (1 error) |
+| `statx` | 6,005 (3,001 errors) | 6 (1 error) | 6 (1 error) | 6 (1 error) |
+
+`mkdir` is now ≤ distinct directories + 2 and `statx` ≤ 1.1 × outputs. Batch
+mode still flushes every data file serially; concurrent flushing is the Q14
+option (a) extension and is deliberately not enabled.
+
+**S-READAMP** (`strace -f -s 0 -e trace=pread64`, sum of successful returns):
+
+| Run | Chunk reads ≥1 MiB | Small reads | Total | Ratio |
+|---|---:|---:|---:|---:|
+| Pre, default | 504.0 MiB (126) | 187.7 MiB (4,826) | 691.7 MiB | 2.70× |
+| Post, default | 252.0 MiB (63) | 187.7 MiB (4,826) | 439.7 MiB | 1.72× |
+| Pre, `--max-candidates 1` | 252.0 MiB (63) | 0.0 MiB (1) | 252.0 MiB | 0.98× |
+| Post, `--max-candidates 1` | 252.0 MiB (63) | 0.0 MiB (1) | 252.0 MiB | 0.98× |
+
+The discovery pass now reads the image once. The remaining 187.7 MiB on the
+dense fixture is the validator/write-stage re-read of each of the 3,000
+candidates, not a second discovery pass. A sparse 256 MiB image with three
+JPEGs reads ≤1.1× the image with the default limit and with
+`--max-candidates 1` (the counting-source test).
+
+**Output equivalence.** All 3,001 files in the output tree (3,000 carves +
+`SHA256SUMS`) have identical names and SHA-256 values for pre `each` and post
+`each`/`batch`/`none`; the JSON report `files[]` rows are equal. The full G7
+golden matrix is green (TP=30/30 or 20/20, FP=0, FN=0 in all eight rows), as is
+the A.4 B-06 gap matrix. The pre-existing
+`memory_budget::changed_source_is_detected_before_a_file_is_written` test now
+corrupts the third full-source read instead of the fourth because count and
+scan are fused; its SOURCE_CHANGED/no-output assertions are unchanged.
+
+Evidence: `/tmp/opencode/h38/many_jpeg.py`, `measure.json`,
+`fsync_counts.json`, `cmp-pre/`, `cmp-each/`, `cmp-batch/`, `cmp-none/` and
+`gate.log` — GATE GREEN (exit 0), including `cargo test`, both clippy
+size/argument lints, rustdoc, cargo-deny/audit, MSRV, release build, G9,
+G8, review repro 34/0, X08b/X26, G7 golden and the benchmark smoke. The only
+non-green line is the allowed stale-`dist` skip outside CI.
+
+The decision is D-89 in `docs/DECISIONS.md`; the report text is §3.4 of
+`docs/REPORT.md`. §9 Q14 remains open, so the default stays `each`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 

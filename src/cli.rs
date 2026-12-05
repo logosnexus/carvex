@@ -6,7 +6,7 @@ use crate::io::{
 use crate::report;
 use crate::scan::{
     self, AlignMode, Fragment, MetadataPassStats, MetadataResult, ScanContext, ScanMode,
-    ScanOptions, ScanReport, VolumeSummary, Warning, DEFAULT_FRAG_TIME_LIMIT_MS,
+    ScanOptions, ScanReport, SyncMode, VolumeSummary, Warning, DEFAULT_FRAG_TIME_LIMIT_MS,
     DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS, DEFAULT_MAX_REGIONS, SCHEMA_VERSION,
 };
 use crate::signatures::{FileType, PdfEofMode, ValidationMode};
@@ -192,6 +192,9 @@ struct ScanArgs {
     /// Candidate alignment: none (historical), auto, cluster, sector
     #[arg(long, value_enum, default_value_t = AlignMode::None)]
     align: AlignMode,
+    /// Output durability: each (flush every file), batch, or none
+    #[arg(long, value_enum, default_value_t = SyncMode::Each)]
+    sync: SyncMode,
     /// Allow writing into a non-empty output directory
     #[arg(long)]
     force: bool,
@@ -814,6 +817,7 @@ fn build_scan_options(
         suppress_nested: !args.keep_nested,
         validate: args.validate,
         align: args.align,
+        sync: args.sync,
         force: args.force,
         quiet: args.quiet,
         verbose: args.verbose,
@@ -1276,7 +1280,7 @@ fn apply_metadata_pass(
     })?;
     merge_metadata_report(report, results, stats, metadata_warnings);
     if opts.manifest {
-        scan::write_manifest(out_dir, &report.files)?;
+        scan::write_manifest_with_sync(out_dir, &report.files, opts.sync)?;
     }
     Ok(())
 }

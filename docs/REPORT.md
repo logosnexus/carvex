@@ -294,6 +294,25 @@ after the configured wall-clock budget. These checks can stop a hostile scan, bu
 outputs and B-06 stitch buffers, while JPEG/PDF decoder internals are not fully
 instrumented.
 
+H-38 made candidate discovery one pass and made output durability explicit. The
+scanner reads each chunk once, counts every plausible header and keeps the
+first bounded hit list per task (at most 4,096 entries, reserved in
+`MemoryBudget`); quotas are still assigned in task order after the parallel
+pass, so `--max-candidates` selection and `--threads` determinism are unchanged.
+Only a task whose quota exceeds its stored list is re-read. On the A.5 dense
+fixture the chunk reads fall from 504.0 to 252.0 MiB; the residual small reads
+are validator/write-stage re-reads of each candidate. `--sync {each,batch,none}`
+selects the output policy: `each` (the default, unchanged until §9 Q14) flushes
+each temporary file before its rename; `batch` flushes up to 256 temporary
+files, renames them, then flushes each touched directory once; `none` is an
+explicit opt-out. The manifest and atomic report share the same `publish_file`
+and policy. Directories are created once per distinct parent, POSIX `rename`
+replaces the destination without a preceding `exists()`/`remove_file()`, and a
+failed temporary-file cleanup emits `OUTPUT_CLEANUP_FAILED`. On the A.5 fixture
+`mkdir` falls from 3,001 to 2 calls and `statx` from 6,005 to 6; the output
+tree, manifest bytes and report rows are byte-identical across `each`, `batch`
+and `none`, and `--threads 1/2/8` select the same files.
+
 `--validate decode` uses format-specific validators. For PNG, the validator
 checks the expected filtered-scanline size derived from IHDR against
 `--max-decode-bytes` (default 256 MiB) as soon as IHDR is available. If the

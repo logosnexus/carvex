@@ -1,0 +1,479 @@
+//! H-38: output durability policy, one-pass reads and deterministic writes.
+//!
+//! These tests pin the mechanism only: the default stays `--sync each` until
+//! §9 Q14 is answered. Every durability setting must produce the same output
+//! set and bytes, the scan must read the image once, and an interrupted write
+//! stage must leave no temporary file behind.
+
+mod common;
+
+use carvex::io::ImageSource;
+use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, SyncMode};
+use carvex::signatures::FileType;
+use common::{scan_options, MemSource, JPEG_1X1};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tempfile::TempDir;
+
+/// A raw image with `count` complete JPEGs at a fixed spacing.
+fn jpeg_grid(count: usize, spacing: usize) -> Vec<u8> {
+    let mut image = vec![0u8; count * spacing + JPEG_1X1.len() + 4096];
+    for index in 0..count {
+        let at = index * spacing;
+        image[at..at + JPEG_1X1.len()].copy_from_slice(JPEG_1X1);
+    }
+    image
+}
+
+fn raw_jpeg_options(sync: SyncMode) -> ScanOptions {
+    let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+    opts.min_size = 1;
+    opts.sync = sync;
+    opts.threads = 1;
+    opts.manifest = true;
+    opts
+}
+
+fn run_in_dir(
+    image: Vec<u8>,
+    opts: &ScanOptions,
+    dir: TempDir,
+    name: &str,
+) -> (TempDir, carvex::scan::ScanReport) {
+    let src = MemSource::new(image);
+    let ctx = ScanContext {
+        argv: vec![name.to_string()],
+        ..Default::default()
+    };
+    let regions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let input = ScanInput {
+        source: &src,
+        image: name,
+        image_identity: None,
+        image_len: src.len(),
+        volumes: &[],
+        extra_extents: &[],
+        out_dir: dir.path(),
+        unreadable_regions: &regions,
+        skip_unreadable: false,
+        interrupt: None,
+    };
+    let report = run_scan(&input, opts, &ctx).unwrap();
+    (dir, report)
+}
+
+fn run(image: Vec<u8>, opts: &ScanOptions, name: &str) -> (TempDir, carvex::scan::ScanReport) {
+    run_in_dir(image, opts, tempfile::tempdir().unwrap(), name)
+}
+
+fn collect_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn assert_no_temps(files: &BTreeMap<String, Vec<u8>>) {
+    let temps: Vec<&String> = files.keys().filter(|p| p.contains(".tmp")).collect();
+    assert!(temps.is_empty(), "temporary files left behind: {temps:?}");
+}
+
+/// The output files, their bytes and the manifest must not depend on how the
+/// writes are flushed. Batch mode crosses its 256-file boundary as well.
+#[test]
+fn sync_modes_write_identical_outputs_and_manifest() {
+    let image = jpeg_grid(300, 4096);
+    let mut reference: Option<(serde_json::Value, BTreeMap<String, Vec<u8>>)> = None;
+    for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
+        let (dir, report) = run(image.clone(), &raw_jpeg_options(mode), "sync.img");
+        assert_eq!(report.files.len(), 300, "{mode:?}: {:#?}", report.files);
+        let files = collect_files(dir.path());
+        assert_no_temps(&files);
+        let manifest = files
+            .get("SHA256SUMS")
+            .unwrap_or_else(|| panic!("{mode:?}: no SHA256SUMS"));
+        assert_eq!(
+            manifest.iter().filter(|b| **b == b'\n').count(),
+            600,
+            "{mode:?}: manifest must carry 300 comment + 300 digest lines"
+        );
+        let rows = serde_json::to_value(&report.files).unwrap();
+        match &reference {
+            None => reference = Some((rows, files)),
+            Some((want_rows, want_files)) => {
+                assert_eq!(&rows, want_rows, "{mode:?}: report rows differ");
+                assert_eq!(&files, want_files, "{mode:?}: output bytes differ");
+            }
+        }
+    }
+}
+
+/// `--threads` must not change the selected candidates or the written bytes.
+#[test]
+fn thread_counts_produce_identical_outputs() {
+    let image = jpeg_grid(64, 8192);
+    let mut reference: Option<(serde_json::Value, BTreeMap<String, Vec<u8>>)> = None;
+    for threads in [1usize, 2, 8] {
+        let mut opts = raw_jpeg_options(SyncMode::Each);
+        opts.threads = threads;
+        let (dir, report) = run(image.clone(), &opts, "threads.img");
+        assert_eq!(report.files.len(), 64, "threads={threads}");
+        let files = collect_files(dir.path());
+        assert_no_temps(&files);
+        let rows = serde_json::to_value(&report.files).unwrap();
+        match &reference {
+            None => reference = Some((rows, files)),
+            Some((want_rows, want_files)) => {
+                assert_eq!(&rows, want_rows, "threads={threads}: report rows differ");
+                assert_eq!(&files, want_files, "threads={threads}: output bytes differ");
+            }
+        }
+    }
+}
+
+/// H-38: a scan must read the image once, not once to count and once to scan.
+/// This is deliberately sparse on disk so the 256 MiB case stays cheap.
+#[cfg(unix)]
+mod read_budget {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const IMAGE_LEN: u64 = 256 * 1024 * 1024;
+
+    struct CountingFile {
+        file: fs::File,
+        bytes: AtomicU64,
+    }
+
+    impl CountingFile {
+        fn open(path: &Path) -> Self {
+            Self {
+                file: fs::File::open(path).unwrap(),
+                bytes: AtomicU64::new(0),
+            }
+        }
+
+        fn bytes_read(&self) -> u64 {
+            self.bytes.load(Ordering::Relaxed)
+        }
+    }
+
+    impl ImageSource for CountingFile {
+        fn len(&self) -> u64 {
+            IMAGE_LEN
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.file.read_at(buf, offset)?;
+            self.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+
+    fn sparse_image(dir: &Path) -> PathBuf {
+        let path = dir.join("sparse.img");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(IMAGE_LEN).unwrap();
+        for offset in [4096u64, 65 * 1024 * 1024, 130 * 1024 * 1024] {
+            file.write_at(JPEG_1X1, offset).unwrap();
+        }
+        path
+    }
+
+    fn run_counted(path: &Path, max_candidates: u64) -> (u64, usize) {
+        let src = CountingFile::open(path);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ScanContext {
+            argv: vec!["read-budget".to_string()],
+            ..Default::default()
+        };
+        let regions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+        opts.min_size = 1;
+        opts.threads = 1;
+        opts.chunk_size = 4 * 1024 * 1024;
+        opts.max_candidates = max_candidates;
+        let input = ScanInput {
+            source: &src,
+            image: "sparse.img",
+            image_identity: None,
+            image_len: IMAGE_LEN,
+            volumes: &[],
+            extra_extents: &[],
+            out_dir: dir.path(),
+            unreadable_regions: &regions,
+            skip_unreadable: false,
+            interrupt: None,
+        };
+        let report = run_scan(&input, &opts, &ctx).unwrap();
+        (src.bytes_read(), report.files.len())
+    }
+
+    #[test]
+    fn one_pass_reads_at_most_one_point_one_times_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sparse_image(dir.path());
+        for (max_candidates, expected_files) in [(0u64, 3usize), (1, 1)] {
+            let (read, files) = run_counted(&path, max_candidates);
+            assert_eq!(files, expected_files, "max_candidates={max_candidates}");
+            assert!(
+                read <= IMAGE_LEN + IMAGE_LEN / 10,
+                "max_candidates={max_candidates}: read {read} bytes for a {IMAGE_LEN}-byte image"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+mod interrupted {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    fn signal(pid: u32, name: &str) {
+        let status = Command::new("kill")
+            .args(["-s", name, &pid.to_string()])
+            .status()
+            .unwrap_or_else(|e| panic!("cannot run kill -s {name}: {e}"));
+        assert!(status.success(), "kill -s {name} {pid} failed");
+    }
+
+    /// A SIGINT during the serial write stage must finish the current file,
+    /// rename it atomically and leave no `.tmp` file behind (H-28/H-38).
+    #[test]
+    fn sigint_mid_write_leaves_no_temp_files() {
+        // Writes go to the real workspace file system (not /tmp) so the
+        // per-file fsync window is wide enough to land mid-stage.
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/h38-tmp");
+        fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("sigint-")
+            .tempdir_in(&base)
+            .unwrap();
+        let image = dir.path().join("many.img");
+        let file = fs::File::create(&image).unwrap();
+        let spacing = 32 * 1024u64;
+        let count = 3000u64;
+        file.set_len(count * spacing + JPEG_1X1.len() as u64 + 4096)
+            .unwrap();
+        {
+            use std::os::unix::fs::FileExt;
+            for index in 0..count {
+                file.write_at(JPEG_1X1, index * spacing).unwrap();
+            }
+        }
+        drop(file);
+        let out = dir.path().join("out");
+        let report_path = dir.path().join("report.json");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_carvex"))
+            .args([
+                "scan",
+                image.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--types",
+                "jpeg",
+                "--threads",
+                "1",
+                "--quiet",
+                "--json-report",
+                report_path.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn carvex");
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut saw_output = false;
+        loop {
+            if let Ok(entries) = fs::read_dir(&out) {
+                saw_output = entries.flatten().any(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    !name.contains(".tmp")
+                });
+            }
+            if saw_output || child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("carvex produced no output before the deadline");
+            }
+            sleep(Duration::from_millis(2));
+        }
+        assert!(saw_output, "carvex exited before writing any output");
+        if child.try_wait().unwrap().is_none() {
+            signal(child.id(), "INT");
+        }
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(4),
+            "SIGINT must end with the interrupted exit code"
+        );
+
+        let out_files = collect_files(&out);
+        assert_no_temps(&out_files);
+        assert!(!out_files.is_empty(), "no output was published");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+        assert_eq!(report["interrupted"], true, "report: {report}");
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["code"] == "INTERRUPTED"),
+            "report: {report}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod strace_order {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn strace_available() -> bool {
+        Command::new("strace")
+            .arg("-V")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn record(dir: &Path, sync: SyncMode) -> (String, usize) {
+        let image = dir.join("image.img");
+        fs::write(&image, jpeg_grid(6, 8192)).unwrap();
+        let out = dir.join(format!("out-{sync:?}"));
+        let log = dir.join(format!("trace-{sync:?}.log"));
+        let output = Command::new("strace")
+            .args([
+                "-f",
+                "-qq",
+                "-o",
+                log.to_str().unwrap(),
+                "-e",
+                "trace=openat,fsync,rename",
+                env!("CARGO_BIN_EXE_carvex"),
+                "scan",
+                image.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--types",
+                "jpeg",
+                "--threads",
+                "1",
+                "--quiet",
+                "--manifest",
+                "--sync",
+                match sync {
+                    SyncMode::Each => "each",
+                    SyncMode::Batch => "batch",
+                    SyncMode::None => "none",
+                },
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{sync:?}: scan failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (fs::read_to_string(&log).unwrap(), 6)
+    }
+
+    /// Every `rename` of a temporary output must follow that file's `fsync`.
+    /// `none` must issue no data flush at all.
+    #[test]
+    fn data_flush_precedes_rename() {
+        if !strace_available() {
+            eprintln!("strace not available; skipping the ordering check");
+            return;
+        }
+        for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
+            let dir = tempfile::tempdir().unwrap();
+            let (log, outputs) = record(dir.path(), mode);
+            let mut open: BTreeMap<(u32, i32), String> = BTreeMap::new();
+            let mut flushed: std::collections::HashSet<String> = Default::default();
+            let mut renames = 0usize;
+            let mut flushes = 0usize;
+            for line in log.lines() {
+                let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+                    continue;
+                };
+                let Ok(pid) = pid.parse::<u32>() else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                if let Some(args) = rest.strip_prefix("openat(") {
+                    let Some(first_quote) = args.find('"') else {
+                        continue;
+                    };
+                    let Some(second_quote) = args[first_quote + 1..].find('"') else {
+                        continue;
+                    };
+                    let path = &args[first_quote + 1..first_quote + 1 + second_quote];
+                    if let Some(fd) = rest.rsplit_once("= ").and_then(|(_, fd)| fd.parse().ok()) {
+                        open.insert((pid, fd), path.to_string());
+                    }
+                } else if let Some(args) = rest.strip_prefix("fsync(") {
+                    let fd = args.split(')').next().unwrap_or_default();
+                    if let Ok(fd) = fd.parse::<i32>() {
+                        if let Some(path) = open.get(&(pid, fd)) {
+                            flushed.insert(path.clone());
+                        }
+                        flushes += 1;
+                    }
+                } else if let Some(args) = rest.strip_prefix("rename(") {
+                    let source = args
+                        .strip_prefix('"')
+                        .and_then(|args| args.split('"').next())
+                        .unwrap_or_default()
+                        .to_string();
+                    if mode != SyncMode::None {
+                        assert!(
+                            flushed.remove(&source),
+                            "{mode:?}: rename before fsync: {line}"
+                        );
+                    }
+                    renames += 1;
+                }
+            }
+            assert_eq!(renames, outputs + 1, "{mode:?}: missing renames");
+            match mode {
+                SyncMode::Each | SyncMode::Batch => {
+                    assert!(flushes > outputs, "{mode:?}: missing data fsyncs");
+                }
+                SyncMode::None => assert_eq!(flushes, 0, "none must not fsync"),
+            }
+        }
+    }
+}

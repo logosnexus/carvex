@@ -25,7 +25,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{IsTerminal, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -422,6 +422,20 @@ pub enum AlignMode {
     Sector,
 }
 
+/// Durability policy for written output files (`--sync`, H-38).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncMode {
+    /// Flush each file before it is renamed into place (the current default).
+    #[default]
+    Each,
+    /// Flush a bounded batch of files, rename the batch, then flush the
+    /// touched directories once.
+    Batch,
+    /// Do not flush data or directories (explicit opt-out).
+    None,
+}
+
 /// Configuration/data structure.
 #[derive(Clone)]
 pub struct ScanOptions {
@@ -465,6 +479,8 @@ pub struct ScanOptions {
     pub validate: ValidationMode,
     /// Alignment requirement in bytes.
     pub align: AlignMode,
+    /// Durability policy for written outputs (H-38; default `each`).
+    pub sync: SyncMode,
     /// Overwrite existing output when true.
     pub force: bool,
     /// Suppress non-essential console output.
@@ -572,6 +588,7 @@ impl Default for ScanOptions {
             suppress_nested: true,
             validate: ValidationMode::Structure,
             align: AlignMode::None,
+            sync: SyncMode::Each,
             force: false,
             quiet: true,
             verbose: false,
@@ -679,6 +696,15 @@ fn fuzz_u64_at(data: &[u8], offset: usize) -> u64 {
         *byte = data.get(offset + i).copied().unwrap_or(0);
     }
     u64::from_le_bytes(bytes)
+}
+
+fn push_input_warnings(input_info: &InputInfo, warnings: &mut Vec<Warning>) {
+    if input_info.unchanged == Some(false) {
+        warnings.push(Warning::new(
+            "IMAGE_MODIFIED",
+            "source image size or mtime changed during the scan",
+        ));
+    }
 }
 
 fn build_input_info(
@@ -1559,6 +1585,18 @@ fn worker_pool(threads: usize) -> Result<(usize, rayon::ThreadPool)> {
     Ok((thread_count, pool))
 }
 
+/// H-09/H-38: the deterministic candidate limit warning, emitted by the caller
+/// so the discovery helper stays within the argument and line lint limits.
+fn candidate_limit_warning(opts: &ScanOptions) -> Warning {
+    Warning::new(
+        "CANDIDATE_LIMIT",
+        format!(
+            "candidate work limit {} reached; additional header candidates were not evaluated",
+            effective_max_candidates(opts)
+        ),
+    )
+}
+
 fn find_scan_candidates(
     source: &dyn ImageSource,
     plan: &ScanPlan,
@@ -1566,8 +1604,8 @@ fn find_scan_candidates(
     volumes: &[FsInfo],
     pool: &rayon::ThreadPool,
     stop: &Stop,
-    warnings: &mut Vec<Warning>,
-) -> Result<(Vec<Candidate>, Arc<Progress>)> {
+    budget: &MemoryBudget,
+) -> Result<(Vec<Candidate>, Arc<Progress>, bool)> {
     let task_plan = TaskPlan::new(&plan.extents, opts.chunk_size);
     let scan_progress = Arc::new(Progress::new(plan.bytes_in_extents));
     let scan_thread = start_progress(scan_progress.clone(), opts.quiet, "Scanning");
@@ -1578,25 +1616,23 @@ fn find_scan_candidates(
         volumes,
         stop,
     };
+    // H-38: the combined count/scan pass keeps at most SCAN_HITS_PER_TASK
+    // candidates per task for one batch. Charge the worst-case list memory to
+    // the same permit pool as the carve stage (the guard is released before
+    // carving starts).
+    let hits_reserve =
+        (SCAN_TASK_BATCH * SCAN_HITS_PER_TASK * std::mem::size_of::<Candidate>()) as u64;
+    let _hits_guard = BudgetGuard::reserve(budget, hits_reserve, "buffering candidate hit lists")?;
     let (mut candidates, candidate_limit_hit) =
         find_candidates(&find_ctx, task_plan, &scan_progress, pool)?;
     candidates.sort_by_key(|c| (c.offset, c.kind as u8));
     candidates.dedup_by(|a, b| a.offset == b.offset && a.kind == b.kind);
-    if candidate_limit_hit {
-        warnings.push(Warning::new(
-            "CANDIDATE_LIMIT",
-            format!(
-                "candidate work limit {} reached; additional header candidates were not evaluated",
-                effective_max_candidates(opts)
-            ),
-        ));
-    }
     if let Some(h) = scan_thread {
         scan_progress.stop.store(true, Ordering::Relaxed);
         let _ = h.join();
         eprint!("\r{:100}\r", "");
     }
-    Ok((candidates, scan_progress))
+    Ok((candidates, scan_progress, candidate_limit_hit))
 }
 
 fn carve_candidates(
@@ -1606,10 +1642,10 @@ fn carve_candidates(
     thread_count: usize,
     pool: &rayon::ThreadPool,
     stop: &Stop,
+    budget: Arc<MemoryBudget>,
 ) -> Result<(Vec<CarveOutcome>, Arc<MemoryBudget>)> {
     let carve_progress = Arc::new(Progress::new(candidates.len() as u64));
     let carve_thread = start_progress(carve_progress.clone(), opts.quiet, "Carving");
-    let budget = Arc::new(MemoryBudget::new(opts.max_memory));
     let mut outcomes = Vec::with_capacity(candidates.len());
     // Batching is only a scheduling aid now: the budget itself bounds
     // concurrent buffers. A fixed multiple of the thread count keeps result
@@ -1914,16 +1950,27 @@ pub fn run_scan(
     prepare_output_dir(out_dir, opts.force)?;
     let plan = prepare_scan_plan(opts, volumes, extra_extents, image_len)?;
     let (thread_count, pool) = worker_pool(opts.threads)?;
-    let (candidates, scan_progress) =
-        find_scan_candidates(source, &plan, opts, volumes, &pool, &stop, &mut warnings)?;
+    let budget = Arc::new(MemoryBudget::new(opts.max_memory));
+    let (candidates, scan_progress, candidate_limit_hit) =
+        find_scan_candidates(source, &plan, opts, volumes, &pool, &stop, &budget)?;
+    if candidate_limit_hit {
+        warnings.push(candidate_limit_warning(opts));
+    }
     let mut stats = ScanStats {
         candidates: candidates.len(),
         extents: plan.extents.len(),
         bytes_in_extents: plan.bytes_in_extents,
         ..Default::default()
     };
-    let (outcomes, budget) =
-        carve_candidates(source, &candidates, opts, thread_count, &pool, &stop)?;
+    let (outcomes, budget) = carve_candidates(
+        source,
+        &candidates,
+        opts,
+        thread_count,
+        &pool,
+        &stop,
+        budget,
+    )?;
     // Postfilter works on descriptors only; no carved bytes are retained.
     let mut kept = postfilter(
         outcomes,
@@ -1960,12 +2007,7 @@ pub fn run_scan(
     let write_ctx = WriteCtx(
         source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop,
     );
-    let (files, write_warnings) = write_outputs(write_ctx, &mut stats)?;
-    warnings.extend(write_warnings);
-    update_output_stats(&mut stats, &files);
-    if opts.manifest {
-        write_manifest(out_dir, &files)?;
-    }
+    let files = publish_scan_outputs(write_ctx, &mut stats, &mut warnings)?;
     let (interrupted, nondeterministic_stop) = finish_scan_warnings(
         &stop,
         fragment_nondeterministic,
@@ -1976,12 +2018,7 @@ pub fn run_scan(
     let (elapsed, bytes_scanned, throughput) =
         scan_throughput(t0, &stop, &scan_progress, plan.bytes_in_extents);
     let input_info = build_input_info(image, image_len, image_identity, ctx);
-    if input_info.unchanged == Some(false) {
-        warnings.push(Warning::new(
-            "IMAGE_MODIFIED",
-            "source image size or mtime changed during the scan",
-        ));
-    }
+    push_input_warnings(&input_info, &mut warnings);
     Ok(assemble_scan_report(ScanReportAssembly {
         started,
         elapsed,
@@ -2189,21 +2226,23 @@ fn find_candidates(
         if batch.is_empty() {
             break;
         }
-        // First pass: count plausible headers in this batch. This is a cheap
-        // lexical scan; it lets us hand out an exact deterministic global
-        // budget without an atomic reservation whose winner depends on
-        // scheduling.
-        let counts: Vec<usize> = pool.install(|| {
+        // H-38: one read per chunk. The combined pass records the plausible
+        // header candidates and their count; quotas are still assigned in task
+        // order after the parallel pass, so the selection is unchanged. A task
+        // whose hit list reached the bounded cap is re-read with `scan_task`
+        // after its quota is known (the two-pass fallback).
+        let mut combined: Vec<BatchScan> = pool.install(|| {
             batch
                 .par_iter()
                 .map_init(Vec::<u8>::new, |scratch, task| {
-                    count_task(ctx, task, scratch)
+                    count_scan_task(ctx, task, scratch)
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
         if ctx.stop.check() {
             break;
         }
+        let counts: Vec<usize> = combined.iter().map(|batch| batch.count).collect();
         for &count in &counts {
             total = total.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
             if total > max_u64 {
@@ -2219,39 +2258,58 @@ fn find_candidates(
             })
             .collect();
 
-        let found: Vec<Vec<Candidate>> = pool.install(|| {
-            batch
-                .par_iter()
-                .zip(quotas)
-                .map_init(Vec::<u8>::new, |scratch, (task, quota)| {
-                    if ctx.stop.check() || quota == 0 {
-                        return Ok(Vec::new());
-                    }
-                    scan_task(ctx, task, progress, quota, scratch)
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        for candidates in found {
-            out.extend(candidates);
+        let mut fallback_scratch: Vec<u8> = Vec::new();
+        for ((task, quota), batch) in batch.iter().zip(quotas).zip(combined.iter_mut()) {
+            if quota == 0 {
+                continue;
+            }
+            if batch.hits.len() >= quota {
+                batch.hits.truncate(quota);
+                progress.done.fetch_add(task.scan_len, Ordering::Relaxed);
+                out.append(&mut batch.hits);
+            } else if ctx.stop.check() {
+                break;
+            } else {
+                let candidates = scan_task(ctx, task, progress, quota, &mut fallback_scratch)?;
+                out.extend(candidates);
+            }
         }
     }
     Ok((out, hit))
 }
 
+/// H-38: one chunk read that both counts plausible headers and keeps their
+/// exact candidate prefix. The per-task cap bounds memory for hostile images;
+/// `find_candidates` re-reads only a task whose quota exceeds its stored list.
+const SCAN_HITS_PER_TASK: usize = 4096;
+
+struct BatchScan {
+    count: usize,
+    hits: Vec<Candidate>,
+}
+
 // H-22: the counting worker keeps chunk accounting identical; scratch reuse
 // is a per-worker allocation optimization (R2-02, ADR-H15).
-fn count_task(ctx: &CandidateScanCtx<'_>, task: &Task, scratch: &mut Vec<u8>) -> Result<usize> {
+fn count_scan_task(
+    ctx: &CandidateScanCtx<'_>,
+    task: &Task,
+    scratch: &mut Vec<u8>,
+) -> Result<BatchScan> {
     if ctx.stop.check() {
-        return Ok(0);
+        return Ok(BatchScan {
+            count: 0,
+            hits: Vec::new(),
+        });
     }
     scratch.resize(task.read_len as usize, 0);
     read_exact_at(ctx.source, scratch, task.start)
         .with_context(|| format!("cannot read scan chunk at offset {}", task.start))?;
     let mut count = 0usize;
+    let mut hits = Vec::new();
     for &kind in ctx.types {
         for rel in memchr::memmem::find_iter(scratch.as_slice(), kind.header()) {
             if ctx.stop.check() {
-                return Ok(count);
+                return Ok(BatchScan { count, hits });
             }
             if rel as u64 >= task.scan_len || !plausible_header(kind, scratch.as_slice(), rel) {
                 continue;
@@ -2259,10 +2317,18 @@ fn count_task(ctx: &CandidateScanCtx<'_>, task: &Task, scratch: &mut Vec<u8>) ->
             let offset = task.start + rel as u64;
             if aligned(offset, ctx.opts.align, ctx.volumes) {
                 count = count.saturating_add(1);
+                if hits.len() < SCAN_HITS_PER_TASK {
+                    hits.push(Candidate {
+                        offset,
+                        extent_end: task.extent_end,
+                        extent_id: task.extent_id,
+                        kind,
+                    });
+                }
             }
         }
     }
-    Ok(count)
+    Ok(BatchScan { count, hits })
 }
 
 // H-22: the scanning worker keeps chunk order and panic containment
@@ -5565,6 +5631,7 @@ fn stream_file_digest(
     tmp: &Path,
     data: &CarvedData,
     scratch: &mut [u8],
+    sync: SyncMode,
 ) -> Result<String> {
     let mut file = File::create(tmp)
         .with_context(|| format!("cannot create temporary file '{}'", tmp.display()))?;
@@ -5597,10 +5664,57 @@ fn stream_file_digest(
             .with_context(|| "cannot append repair suffix")?;
         hasher.update(&data.repair_suffix);
     }
-    file.sync_all()
-        .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
-    drop(file);
+    if sync == SyncMode::None {
+        drop(file);
+    } else {
+        file.sync_all()
+            .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
+        drop(file);
+    }
     Ok(hex(&hasher.finalize()))
+}
+
+/// H-38: replace a finished temporary file with its final name. On POSIX
+/// `rename` replaces atomically; Windows needs the old file removed first.
+fn publish_file(tmp: &Path, final_path: &Path) -> Result<()> {
+    if cfg!(windows) && final_path.exists() {
+        fs::remove_file(final_path)
+            .with_context(|| format!("cannot replace '{}'", final_path.display()))?;
+    }
+    fs::rename(tmp, final_path).with_context(|| {
+        format!(
+            "cannot rename '{}' to '{}'",
+            tmp.display(),
+            final_path.display()
+        )
+    })
+}
+
+/// H-38: flush one directory entry table after the renames in a batch.
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> Result<()> {
+    let handle = File::open(dir)
+        .with_context(|| format!("cannot open output directory '{}'", dir.display()))?;
+    handle
+        .sync_all()
+        .with_context(|| format!("cannot flush output directory '{}'", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// H-38: a cleanup failure must be visible, not silently discarded.
+fn discard_output_tmp(path: &Path, warnings: &mut Vec<Warning>) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => warnings.push(Warning::new(
+            "OUTPUT_CLEANUP_FAILED",
+            format!("cannot remove temporary file '{}': {e}", path.display()),
+        )),
+    }
 }
 
 fn source_changed_warning(data: &CarvedData, rel_path: &str, digest: &str) -> Warning {
@@ -6567,11 +6681,122 @@ struct WriteCtx<'a>(
     &'a Stop,
 );
 
+const SYNC_BATCH: usize = 256;
+
+struct PendingOutput {
+    paths: OutputPaths,
+    record: CarvedFile,
+    output_len: u64,
+}
+
+/// H-38: publish a batch of finished temporary files under one durability
+/// policy. `each` (batch size 1) keeps the historical flush-then-rename order;
+/// `batch` flushes every temporary file before any rename, then flushes the
+/// touched directories once; `none` skips both explicit flushes.
+fn flush_output_batch(
+    pending: &mut Vec<PendingOutput>,
+    sync: SyncMode,
+    records: &mut Vec<CarvedFile>,
+    written: &mut u64,
+    stats: &mut ScanStats,
+    warnings: &mut Vec<Warning>,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut dirs: HashSet<PathBuf> = HashSet::new();
+    let mut failure: Option<anyhow::Error> = None;
+    for item in pending.iter() {
+        match publish_file(&item.paths.tmp, &item.paths.path) {
+            Ok(()) => {
+                if sync == SyncMode::Batch {
+                    if let Some(parent) = item.paths.path.parent() {
+                        dirs.insert(parent.to_path_buf());
+                    }
+                }
+            }
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    if failure.is_none() && sync == SyncMode::Batch {
+        for dir in &dirs {
+            if let Err(e) = sync_directory(dir) {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(e) = failure {
+        for item in pending.drain(..) {
+            discard_output_tmp(&item.paths.tmp, warnings);
+        }
+        return Err(e);
+    }
+    for item in pending.drain(..) {
+        *written = written.saturating_add(item.output_len);
+        stats.bytes_written = stats.bytes_written.saturating_add(item.output_len);
+        records.push(item.record);
+    }
+    Ok(())
+}
+
+/// H-38: create the output parent once per run; later files reuse the cache.
+fn ensure_output_parent(paths: &OutputPaths, created_dirs: &mut HashSet<PathBuf>) -> Result<()> {
+    let Some(parent) = paths.path.parent() else {
+        return Ok(());
+    };
+    if created_dirs.contains(parent) {
+        return Ok(());
+    }
+    fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create output directory '{}'", parent.display()))?;
+    created_dirs.insert(parent.to_path_buf());
+    Ok(())
+}
+
+/// H-38: write, verify and stage one carved output. `None` means the source
+/// changed under the scan and the temporary file was discarded; the caller
+/// keeps going (historical behaviour).
+fn stage_output(
+    ctx: WriteCtx<'_>,
+    data: &CarvedData,
+    paths: OutputPaths,
+    scratch: &mut [u8],
+    created_dirs: &mut HashSet<PathBuf>,
+    warnings: &mut Vec<Warning>,
+    stats: &mut ScanStats,
+) -> Result<Option<PendingOutput>> {
+    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop) = ctx;
+    ensure_output_parent(&paths, created_dirs)?;
+    let digest = match stream_file_digest(source, &paths.tmp, data, scratch, opts.sync) {
+        Ok(digest) => digest,
+        Err(e) => {
+            discard_output_tmp(&paths.tmp, warnings);
+            return Err(e);
+        }
+    };
+    if digest != data.sha256 {
+        discard_output_tmp(&paths.tmp, warnings);
+        stats.rejected = stats.rejected.saturating_add(1);
+        warnings.push(source_changed_warning(data, &paths.rel_path, &digest));
+        return Ok(None);
+    }
+    let record = build_carved_file(paths.seq, data, paths.rel_path.clone(), volumes, mode, opts);
+    Ok(Some(PendingOutput {
+        paths,
+        record,
+        output_len: data.output_len,
+    }))
+}
+
 fn write_outputs(
     ctx: WriteCtx<'_>,
     stats: &mut ScanStats,
 ) -> Result<(Vec<CarvedFile>, Vec<Warning>)> {
-    let WriteCtx(source, out_dir, files, volumes, mode, opts, budget, stop) = ctx;
+    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop) = ctx;
     // With more than one scanned volume each file goes into its own
     // `part<N>/` sub-directory so outputs of different partitions cannot be
     // confused (A-07 `--partition all`).
@@ -6584,57 +6809,70 @@ fn write_outputs(
     let output_limit = effective_max_output(opts);
     let mut written = 0u64;
     let mut skipped_output = 0usize;
+    let batch_size = if opts.sync == SyncMode::Batch {
+        SYNC_BATCH
+    } else {
+        1
+    };
+    let mut pending: Vec<PendingOutput> = Vec::new();
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
 
     for (idx, data) in files.iter().enumerate() {
         if stop.check() {
             // H-28: the current output, if any, is always finished and
             // atomically renamed before the next iteration checks the flag.
             // No partially written file is left behind.
+            flush_output_batch(
+                &mut pending,
+                opts.sync,
+                &mut records,
+                &mut written,
+                stats,
+                &mut warnings,
+            )?;
             break;
         }
         if written.saturating_add(data.output_len) > output_limit {
             skipped_output = files.len().saturating_sub(idx);
+            flush_output_batch(
+                &mut pending,
+                opts.sync,
+                &mut records,
+                &mut written,
+                stats,
+                &mut warnings,
+            )?;
             break;
         }
         let paths = output_paths(idx, data, volumes, multi, out_dir);
-        if let Some(parent) = paths.path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("cannot create output directory '{}'", parent.display())
-            })?;
-        }
-
-        let digest = match stream_file_digest(source, &paths.tmp, data, &mut scratch) {
-            Ok(digest) => digest,
+        let staged = stage_output(
+            ctx,
+            data,
+            paths,
+            &mut scratch,
+            &mut created_dirs,
+            &mut warnings,
+            stats,
+        );
+        let staged = match staged {
+            Ok(staged) => staged,
             Err(e) => {
-                let _ = fs::remove_file(&paths.tmp);
+                let _ = flush_output_batch(
+                    &mut pending,
+                    opts.sync,
+                    &mut records,
+                    &mut written,
+                    stats,
+                    &mut warnings,
+                );
                 return Err(e);
             }
         };
-        if digest != data.sha256 {
-            let _ = fs::remove_file(&paths.tmp);
-            stats.rejected = stats.rejected.saturating_add(1);
-            warnings.push(source_changed_warning(data, &paths.rel_path, &digest));
+        let Some(item) = staged else {
             continue;
-        }
-        if paths.path.exists() {
-            fs::remove_file(&paths.path)
-                .with_context(|| format!("cannot replace '{}'", paths.path.display()))?;
-        }
-        if let Err(e) = fs::rename(&paths.tmp, &paths.path) {
-            let _ = fs::remove_file(&paths.tmp);
-            return Err(e).with_context(|| {
-                format!(
-                    "cannot rename '{}' to '{}'",
-                    paths.tmp.display(),
-                    paths.path.display()
-                )
-            });
-        }
-
-        written = written.saturating_add(data.output_len);
-        stats.bytes_written = stats.bytes_written.saturating_add(data.output_len);
-        let record = build_carved_file(paths.seq, data, paths.rel_path, volumes, mode, opts);
+        };
         if !opts.quiet && !opts.verbose && idx < 20 {
+            let record = &item.record;
             eprintln!(
                 "[+] {:<4} offset={:>12} size={:>9} score={:>3} {} {}",
                 record.file_type.label(),
@@ -6645,12 +6883,48 @@ fn write_outputs(
                 record.path
             );
         }
-        records.push(record);
+        pending.push(item);
+        if pending.len() >= batch_size {
+            flush_output_batch(
+                &mut pending,
+                opts.sync,
+                &mut records,
+                &mut written,
+                stats,
+                &mut warnings,
+            )?;
+        }
     }
+    flush_output_batch(
+        &mut pending,
+        opts.sync,
+        &mut records,
+        &mut written,
+        stats,
+        &mut warnings,
+    )?;
     if skipped_output > 0 {
         warnings.push(output_limit_warning(skipped_output, written, output_limit));
     }
     Ok((records, warnings))
+}
+
+/// H-38: write the carved files, fold their warnings into the scan, refresh the
+/// output stats and write the optional manifest. Keeping this out of `run_scan`
+/// preserves the function-length lint without changing warning order.
+fn publish_scan_outputs(
+    ctx: WriteCtx<'_>,
+    stats: &mut ScanStats,
+    warnings: &mut Vec<Warning>,
+) -> Result<Vec<CarvedFile>> {
+    let (files, write_warnings) = write_outputs(ctx, stats)?;
+    warnings.extend(write_warnings);
+    update_output_stats(stats, &files);
+    let WriteCtx(_, out_dir, _, _, _, opts, _, _) = ctx;
+    if opts.manifest {
+        write_manifest_with_sync(out_dir, &files, opts.sync)?;
+    }
+    Ok(files)
 }
 
 fn allocation_metadata(
@@ -6682,25 +6956,42 @@ fn allocation_metadata(
     }
 }
 
-fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {
+fn write_file_atomic(path: &Path, data: &[u8], sync: SyncMode) -> Result<()> {
     let tmp = path.with_extension(format!(
         "{}.tmp{}",
         path.extension().and_then(|e| e.to_str()).unwrap_or("bin"),
         std::process::id()
     ));
-    fs::write(&tmp, data)
+    let mut file = File::create(&tmp)
         .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
-    if path.exists() {
-        fs::remove_file(path).with_context(|| format!("cannot replace '{}'", path.display()))?;
+    file.write_all(data)
+        .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
+    if sync != SyncMode::None {
+        file.sync_all()
+            .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("cannot rename '{}' to '{}'", tmp.display(), path.display()))?;
+    drop(file);
+    publish_file(&tmp, path)?;
+    if sync == SyncMode::Batch {
+        if let Some(parent) = path.parent() {
+            sync_directory(parent)?;
+        }
+    }
     Ok(())
 }
 
 /// Rewrite the manifest after an additive metadata pass so metadata-only rows
 /// are included. Normal scans still write it from `run_scan` only.
 pub fn write_manifest(out_dir: &Path, files: &[CarvedFile]) -> Result<()> {
+    write_manifest_with_sync(out_dir, files, SyncMode::Each)
+}
+
+/// H-38: write the manifest under an explicit durability policy.
+pub fn write_manifest_with_sync(
+    out_dir: &Path,
+    files: &[CarvedFile],
+    sync: SyncMode,
+) -> Result<()> {
     let path = out_dir.join("SHA256SUMS");
     let mut text = String::new();
     for f in files {
@@ -6713,7 +7004,7 @@ pub fn write_manifest(out_dir: &Path, files: &[CarvedFile]) -> Result<()> {
         ));
         text.push_str(&format!("{}  {}\n", f.sha256, f.path));
     }
-    write_file_atomic(&path, text.as_bytes())
+    write_file_atomic(&path, text.as_bytes(), sync)
 }
 
 fn start_progress(
@@ -6986,5 +7277,119 @@ mod h39_tests {
             self.max_read_end.fetch_max(end, Ordering::SeqCst);
             Ok(take)
         }
+    }
+}
+
+#[cfg(test)]
+mod h38_tests {
+    use super::*;
+
+    struct VecSource(Vec<u8>);
+
+    impl ImageSource for VecSource {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(self.0.len());
+            let take = buf.len().min(self.0.len() - start);
+            buf[..take].copy_from_slice(&self.0[start..start + take]);
+            Ok(take)
+        }
+    }
+
+    /// H-38: the one-pass worker must keep exactly the candidate prefix and
+    /// count that the historical count-then-scan pair produced.
+    #[test]
+    fn single_pass_keeps_the_scan_task_prefix() {
+        let mut data = vec![0u8; 64 * 1024];
+        data[100..104].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        data[20_000..20_008].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        data[40_000..40_008].copy_from_slice(b"%PDF-1.4");
+        data[60_000..60_004].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        let source = VecSource(data.clone());
+        let opts = ScanOptions::default();
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        let types = [FileType::Jpeg, FileType::Png, FileType::Pdf];
+        let ctx = CandidateScanCtx {
+            source: &source,
+            types: &types,
+            opts: &opts,
+            volumes: &[],
+            stop: &stop,
+        };
+        let task = Task {
+            start: 0,
+            scan_len: data.len() as u64,
+            read_len: data.len() as u64,
+            extent_end: data.len() as u64,
+            extent_id: 0,
+        };
+        let combined = count_scan_task(&ctx, &task, &mut Vec::new()).unwrap();
+        assert_eq!(combined.count, 4);
+        let mut scan_scratch = Vec::new();
+        let expected = scan_task(
+            &ctx,
+            &task,
+            &Progress::new(data.len() as u64),
+            combined.count,
+            &mut scan_scratch,
+        )
+        .unwrap();
+        assert_eq!(combined.hits.len(), expected.len());
+        for (got, want) in combined.hits.iter().zip(&expected) {
+            assert_eq!((got.offset, got.kind), (want.offset, want.kind));
+        }
+    }
+
+    /// H-38: the bounded hit list must stop at the cap while the count stays
+    /// authoritative, so `find_candidates` knows when to re-read.
+    #[test]
+    fn single_pass_caps_the_hit_list_but_not_the_count() {
+        let mut data = vec![0u8; (SCAN_HITS_PER_TASK + 8) * 8];
+        for index in 0..SCAN_HITS_PER_TASK + 8 {
+            let at = index * 8;
+            data[at..at + 4].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        }
+        let source = VecSource(data);
+        let opts = ScanOptions::default();
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        let ctx = CandidateScanCtx {
+            source: &source,
+            types: &[FileType::Jpeg],
+            opts: &opts,
+            volumes: &[],
+            stop: &stop,
+        };
+        let task = Task {
+            start: 0,
+            scan_len: source.0.len() as u64,
+            read_len: source.0.len() as u64,
+            extent_end: source.0.len() as u64,
+            extent_id: 0,
+        };
+        let combined = count_scan_task(&ctx, &task, &mut Vec::new()).unwrap();
+        assert_eq!(combined.count, SCAN_HITS_PER_TASK + 8);
+        assert_eq!(combined.hits.len(), SCAN_HITS_PER_TASK);
+    }
+
+    /// H-38: a failed temporary-file cleanup is visible as a warning instead
+    /// of being silently discarded.
+    #[test]
+    fn cleanup_failure_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-a-file");
+        std::fs::create_dir(&path).unwrap();
+        let mut warnings = Vec::new();
+        discard_output_tmp(&path, &mut warnings);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.code == "OUTPUT_CLEANUP_FAILED"),
+            "no cleanup warning: {warnings:?}"
+        );
     }
 }

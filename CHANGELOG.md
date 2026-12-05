@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-38 (Part R): `--sync {each,batch,none}` selects the output durability
+  policy. `each` is the unchanged default: every temporary file is flushed
+  before its rename. `batch` flushes up to 256 temporary files, renames the
+  batch and flushes each touched directory once; `none` is an explicit opt-out.
+  The manifest and atomic report now use the same `publish_file` path and
+  policy, and a failed temporary-file cleanup emits `OUTPUT_CLEANUP_FAILED`
+  instead of being discarded. The default and output layout are unchanged
+  pending §9 Q14.
 - H0: archive the external round-2 harness revisions for `a40477f` verbatim as
   `docs/harness-a40477f.md` and `docs/addition-harness-a40477f.md`; the root
   `harness.md` is unchanged.
@@ -160,6 +168,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- H-38 (Part R): header discovery now reads the image once instead of once to
+  count and again to scan. Each task keeps at most 4,096 candidate hits (charged
+  to `--max-memory`); quotas are still assigned in task order, and only a task
+  whose quota exceeds its stored list is re-read. On the A.5 256 MiB / 3,000
+  JPEG fixture chunk reads fall from 504.0 to 252.0 MiB (total 691.7 → 439.7
+  MiB) with `--max-candidates` selection and `--threads` determinism unchanged.
+  Output parents are created once per distinct directory and POSIX rename
+  replaces the file without a preceding `exists()`/`remove_file()`, so `mkdir`
+  falls from 3,001 to 2 calls and `statx` from 6,005 to 6. Output names, file
+  bytes, `SHA256SUMS`, report rows, golden D0 and thresholds are unchanged.
 - H-37 (Part R): region flattening and free-stream lookup are now linear.
   `flatten_regions` keeps one coverage end instead of subtracting every prior
   extent, `extent_id` uses a binary search on the sorted scan plan,
