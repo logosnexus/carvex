@@ -28,7 +28,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -289,6 +289,10 @@ impl WorkCounter {
 struct MemoryBudget {
     limit: u64,
     used: Mutex<u64>,
+    /// Number of threads currently parked on `changed` (H-42/P8). A release
+    /// only signals when this is non-zero; a successful reserve frees nothing
+    /// and must not wake anyone.
+    waiters: AtomicUsize,
     changed: Condvar,
 }
 
@@ -297,6 +301,7 @@ impl MemoryBudget {
         Self {
             limit,
             used: Mutex::new(0),
+            waiters: AtomicUsize::new(0),
             changed: Condvar::new(),
         }
     }
@@ -326,14 +331,18 @@ impl MemoryBudget {
             };
             if next <= self.limit {
                 *used = next;
-                drop(used);
-                self.changed.notify_all();
+                // A successful reservation consumes capacity; waking other
+                // waiters here would only make them re-check and sleep again.
                 return Ok(());
             }
+            // Register while holding the mutex so a release cannot slip in
+            // between the waiters increment and the actual wait.
+            self.waiters.fetch_add(1, Ordering::SeqCst);
             used = self
                 .changed
                 .wait(used)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -341,14 +350,20 @@ impl MemoryBudget {
         if bytes == 0 {
             return;
         }
-        {
+        let wake = {
             let mut used = self
                 .used
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *used = used.saturating_sub(bytes);
+            // Only a release can unblock a waiter. `notify_all` is required:
+            // waiters ask for different sizes, and `notify_one` can wake a
+            // waiter that still does not fit while a smaller one sleeps.
+            self.waiters.load(Ordering::SeqCst) > 0
+        };
+        if wake {
+            self.changed.notify_all();
         }
-        self.changed.notify_all();
     }
 }
 
@@ -937,6 +952,10 @@ pub struct Warning {
     /// Candidate size when applicable (H-25).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// Number of identical `(code, type)` warnings collapsed into this entry
+    /// (H-42/P16). Omitted when the warning was not aggregated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
 }
 
 impl Warning {
@@ -948,6 +967,7 @@ impl Warning {
             file_type: None,
             offset: None,
             size: None,
+            count: None,
         }
     }
 
@@ -965,6 +985,7 @@ impl Warning {
             file_type: Some(file_type),
             offset: Some(offset),
             size: Some(size),
+            count: None,
         }
     }
 
@@ -1001,6 +1022,35 @@ impl Warning {
                 | "METADATA_MFT_LIMIT"
         )
     }
+}
+
+/// Collapse repeated warnings with the same `(code, type)` into their first
+/// occurrence and record the total in `count` (H-42/P16).
+///
+/// The scan warns per skipped or oversized candidate. Keeping one entry per
+/// candidate makes the report grow with the candidate count even though the
+/// messages carry the same actionable information. The first message, offset
+/// and size are kept; the `count` field is additive and omitted for a single
+/// warning, so reports without duplicates keep their previous shape.
+fn aggregate_warnings(warnings: Vec<Warning>) -> Vec<Warning> {
+    let mut positions: HashMap<(String, Option<FileType>), usize> = HashMap::new();
+    let mut out: Vec<Warning> = Vec::new();
+    for warning in warnings {
+        let key = (warning.code.clone(), warning.file_type);
+        match positions.get(&key).copied() {
+            Some(index) => {
+                if let Some(entry) = out.get_mut(index) {
+                    let count = entry.count.unwrap_or(1);
+                    entry.count = Some(count.saturating_add(1));
+                }
+            }
+            None => {
+                positions.insert(key, out.len());
+                out.push(warning);
+            }
+        }
+    }
+    out
 }
 
 /// Compact summary of one detected volume in `volumes[]` (A-07).
@@ -1673,6 +1723,47 @@ fn snapshot_unreadable_regions(regions: &RegionLog) -> Vec<UnreadableRegion> {
     }
 }
 
+/// Unreadable regions sorted by offset, with the running maximum end offset.
+///
+/// `RegionLog` records ranges in read-completion order, so the snapshot can be
+/// unsorted and overlapping. A prefix maximum makes "does any region overlap
+/// this span?" a binary search even when a long earlier region is followed by
+/// a short later one (H-42/P17).
+struct UnreadableIndex {
+    regions: Vec<UnreadableRegion>,
+    prefix_max_end: Vec<u64>,
+}
+
+impl UnreadableIndex {
+    fn new(regions: &[UnreadableRegion]) -> Self {
+        let mut regions = regions.to_vec();
+        regions.sort_unstable_by_key(|region| (region.offset, region.len));
+        let mut prefix_max_end = Vec::with_capacity(regions.len());
+        let mut max_end = 0u64;
+        for region in &regions {
+            max_end = max_end.max(region.offset.saturating_add(region.len));
+            prefix_max_end.push(max_end);
+        }
+        Self {
+            regions,
+            prefix_max_end,
+        }
+    }
+
+    /// Return one region that intersects `[start, end)`, or `None`.
+    fn overlapping(&self, start: u64, end: u64) -> Option<&UnreadableRegion> {
+        if start >= end {
+            return None;
+        }
+        // First index whose prefix maximum end is past `start`. All earlier
+        // regions end at or before `start`; a later region cannot start before
+        // this one ends. That makes the check below sufficient.
+        let index = self.prefix_max_end.partition_point(|&max| max <= start);
+        let region = self.regions.get(index)?;
+        (region.offset < end).then_some(region)
+    }
+}
+
 fn apply_unreadable_regions(
     kept: &mut Vec<CarvedData>,
     unreadable_snapshot: &[UnreadableRegion],
@@ -1685,15 +1776,14 @@ fn apply_unreadable_regions(
     if unreadable_snapshot.is_empty() {
         return;
     }
+    let index = UnreadableIndex::new(unreadable_snapshot);
     let mut skipped = Vec::new();
     for (idx, data) in kept.iter_mut().enumerate() {
-        let ranges = data.payload.ranges();
-        let overlapping = unreadable_snapshot.iter().find(|region| {
-            ranges.iter().any(|&(start, len)| {
-                let end = start.saturating_add(len);
-                start < region.offset.saturating_add(region.len) && region.offset < end
-            })
-        });
+        let overlapping = data
+            .payload
+            .ranges()
+            .iter()
+            .find_map(|&(start, len)| index.overlapping(start, start.saturating_add(len)));
         if let Some(region) = overlapping {
             if skip_unreadable {
                 skipped.push(idx);
@@ -1909,7 +1999,7 @@ fn assemble_scan_report(assembly: ScanReportAssembly<'_>) -> ScanReport {
             .collect(),
         regions: Vec::new(),
         unreadable_regions: unreadable_snapshot,
-        warnings,
+        warnings: aggregate_warnings(warnings),
         internal_errors,
         nondeterministic_stop,
         interrupted,
@@ -7449,5 +7539,171 @@ mod h38_tests {
                 .any(|warning| warning.code == "OUTPUT_CLEANUP_FAILED"),
             "no cleanup warning: {warnings:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod h42_tests {
+    use super::*;
+
+    fn region(offset: u64, len: u64) -> UnreadableRegion {
+        UnreadableRegion {
+            offset,
+            len,
+            reason: "test".into(),
+            detail: None,
+        }
+    }
+
+    /// H-42/P17: the snapshot is recorded in completion order, so queries must
+    /// not assume it is sorted or that region ends are monotone.
+    #[test]
+    fn unreadable_index_handles_unsorted_overlapping_regions() {
+        let index = UnreadableIndex::new(&[region(100, 10), region(10, 20), region(15, 5)]);
+        assert_eq!(index.overlapping(0, 10).map(|r| (r.offset, r.len)), None);
+        assert_eq!(
+            index.overlapping(0, 11).map(|r| (r.offset, r.len)),
+            Some((10, 20))
+        );
+        assert_eq!(
+            index.overlapping(5, 16).map(|r| (r.offset, r.len)),
+            Some((10, 20))
+        );
+        assert_eq!(index.overlapping(30, 35).map(|r| (r.offset, r.len)), None);
+        assert_eq!(
+            index.overlapping(35, 101).map(|r| (r.offset, r.len)),
+            Some((100, 10))
+        );
+        assert_eq!(
+            index.overlapping(105, 106).map(|r| (r.offset, r.len)),
+            Some((100, 10))
+        );
+
+        // A long region after a short one makes the end offsets non-monotone.
+        let index = UnreadableIndex::new(&[region(0, 5), region(10, 1000)]);
+        assert_eq!(
+            index.overlapping(500, 520).map(|r| (r.offset, r.len)),
+            Some((10, 1000))
+        );
+        assert_eq!(index.overlapping(6, 10).map(|r| (r.offset, r.len)), None);
+        assert_eq!(index.overlapping(7, 7).map(|r| (r.offset, r.len)), None);
+    }
+
+    /// H-42/P16: repeated warnings for the same `(code, type)` collapse into
+    /// the first entry with an additive count; a single warning keeps the old
+    /// report shape (`count` omitted), and a different type does not collapse.
+    #[test]
+    fn warnings_aggregate_by_code_and_type_with_a_count() {
+        let warnings = vec![
+            Warning::for_candidate("TRUNCATED_TOO_LARGE", "first", FileType::Jpeg, 10, 100),
+            Warning::for_candidate("TRUNCATED_TOO_LARGE", "second", FileType::Jpeg, 20, 200),
+            Warning::for_candidate("TRUNCATED_TOO_LARGE", "png", FileType::Png, 30, 300),
+            Warning::new("FS_DETECTION_FAILED", "one"),
+            Warning::new("FS_DETECTION_FAILED", "two"),
+        ];
+        let aggregated = aggregate_warnings(warnings);
+        assert_eq!(aggregated.len(), 3);
+        assert_eq!(aggregated[0].message, "first");
+        assert_eq!(aggregated[0].offset, Some(10));
+        assert_eq!(aggregated[0].size, Some(100));
+        assert_eq!(aggregated[0].count, Some(2));
+        assert_eq!(aggregated[1].file_type, Some(FileType::Png));
+        assert_eq!(aggregated[1].count, None);
+        assert_eq!(aggregated[2].code, "FS_DETECTION_FAILED");
+        assert_eq!(aggregated[2].count, Some(2));
+
+        let repeated = serde_json::to_value(&aggregated[0]).unwrap();
+        assert_eq!(repeated["count"], 2);
+        let single = serde_json::to_value(&aggregated[1]).unwrap();
+        assert!(
+            single.get("count").is_none(),
+            "a single warning keeps the pre-H-42 shape: {single}"
+        );
+    }
+
+    fn wait_for_waiters(budget: &MemoryBudget, target: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while budget.waiters.load(Ordering::SeqCst) < target {
+            assert!(
+                Instant::now() < deadline,
+                "waiter count did not reach {target}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// H-42/P8: eight threads under a small cap must keep making progress and
+    /// release every permit.
+    #[test]
+    fn concurrent_reserve_and_release_terminates() {
+        let budget = Arc::new(MemoryBudget::new(256));
+        let mut handles = Vec::new();
+        for thread in 0..8u64 {
+            let budget = Arc::clone(&budget);
+            handles.push(std::thread::spawn(move || {
+                let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ thread;
+                for _ in 0..2_000 {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let bytes = state % 128 + 1;
+                    let guard = BudgetGuard::reserve(&budget, bytes, "stress").unwrap();
+                    drop(guard);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
+        assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// H-42/P8 guard: `notify_one` is unsafe with unequal waiters. A 100-byte
+    /// waiter is queued first, then a 10-byte waiter; 95 of the 100-byte
+    /// budget is held and 5 bytes are released. Only the 10-byte waiter fits.
+    /// Waking just the first (100-byte) waiter leaves the fitting one asleep,
+    /// which this timeout detects.
+    #[test]
+    fn release_wakes_a_fitting_waiter_not_only_the_largest() {
+        use std::sync::mpsc;
+
+        let budget = Arc::new(MemoryBudget::new(100));
+        let held90 = BudgetGuard::reserve(&budget, 90, "held90").unwrap();
+        let held5 = BudgetGuard::reserve(&budget, 5, "held5").unwrap();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let big = {
+            let budget = Arc::clone(&budget);
+            let done = done_tx.clone();
+            std::thread::spawn(move || {
+                let guard = BudgetGuard::reserve(&budget, 100, "big").unwrap();
+                done.send("big").unwrap();
+                drop(guard);
+            })
+        };
+        wait_for_waiters(&budget, 1);
+        let small = {
+            let budget = Arc::clone(&budget);
+            let done = done_tx.clone();
+            std::thread::spawn(move || {
+                let guard = BudgetGuard::reserve(&budget, 10, "small").unwrap();
+                done.send("small").unwrap();
+                drop(guard);
+            })
+        };
+        wait_for_waiters(&budget, 2);
+
+        drop(held5);
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(10)),
+            Ok("small"),
+            "only the 10-byte waiter fits after the 5-byte release"
+        );
+        drop(held90);
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)), Ok("big"));
+        big.join().unwrap();
+        small.join().unwrap();
+        assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
     }
 }

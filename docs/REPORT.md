@@ -286,13 +286,16 @@ This mechanism avoids reading the full 64 MiB for every small candidate while st
 
 Work and retained memory are bounded independently of the image. Before a carve
 buffer is allocated or grown, the scanner reserves its bytes from a shared
-`--max-memory` budget; carved and stitched results stay charged while retained
-and are released when they are filtered out. A shared counter stops candidate collection as soon as
-`--max-candidates` (default 1,000,000) is exceeded, and `--time-budget` aborts
-after the configured wall-clock budget. These checks can stop a hostile scan, but
-`--max-memory` is not a process-RSS cap: it covers carve buffers, retained
-outputs and B-06 stitch buffers, while JPEG/PDF decoder internals are not fully
-instrumented.
+`--max-memory` budget; B-06 join buffers and accepted stitches use the same
+budget. Carved results are descriptors rather than retained carved bytes, so
+cumulative output can exceed the budget. A shared counter stops candidate
+collection as soon as `--max-candidates` (default 1,000,000) is exceeded, and
+`--time-budget` aborts after the configured wall-clock budget. The
+62,169-output H-42 measurement attributes ≈174 MiB peak RSS to the retained
+descriptors and scanner state without a report. `--max-memory` is not a
+process-RSS cap: carve buffers and B-06 stitch buffers are charged, while
+retained descriptors, JPEG/PDF decoder internals and the JSON report are not
+fully instrumented.
 
 H-38 made candidate discovery one pass and made output durability explicit. The
 scanner reads each chunk once, counts every plausible header and keeps the
@@ -619,6 +622,15 @@ When `--min-score` withholds candidates, the run emits one aggregate
 warning does not mark the run incomplete and does not change which files are
 written; it only makes the discarded evidence visible in `warnings[]` and on
 stderr.
+
+Warnings are collapsed at report assembly by `(code, type)`: the first
+occurrence keeps its message, offset and size, later occurrences only increment
+an additive `count`, and a warning that occurs once has no `count`. This keeps
+`warnings[]` proportional to the number of distinct warning kinds rather than
+the number of skipped or truncated candidates (H-42/P16). The JSON report is
+streamed through a buffered writer into the atomic temporary file, so it is not
+first materialised as a second complete byte vector; the emitted bytes are
+unchanged.
 
 Nested suppression applies only when the parent file has `status = complete` and a `carved_size` larger than the child. The parent ends at the parsed footer rather than extending to the end of the cluster, so it does not swallow a physically subsequent file.
 

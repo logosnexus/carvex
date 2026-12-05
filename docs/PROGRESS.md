@@ -696,6 +696,67 @@ of `docs/REPORT.md`. The full `scripts/gate.sh` run exits 0 (`GATE GREEN`): 246
 tests, G9 55 options / 246 tests, status green, golden 8/8, with only the
 allowed stale `dist/` skip.
 
+### Part R H-42 — waiter-aware budget, indexed regions, compact warnings (2026-12-05)
+
+```text
+Task: H-42 — drop the reserve-side notify_all, make release safe with waiters
+      of different sizes (P8), index the unreadable snapshot (P17), and measure
+      the 62 k-output case before deciding how to bound retained state (P16).
+Change: src/scan.rs (MemoryBudget waiter count and notify_all only while a
+        waiter is parked; UnreadableIndex with a sorted snapshot and prefix-max
+        binary search; Warning.count and aggregate_warnings; h42_tests),
+        src/report.rs (stream the JSON report with BufWriter/to_writer_pretty
+        into the atomic temporary file instead of to_vec_pretty),
+        README.md (generated test count).
+New tests: src/scan.rs — concurrent_reserve_and_release_terminates,
+        release_wakes_a_fitting_waiter_not_only_the_largest,
+        unreadable_index_handles_unsorted_overlapping_regions,
+        warnings_aggregate_by_code_and_type_with_a_count.
+```
+
+**Before/after measurement.** The fixture is a 243 MiB raw image holding
+62,169 633-byte JPEGs at 4 KiB strides, scanned with `--mode raw --no-fs
+--types jpeg --min-size 1 --min-score 0 --threads 4`. Peak `VmHWM`:
+
+| case | before (KiB) | after (KiB) |
+|---|---:|---:|
+| 1,500 outputs + JSON report | 18,776 | 17,728 |
+| 62,169 outputs + JSON report | 638,396 | 542,540 |
+| 62,169 outputs, no JSON report | 178,360 | 178,228 |
+
+The pre-change tree was also insensitive to `--sync none` (635,812 KiB),
+`--threads 1` (575,996 KiB) and `--max-memory 32M` (638,228 KiB), so the target
+was retained state and the report's second full serialization buffer, not the
+flush policy. The 62 k run has no warnings, so warning aggregation does not
+change its peak; it bounds the separate skipped/truncated-candidate flood. The
+no-report peak attributes the retained descriptors and scanner state
+(≈174 MiB); `--max-candidates` remains the hard record bound. The new report's
+`files[]` array is identical to the saved pre-change report (62,169 rows, zero
+warnings), and the streaming writer reproduces that 79,589,404-byte report
+byte-for-byte.
+
+**Guard evidence.** With a temporary `notify_one` patch, the guard test fails
+after the 10 s timeout ("only the 10-byte waiter fits after the 5-byte
+release"); the patch was reverted and the test passes with `notify_all`. The
+stress test runs 8 threads × 2,000 random reservations under a 256-byte cap
+and checks that permits and waiters return to zero. The unreadable-index test
+covers unsorted, overlapping and non-monotone-end regions; the warning test
+pins the first-message/offset/size rule, `count: Some(n)` for duplicates and
+the omitted `count` for a single warning.
+
+**G8 evidence.** A same-machine A/B against the pre-H-42 Q14 binary (five
+interleaved runs per scenario) measured `s9_4m` **0.917×** and `rand64m`
+**1.046×** old→new; both are within the 10 % bound. The committed-baseline
+runner is green (`s9_4m` 0.496×; `rand64m` 1.250× on this 4-vCPU host, the same
+small absolute median and non-strict observation as H-41). `tests/memory_budget.rs`
+is unchanged and its 4 tests pass.
+
+The decision is D-93 in `docs/DECISIONS.md`; the report text is the retained
+memory paragraph in §3.3 and §3.7 of `docs/REPORT.md`. The full
+`scripts/gate.sh` run exits 0 (`GATE GREEN`): 250 tests, G9 55 options / 250
+tests, status green, golden 8/8, perf green, with only the allowed stale
+`dist/` skip.
+
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
 The external revision for `fb97875` was copied verbatim to
