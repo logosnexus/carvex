@@ -2101,3 +2101,55 @@ decision, and the consequences.
 - **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
   240 tests, G9 55 options / 240 tests, status green, golden 8/8, and the only
   skip is the allowed stale `dist/` item.
+
+## D-91. Repair limits, constants and PDF labels say what they enforce (H-40/§9 Q16, 2026-12-04)
+
+- **Context:** review-v6 L9 (repair revalidation ignored
+  `--max-validator-memory`), P15 (`inflate_png_prefix` had no cumulative cap),
+  A8 (the 256 MiB CLI defaults were duplicated strings), L22 (PDF
+  `Validation::Decoded` maps to `verified` although pages are not rendered) and
+  L23 (`has_xref` credited any revision). All five were [CONFIRMED-STATIC].
+  §9 Q16 asked whether to change the PDF label or score defaults. The user
+  answered on 2026-12-04 with the recommended option: keep `verified` for the
+  object-graph definition, make the reason explicit, and fix the xref score
+  only if golden D0 shows no score or validity change.
+- **Decision:** (1) `signatures/repair.rs::validate` now calls
+  `analyze_with_limits(kind, data, true, pdf_mode, limits)` through a small
+  `analyze_repair` helper, so the configured validator budget bounds both the
+  rebuilt-file analysis and the later deep revalidation. (2)
+  `inflate_png_prefix` tracks the declared raw size, appends at most the
+  remaining bytes per inflate step and stops at `expected`; a crop never
+  accumulates `expected` bytes per 64 KiB step. (3) The CLI
+  `--max-validator-memory` and `--max-work-per-candidate` defaults use
+  `default_value_t` from `DEFAULT_MAX_VALIDATOR_MEMORY` and
+  `DEFAULT_MAX_WORK_PER_CANDIDATE`; the generated flag table now renders the
+  numeric byte values (`268435456`). The two constants stay separate because
+  validator memory and per-candidate work are different limits; the MFT scan
+  cap and PNG chunk-length limits remain unrelated constants. (4) PDF
+  `Validation::Decoded` keeps `validity=verified` (object graph, xref and page
+  tree, not rendered content), but its carved-row `validity_reason` is now
+  `decoded_object_graph` and `carvex scan --help` says so. Other formats keep
+  `validator_passed`. (5) The +10 xref score is computed from the chosen
+  revision only: `chosen.xref_target`, or `/XRef` inside the chosen revision
+  (after the previous `%%EOF`), never from an earlier revision.
+- **Evidence:** P15's 16x16 fixture declares 272 raw bytes; a 64 MiB IDAT
+  inflated to 278,528 bytes before the fix and exactly 272 after it. L9's
+  truncated 1x1000 RGBA PNG cut inside IDAT gives analysis end 968 with the
+  default budget and 361 with a 256-byte budget; before the fix `validate`
+  used the default 968, after it uses 361. Decode-mode runs over all 19 PDF
+  corpus/fixture files show zero `score`, `validation` or `validity` changes;
+  14 verified rows changed their reason from `validator_passed` to
+  `decoded_object_graph` by design. A crafted two-revision PDF whose chosen
+  revision has an invalid `startxref` but an earlier valid xref scores 85
+  before and 75 after (validity unchanged). Golden D0 is byte-identical.
+  `tests/limit_defaults.rs` pins the CLI defaults to the library constants;
+  the repair and PNG bounds are unit tests in `signatures/repair.rs` and
+  `signatures/repair_image.rs`.
+- **Non-decisions:** no threshold, candidate-selection, output-name or
+  `SHA256SUMS` change; no change to which PDFs are `verified`, only how the
+  reason is worded. Q15, Q17 and Q18 remain open; Q5, Q8 and Q9 remain open.
+  `fs/mod.rs` MFT cap and `png.rs` chunk sanity limits were deliberately left
+  alone because they are different concepts.
+- **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
+  245 tests, G9 55 options / 245 tests, status green, golden 8/8, and the only
+  skip is the allowed stale `dist/` item.

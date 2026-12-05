@@ -5724,7 +5724,15 @@ fn validity_reason_code(data: &CarvedData) -> String {
         return "ambiguous_png_crc_join".into();
     }
     match data.validity {
-        Validity::Verified => "validator_passed".into(),
+        Validity::Verified => {
+            if data.candidate.kind == FileType::Pdf {
+                // H-40/Q16: PDF `verified` means the object graph, xref and
+                // page tree verified; the content stream was not rendered.
+                "decoded_object_graph".into()
+            } else {
+                "validator_passed".into()
+            }
+        }
         Validity::Structural => {
             if data.validation == Validation::Decoded {
                 "decoded_without_full_proof".into()
