@@ -2044,3 +2044,60 @@ decision, and the consequences.
   `batch`/`none` mechanisms are available for the A/B and for the eventual
   default decision. The residual *S-READAMP* small reads are the validator and
   write-stage re-reads of each candidate, not a second discovery pass.
+
+## D-90. Batched, concurrent durable output is the default (H-38/§9 Q14, 2026-12-04)
+
+- **Context:** D-89 shipped `--sync {each,batch,none}` with `each` as the
+  default and with the batch data flushes still serial. §9 Q14 asked which
+  output durability CarveX should ship and whether the flat output layout
+  should be sharded. The user answered on 2026-12-04 with option **(b)** —
+  bounded batches with concurrent data flushes and one directory fsync per
+  touched directory — and did not ask for sharding.
+- **Decision:** `batch` is the default (`SyncMode::Batch` is `#[default]`;
+  `ScanOptions::default`, the CLI `--sync` default and the shared test helper
+  all use it). A batch holds up to 256 staged temporary files. Their data
+  `sync_all` calls run concurrently on the scan's existing Rayon worker pool;
+  every handle is then closed, the whole batch is renamed, and each distinct
+  touched directory is `fsync`ed once. `each` stays selectable with its
+  historical per-file flush-before-rename order (and no directory flush);
+  `none` stays the explicit opt-out. The flat layout is unchanged. The public
+  `write_manifest` helper remains an `each` wrapper for API compatibility;
+  `run_scan` and the CLI call `write_manifest_with_sync(..., opts.sync)` so the
+  manifest follows the selected policy. Output writing keeps a separate
+  `accepted` byte counter so `--max-output` selects the same candidates while
+  `written` lags behind the current batch; batch staging cannot overshoot the
+  limit before the `OUTPUT_LIMIT` warning.
+- **Guarantee:** after a completed batch every renamed output is durable: its
+  bytes were flushed before the rename and the directory entry is flushed
+  afterwards. A crash can lose the current batch's un-renamed temporaries and
+  (before the directory flush) the batch's names, but it cannot publish a
+  short or empty renamed file. `each` retains the stricter per-file guarantee
+  for callers that need it.
+- **Non-decisions:** no output sharding (Q14 kept the flat layout). Q15, Q16,
+  Q17, Q18 and the other open questions are untouched. Thresholds, scoring,
+  candidate selection, output names/bytes, `SHA256SUMS`, report rows, golden
+  D0 and `scripts/repro_xfail.txt` are unchanged.
+- **Evidence:** *S-FSYNC* on the A.5 256 MiB / 3,000-JPEG fixture (same
+  invocation as D-89): default and explicit `batch` both issue 3,012 `fsync`
+  (3,000 data + 12 directory), 3,001 `rename` and 3,018 `openat`; `each` issues
+  3,000/3,001/3,006; `none` issues 0/3,001/3,006. `mkdir` is 2 (1 `EEXIST`) and
+  `statx` 6 (2 `ENOENT`) in all post modes, independent of the output count.
+  Wall time on ext4 (`target/q14-bench`, 3-run median, same fixture) is
+  2.401 s for concurrent `batch` with the default 4-worker pool versus 5.751 s
+  for the serial mechanism and 5.747 s for `each`; with `--threads 1` the
+  concurrent batch is unchanged at 5.821 s, and `none` is 0.648 s. All 3,001
+  output files (3,000 carves + the manifest), `SHA256SUMS` bytes and JSON
+  `files[]` rows are byte-identical for the pre binary and
+  `default`/`each`/`batch`/`none`. *S-READAMP* is unchanged at 439.7 MiB
+  (1.72×) and 252.0 MiB (0.98× with `--max-candidates 1`). The six
+  `tests/write_durability.rs` tests pass; the new
+  `output_limit_is_independent_of_sync_mode` pins the gate-found case where
+  batch staging could overshoot `--max-output` before the `OUTPUT_LIMIT`
+  warning. Because batch flushes run on worker threads, the optional `strace`
+  check resolves descriptors process-wide while still proving that every
+  rename follows its temporary file's data flush.
+  Evidence files: `q14_measure.py`, `q14-measure.json`, `q14_fsync_clean.py`,
+  `q14-fsync-counts.json`, `clean-*` and `identity-*` in `/tmp/opencode/h38`.
+- **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
+  240 tests, G9 55 options / 240 tests, status green, golden 8/8, and the only
+  skip is the allowed stale `dist/` item.

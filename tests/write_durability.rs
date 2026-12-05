@@ -1,9 +1,8 @@
 //! H-38: output durability policy, one-pass reads and deterministic writes.
 //!
-//! These tests pin the mechanism only: the default stays `--sync each` until
-//! §9 Q14 is answered. Every durability setting must produce the same output
-//! set and bytes, the scan must read the image once, and an interrupted write
-//! stage must leave no temporary file behind.
+//! The default is `--sync batch` after §9 Q14. Every durability setting must
+//! produce the same output set and bytes, the scan must read the image once,
+//! and an interrupted write stage must leave no temporary file behind.
 
 mod common;
 
@@ -142,6 +141,45 @@ fn thread_counts_produce_identical_outputs() {
             Some((want_rows, want_files)) => {
                 assert_eq!(&rows, want_rows, "threads={threads}: report rows differ");
                 assert_eq!(&files, want_files, "threads={threads}: output bytes differ");
+            }
+        }
+    }
+}
+
+/// H-38/Q14: `--max-output` must select the same files in every durability
+/// mode. Batch staging must not overshoot the limit before the warning is
+/// raised just because `written` is only updated at a batch flush.
+#[test]
+fn output_limit_is_independent_of_sync_mode() {
+    let image = jpeg_grid(20, 4096);
+    let probe_opts = raw_jpeg_options(SyncMode::Each);
+    let (_probe_dir, probe) = run(image.clone(), &probe_opts, "limit-probe.img");
+    assert!(
+        probe.files.len() >= 4,
+        "fixture too small: {}",
+        probe.files.len()
+    );
+    let limit = probe.files[0].carved_size * 3;
+    let mut reference: Option<(serde_json::Value, BTreeMap<String, Vec<u8>>)> = None;
+    for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
+        let mut opts = raw_jpeg_options(mode);
+        opts.max_output = limit;
+        let (dir, report) = run(image.clone(), &opts, "limit.img");
+        assert_eq!(report.files.len(), 3, "{mode:?}: selected files changed");
+        assert_eq!(report.stats.bytes_written, limit, "{mode:?}: bytes written");
+        assert!(
+            report.warnings.iter().any(|w| w.code == "OUTPUT_LIMIT"),
+            "{mode:?}: missing OUTPUT_LIMIT: {:?}",
+            report.warnings
+        );
+        let files = collect_files(dir.path());
+        assert_no_temps(&files);
+        let rows = serde_json::to_value(&report.files).unwrap();
+        match &reference {
+            None => reference = Some((rows, files)),
+            Some((want_rows, want_files)) => {
+                assert_eq!(&rows, want_rows, "{mode:?}: report rows differ");
+                assert_eq!(&files, want_files, "{mode:?}: output bytes differ");
             }
         }
     }
@@ -421,17 +459,20 @@ mod strace_order {
         for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
             let dir = tempfile::tempdir().unwrap();
             let (log, outputs) = record(dir.path(), mode);
-            let mut open: BTreeMap<(u32, i32), String> = BTreeMap::new();
+            // File descriptors are process-wide, so the fd→path map ignores
+            // the tracer's thread id: batch data flushes run on rayon workers
+            // while the openat happened on the writer thread.
+            let mut open: BTreeMap<i32, String> = BTreeMap::new();
             let mut flushed: std::collections::HashSet<String> = Default::default();
             let mut renames = 0usize;
             let mut flushes = 0usize;
             for line in log.lines() {
-                let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+                let Some((_pid, rest)) = line.trim_start().split_once(' ') else {
                     continue;
                 };
-                let Ok(pid) = pid.parse::<u32>() else {
+                if _pid.parse::<u32>().is_err() {
                     continue;
-                };
+                }
                 let rest = rest.trim_start();
                 if let Some(args) = rest.strip_prefix("openat(") {
                     let Some(first_quote) = args.find('"') else {
@@ -442,12 +483,12 @@ mod strace_order {
                     };
                     let path = &args[first_quote + 1..first_quote + 1 + second_quote];
                     if let Some(fd) = rest.rsplit_once("= ").and_then(|(_, fd)| fd.parse().ok()) {
-                        open.insert((pid, fd), path.to_string());
+                        open.insert(fd, path.to_string());
                     }
                 } else if let Some(args) = rest.strip_prefix("fsync(") {
                     let fd = args.split(')').next().unwrap_or_default();
                     if let Ok(fd) = fd.parse::<i32>() {
-                        if let Some(path) = open.get(&(pid, fd)) {
+                        if let Some(path) = open.get(&fd) {
                             flushed.insert(path.clone());
                         }
                         flushes += 1;

@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
 > Last updated: 2026-12-04 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38; earlier rows are dated records). Every status below
+> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38 including §9 Q14; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -482,10 +482,10 @@ New tests: tests/write_durability.rs — sync_modes_write_identical_outputs_and_
         cleanup_failure_is_reported.
 ```
 
-The CLI default remains `--sync each`; the mechanism is complete but no default
-durability or output-layout change is committed before Q14. The A/B below is
-the 256 MiB / 3,000-JPEG A.5 fixture (`many_jpeg.py`) with the pre-H38 `d9b965e`
-binary and the final tree, `--mode raw --threads 1`.
+The CLI default was `--sync each` at the mechanism commit; §9 Q14 was answered
+afterwards (D-90) and the follow-up below makes `batch` the default. The A/B
+below is the 256 MiB / 3,000-JPEG A.5 fixture (`many_jpeg.py`) with the
+pre-H38 `d9b965e` binary and the mechanism tree, `--mode raw --threads 1`.
 
 **S-FSYNC** (`strace -f -c -e trace=fsync,fdatasync,rename,openat,mkdir,
 mkdirat,statx,newfstatat,unlink,unlinkat`):
@@ -498,9 +498,9 @@ mkdirat,statx,newfstatat,unlink,unlinkat`):
 | `mkdir` | 3,001 (3,000 errors) | 2 (1 error) | 2 (1 error) | 2 (1 error) |
 | `statx` | 6,005 (3,001 errors) | 6 (1 error) | 6 (1 error) | 6 (1 error) |
 
-`mkdir` is now ≤ distinct directories + 2 and `statx` ≤ 1.1 × outputs. Batch
-mode still flushes every data file serially; concurrent flushing is the Q14
-option (a) extension and is deliberately not enabled.
+`mkdir` is now ≤ distinct directories + 2 and `statx` ≤ 1.1 × outputs. The
+counts are the same for the serial mechanism batch and the Q14 concurrent batch
+below.
 
 **S-READAMP** (`strace -f -s 0 -e trace=pread64`, sum of successful returns):
 
@@ -534,7 +534,78 @@ G8, review repro 34/0, X08b/X26, G7 golden and the benchmark smoke. The only
 non-green line is the allowed stale-`dist` skip outside CI.
 
 The decision is D-89 in `docs/DECISIONS.md`; the report text is §3.4 of
-`docs/REPORT.md`. §9 Q14 remains open, so the default stays `each`.
+`docs/REPORT.md`. Q14 was answered after this commit; the follow-up below
+records D-90 and the new `batch` default.
+
+### Part R H-38 Q14 — batched durable outputs are the default (2026-12-04)
+
+```text
+Task: §9 Q14 — choose the default output durability and layout. Answer
+      (2026-12-04): (b) bounded batches with concurrent data flushes and one
+      directory fsync per touched directory. The flat output layout stays.
+Change: src/scan.rs (SyncMode::Batch is #[default]; ScanOptions::default sync
+        = Batch; stream_file_digest returns the still-open temporary File and
+        no longer flushes; PendingOutput keeps the handle; flush_pending_files
+        issues batch sync_all calls concurrently on the scan's rayon pool,
+        closes every handle, then renames; flush_output_batch and write_outputs
+        take the pool), src/cli.rs (--sync default Batch), tests/common/mod.rs
+        (sync = Batch), tests/write_durability.rs (the strace fd→path map is
+        process-global because batch flushes run on worker threads; the module
+        note now records the batch default).
+```
+
+`--sync each` stays selectable and unchanged (one data flush per file, no
+directory flush); `--sync none` stays the explicit opt-out. Output names,
+bytes, `SHA256SUMS`, report rows and the flat layout are unchanged.
+
+**S-FSYNC** (same fixture and invocation as D-89, relative paths):
+
+| Run | `fsync` | `rename` | `openat` | `mkdir` | `statx` |
+|---|---:|---:|---:|---:|---:|
+| Pre `d9b965e`, `each` | 3,000 | 3,001 | 3,006 | 3,001 (3,000 errors) | 6,005 (3,002 errors) |
+| Q14 default (`batch`) | 3,012 (3,000 data + 12 dirs) | 3,001 | 3,018 | 2 (1 error) | 6 (2 errors) |
+| `--sync each` | 3,000 | 3,001 | 3,006 | 2 (1 error) | 6 (2 errors) |
+| `--sync batch` | 3,012 (3,000 data + 12 dirs) | 3,001 | 3,018 | 2 (1 error) | 6 (2 errors) |
+| `--sync none` | 0 | 3,001 | 3,006 | 2 (1 error) | 6 (2 errors) |
+
+The default and explicit `batch` rows are identical. The directory work stays
+constant and does not scale with the number of outputs. The `statx` error count
+is 2 here because the relative JSON-report path is also probed and does not
+exist (D-89's run did not create that path).
+
+**Concurrent batch wall time** (256 MiB / 3,000 JPEGs, outputs on the ext4
+workspace under `target/q14-bench`, `--json-report`, no manifest, median of 3):
+
+| Run | Threads | Median |
+|---|---:|---:|
+| Mechanism `4582ad5`, `batch` (serial flushes) | 1 | 6.035 s |
+| Mechanism `4582ad5`, `batch` (serial flushes) | auto (4) | 5.751 s |
+| Q14 `batch` (concurrent flushes) | 1 | 5.821 s |
+| Q14 `batch` (concurrent flushes) | auto (4) | 2.401 s |
+| Q14 `each` | auto (4) | 5.747 s |
+| Q14 `none` | auto (4) | 0.648 s |
+
+With one worker the concurrent implementation is unchanged (there is no pool
+parallelism); with 4 workers the total wall time of durable batch is 0.42× the
+serial mechanism (5.751 → 2.401 s). `none` remains the opt-out and is ~9× faster
+than durable batch on this fixture.
+
+**Equivalence and reads.** All 3,001 output files (3,000 carves + `SHA256SUMS`)
+and every JSON `files[]` row are byte-identical for the pre binary and Q14
+default/`each`/`batch`/`none`. *S-READAMP* is unchanged: 439.7 MiB (1.72×) and
+252.0 MiB (0.98× with `--max-candidates 1`). The six
+`tests/write_durability.rs` tests pass; the new
+`output_limit_is_independent_of_sync_mode` pins the gate-found bug where batch
+staging could overshoot `--max-output` before the warning because `written` is
+updated only at a flush. Its strace check keys file descriptors process-wide
+and still proves every rename follows that temporary file's data flush.
+
+Evidence: `q14_measure.py`, `q14-measure.json`, `q14_fsync_clean.py`,
+`q14-fsync-counts.json`, the `clean-*` and `identity-*` directories in
+`/tmp/opencode/h38`. The full `scripts/gate.sh` run exits 0 (`GATE GREEN`):
+240 tests, G9 55 options / 240 tests, status green, golden 8/8, with only the
+allowed stale `dist/` skip. The decision is D-90 in `docs/DECISIONS.md`; the
+report text is §3.4 of `docs/REPORT.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
