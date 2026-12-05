@@ -15,9 +15,7 @@ pub fn write_json(report: &ScanReport, path: &Path, schema: u8) -> Result<()> {
     if schema == 1 {
         strip_v2_fields(&mut value);
     }
-    let bytes = serde_json::to_vec_pretty(&value)
-        .with_context(|| format!("cannot serialize JSON report '{}'", path.display()))?;
-    write_atomic(path, &bytes)
+    write_json_atomic(path, &value)
 }
 
 fn strip_v2_fields(value: &mut serde_json::Value) {
@@ -147,14 +145,30 @@ pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+/// Serialize `value` into a temporary file next to `path`, then publish it.
+///
+/// `serde_json::to_writer_pretty` writes through a small `BufWriter`; the
+/// previous `to_vec_pretty` kept a second full copy of a potentially very
+/// large report in memory until the write finished (H-42/P16).
+fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
     let tmp = path.with_extension(format!(
         "{}.tmp{}",
         path.extension().and_then(|e| e.to_str()).unwrap_or("json"),
         std::process::id()
     ));
-    std::fs::write(&tmp, data)
+    let file = File::create(&tmp)
         .with_context(|| format!("cannot write temporary report '{}'", tmp.display()))?;
+    let mut writer = BufWriter::new(file);
+    let serialized = serde_json::to_writer_pretty(&mut writer, value)
+        .with_context(|| format!("cannot serialize JSON report '{}'", path.display()));
+    let flushed = writer
+        .flush()
+        .with_context(|| format!("cannot flush temporary report '{}'", tmp.display()));
+    drop(writer);
+    if let Err(error) = serialized.and(flushed) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
     if path.exists() {
         std::fs::remove_file(path)
             .with_context(|| format!("cannot replace report '{}'", path.display()))?;

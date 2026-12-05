@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-42 (Part R): budget waiters are registered under the mutex, a successful
+  reservation no longer calls `notify_all`, and release signals only while a
+  waiter is parked (always `notify_all`, because waiters request different
+  sizes; the review's `notify_one` sketch can hang). Unreadable-region
+  snapshots are sorted with a prefix maximum, so overlap checks are a binary
+  search instead of a linear scan per kept file. Repeated warnings are
+  collapsed by `(code, type)` with an additive `count` (omitted for a single
+  warning), and the JSON report is streamed into its temporary file instead of
+  being copied into a second full byte vector. On the 62,169-output fixture
+  the JSON-report peak fell from 623 to 530 MiB with an identical `files[]`
+  array; the 1,500-output case is 17.3 MiB. No default output changes when
+  warnings are unique.
 - H-41 (Part R): `--align auto` and `--align cluster` now use the volume's
   real cluster base (`data_start`), the same grid as B-06, instead of the
   volume start. On a FAT32 volume whose data area is not cluster-aligned, a
