@@ -1975,3 +1975,72 @@ decision, and the consequences.
   `scripts/repro_xfail.txt` are unchanged. Both known-good B-06 oracles (the
   Appendix-C fixtures and the A.4 gap matrix) report the same joins and hashes
   as before.
+
+## D-89. Output durability is an explicit policy; candidate discovery is one pass (H-38, 2026-12-04)
+
+- **Context:** the A.5 *S-FSYNC* fixture (256 MiB raw image, 3,000 JPEGs,
+  `--threads 1`) issued one `fsync` per output (3,000), plus 3,001 `rename` and
+  3,006 `openat`; every output also called `create_dir_all` (3,001 `mkdir`,
+  3,000 of them failing with `EEXIST`) and `exists()` before `rename` (6,005
+  `statx`). `write_file_atomic` (the manifest / report path) did not flush at
+  all, so its durability disagreed with the carved-file path. Discovery read
+  the image twice (`count_task` + `scan_task`): *S-READAMP* was 504.0 MiB of
+  chunk reads plus 187.7 MiB of small re-reads = 691.7 MiB (2.70× the image);
+  with `--max-candidates 1` the count pass still read 252.0 MiB. The two write
+  paths, the per-file directory calls and the unfused passes are the P1/P2/P3/
+  P7/A6/A7 findings. §9 Q14 is open, so the default durability must not change.
+- **Decision (mechanism only; default stays `each`):** (1) `SyncMode { each,
+  batch, none }` behind `--sync`, with `each` as the default. `each` keeps the
+  historical order: flush the temporary file, then `rename` it into place, with
+  no directory fsync. `batch` writes and flushes up to 256 temporary files,
+  renames them all, then flushes each touched directory once, so the guarantee
+  holds after every batch. `none` skips data and directory flushes and is only
+  an explicit opt-out. (2) One `publish_file(tmp, final)` is used by the
+  carved-file, manifest and atomic-write paths; `write_file_atomic` and
+  `write_manifest_with_sync` take the same policy, closing the A7 split.
+  `write_manifest` remains as an `each` wrapper for API compatibility. (3)
+  Cleanup failures are no longer discarded: `discard_output_tmp` emits
+  `OUTPUT_CLEANUP_FAILED` (visible in the report and the exit-3 set) while a
+  normal `NotFound` stays silent. (4) Candidate discovery is one pass:
+  `count_scan_task` reads each chunk once, counts every plausible header and
+  keeps the first `SCAN_HITS_PER_TASK = 4096` candidates for that task. Quotas
+  are still assigned in task order after the parallel pass, so selection and
+  `--max-candidates` are independent of scheduling. If a task's quota exceeds
+  its stored list, only that task is re-read with the historical `scan_task`.
+  The worst-case hit lists are reserved in `MemoryBudget` (64 tasks × 4096
+  entries) for the duration of discovery. (5) `create_dir_all` is cached per
+  distinct parent, and the POSIX replace path relies on `rename` replacing the
+  destination (no `statx` + `remove_file`); Windows keeps the remove first.
+- **Non-decisions:** the default remains `each`; Q14 (a/b/c) and any sharding
+  of output directories are not chosen here. Batch mode still flushes each
+  data file serially; issuing those flushes concurrently from the worker pool
+  is the Q14 (b)-with-(a) extension and is not enabled. Output names, the
+  report schema and rows, `SHA256SUMS` bytes, thresholds, scoring and
+  `scripts/repro_xfail.txt` are unchanged.
+- **Evidence:** *S-FSYNC* (`strace -f -c`, same fixture, pre `d9b965e` vs
+  mechanism tree): `mkdir` 3,001 (3,000 errors) → 2 (1 error), `statx` 6,005
+  (3,001 errors) → 6 (1 error), `openat` 3,006 → 3,006, `fsync` 3,000 → 3,000,
+  `rename` 3,001 → 3,001. `--sync batch` is 3,000 data `fsync` + 12 directory
+  `fsync` (12 batches) and 3,018 `openat`; `--sync none` is 0 `fsync`. The
+  repeated `mkdir`/`statx` work disappears, and `mkdir` ≤ distinct directories
+  + 2. *S-READAMP*: chunk reads 504.0 MiB → 252.0 MiB; the 187.7 MiB of small
+  validation/write re-reads is unchanged, so the total falls from 691.7 MiB
+  (2.70×) to 439.7 MiB (1.72×); `--max-candidates 1` stays at 252.0 MiB
+  (0.98×) with identical selection. All 3,001 files (3,000 carves + the
+  manifest) and every report row are byte-identical between the pre binary and
+  `each`/`batch`/`none`. Golden G7 (eight matrices, TP=30/30 or 20/20, FP=0,
+  FN=0), the A.4 B-06 gap matrix and the full `scripts/gate.sh` are green.
+  `tests/write_durability.rs` covers byte equality across the three modes and
+  `--threads 1/2/8`, a counting `ImageSource` at ≤1.1× the image (few hits and
+  `--max-candidates 1`), SIGINT exit 4 with no `.tmp` leftovers, and an
+  optional `strace` check that no rename precedes its data flush. One existing
+  test, `memory_budget::changed_source_is_detected_before_a_file_is_written`,
+  now corrupts the third full-source read instead of the fourth because the
+  count and scan passes were fused; its assertions (SOURCE_CHANGED warning,
+  no output, no `.jpg`) are unchanged.
+- **Consequences:** the default scan reads the image once without changing a
+  single candidate, and the repeated directory syscalls are gone. Durability
+  remains the documented historical one (`each`) until Q14 is answered; the
+  `batch`/`none` mechanisms are available for the A/B and for the eventual
+  default decision. The residual *S-READAMP* small reads are the validator and
+  write-stage re-reads of each candidate, not a second discovery pass.
