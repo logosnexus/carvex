@@ -77,6 +77,18 @@ pub(crate) fn build_plan(
     }
 }
 
+/// Analyze a reconstructed file with the caller's validator budget.
+fn analyze_repair(
+    kind: FileType,
+    data: &[u8],
+    pdf_mode: PdfEofMode,
+    limits: ValidationLimits,
+) -> Need {
+    // The repair analysis step must use the caller's decode budget too; the
+    // deep revalidation below already does (H-40/L9).
+    super::analyze_with_limits(kind, data, true, pdf_mode, limits)
+}
+
 /// Validate a reconstructed file. The caller supplies the complete bytes;
 /// `data` is never written unless this succeeds.
 pub(crate) fn validate(
@@ -86,7 +98,7 @@ pub(crate) fn validate(
     pdf_mode: PdfEofMode,
     rows: Option<(u32, u32)>,
 ) -> Result<ValidatedRepair, String> {
-    let analysis = match super::analyze(kind, data, true, pdf_mode) {
+    let analysis = match analyze_repair(kind, data, pdf_mode, limits) {
         Need::Analyzed(analysis) if analysis.complete && analysis.end == data.len() => analysis,
         Need::Analyzed(analysis) => {
             return Err(format!(
@@ -308,4 +320,86 @@ fn parse_uint(data: &[u8], start: usize) -> Option<(u64, usize)> {
         .parse::<u64>()
         .ok()?;
     Some((value, pos))
+}
+
+#[cfg(test)]
+// Test fixtures use fixed slices and expect valid layouts; the production
+// repair path above remains subject to the deny list.
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    fn chunk(typ: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(typ);
+        out.extend_from_slice(data);
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(typ);
+        hasher.update(data);
+        out.extend_from_slice(&hasher.finalize().to_be_bytes());
+        out
+    }
+
+    /// A 1-pixel-wide RGBA PNG cut in the middle of a multi-row IDAT payload.
+    fn truncated_png(rows: u32) -> Vec<u8> {
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&rows.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut raw = Vec::new();
+        for row in 0..rows {
+            raw.push(0);
+            for column in 0..4u32 {
+                raw.push((row.wrapping_mul(37) ^ column.wrapping_mul(11)) as u8);
+            }
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+        out.extend_from_slice(&(compressed.len() as u32).to_be_bytes());
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&compressed[..compressed.len() * 3 / 4]);
+        out
+    }
+
+    fn need_key(need: &Need) -> String {
+        match need {
+            Need::Analyzed(analysis) => {
+                format!(
+                    "analyzed end={} complete={}",
+                    analysis.end, analysis.complete
+                )
+            }
+            Need::More => "more".to_string(),
+            Need::Reject(reason) => format!("reject {reason}"),
+        }
+    }
+
+    #[test]
+    fn repair_revalidation_uses_the_configured_validator_budget() {
+        let data = truncated_png(1000);
+        let small = ValidationLimits::new(256);
+        let default = super::super::analyze(FileType::Png, &data, true, PdfEofMode::Smart);
+        let limited =
+            super::super::analyze_with_limits(FileType::Png, &data, true, PdfEofMode::Smart, small);
+        assert_ne!(
+            need_key(&default),
+            need_key(&limited),
+            "fixture must make the default and the configured budget differ"
+        );
+        assert_eq!(
+            need_key(&analyze_repair(
+                FileType::Png,
+                &data,
+                PdfEofMode::Smart,
+                small
+            )),
+            need_key(&limited)
+        );
+    }
 }

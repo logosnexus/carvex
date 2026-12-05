@@ -134,8 +134,19 @@ fn complete_analysis(
     chosen: &EofCandidate,
     chosen_idx: usize,
 ) -> Need {
-    let has_xref = eofs.iter().any(|e| e.xref_target)
-        || memchr::memmem::find(data.get(..chosen.end).unwrap_or(data), b"/XRef").is_some();
+    // H-40/L23: the xref bonus belongs to the chosen revision. An earlier
+    // incremental revision having a valid xref must not raise this score.
+    let revision_start = if chosen_idx == 0 {
+        0
+    } else {
+        eofs.get(chosen_idx - 1).map_or(0, |previous| previous.end)
+    };
+    let has_xref = chosen.xref_target
+        || memchr::memmem::find(
+            data.get(revision_start..chosen.end).unwrap_or(&[]),
+            b"/XRef",
+        )
+        .is_some();
     let mut score = 50i32;
     score += 10; // objects > 0
     if chosen.startxref.is_some() && chosen.xref_target {
@@ -601,6 +612,21 @@ mod tests {
                 assert_eq!(a.end, d.len());
                 assert_eq!(a.score, 100);
                 assert!(a.notes.iter().any(|n| n.contains("target validated")));
+            }
+            _ => panic!("expected complete PDF"),
+        }
+    }
+
+    #[test]
+    fn xref_bonus_uses_only_the_chosen_revision() {
+        let mut d = base_pdf();
+        d.extend_from_slice(
+            b"\n3 0 obj\n<< /Type /Metadata >>\nendobj\nstartxref\n999999\n%%EOF\n",
+        );
+        match analyze(&d, true, PdfEofMode::Smart) {
+            Need::Analyzed(a) => {
+                assert_eq!(a.score, 75, "notes: {:?}", a.notes);
+                assert!(a.notes.iter().any(|n| n.contains("target not an xref")));
             }
             _ => panic!("expected complete PDF"),
         }

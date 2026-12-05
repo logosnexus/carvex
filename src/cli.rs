@@ -7,9 +7,10 @@ use crate::report;
 use crate::scan::{
     self, AlignMode, Fragment, MetadataPassStats, MetadataResult, ScanContext, ScanMode,
     ScanOptions, ScanReport, SyncMode, VolumeSummary, Warning, DEFAULT_FRAG_TIME_LIMIT_MS,
-    DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS, DEFAULT_MAX_REGIONS, SCHEMA_VERSION,
+    DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS, DEFAULT_MAX_REGIONS,
+    DEFAULT_MAX_WORK_PER_CANDIDATE, SCHEMA_VERSION,
 };
-use crate::signatures::{FileType, PdfEofMode, ValidationMode};
+use crate::signatures::{FileType, PdfEofMode, ValidationMode, DEFAULT_MAX_VALIDATOR_MEMORY};
 use crate::util::{human_size, parse_size, Extent};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -90,6 +91,10 @@ struct InfoArgs {
 }
 
 #[derive(Parser)]
+#[command(
+    after_help = "NOTE: PDF '--validate decode' verifies the object graph, xref and page \
+tree; page content is not rendered. Its validity_reason is decoded_object_graph."
+)]
 struct ScanArgs {
     /// Disk image or volume image (`-` reads stdin; never modified)
     image: PathBuf,
@@ -139,13 +144,13 @@ struct ScanArgs {
     #[arg(long, value_parser = parse_size, default_value = "1G")]
     max_memory: u64,
     /// Maximum working memory for one decode validator (0 = default)
-    #[arg(long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value = "256M")]
+    #[arg(long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
     max_validator_memory: u64,
     /// Deterministic limit on header candidates evaluated (0 = default limit)
     #[arg(long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_MAX_CANDIDATES)]
     max_candidates: u64,
     /// Deterministic analyzer + validator byte budget for one candidate (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value = "256M")]
+    #[arg(long, value_parser = parse_size, default_value_t = DEFAULT_MAX_WORK_PER_CANDIDATE)]
     max_work_per_candidate: u64,
     /// Cap on bytes written by one scan (0 = unlimited)
     #[arg(long, value_parser = parse_size, default_value = "4G")]

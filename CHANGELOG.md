@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-40 (Part R): repair revalidation now honours `--max-validator-memory`
+  (L9), and PNG crop inflation stops at the declared raw size instead of
+  accumulating it per inflate step (P15). The `--max-validator-memory` and
+  `--max-work-per-candidate` CLI defaults come from the library constants
+  (A8). Per §9 Q16, PDF `Validation::Decoded` stays `verified` (object graph,
+  xref and page tree, not rendered content), its `validity_reason` is now
+  `decoded_object_graph`, and `scan --help` says so; the +10 xref score is
+  credited only from the chosen revision (L22/L23). Score and validity of the
+  19-file PDF corpus are unchanged; a crafted earlier-revision-only xref scores
+  85 before and 75 after.
 - H-38 (Part R): `--sync {each,batch,none}` selects the output durability
   policy. `batch` is the default after §9 Q14: up to 256 temporary files are
   flushed concurrently on the worker pool, the batch is renamed, and each

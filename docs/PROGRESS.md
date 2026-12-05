@@ -607,6 +607,57 @@ Evidence: `q14_measure.py`, `q14-measure.json`, `q14_fsync_clean.py`,
 allowed stale `dist/` skip. The decision is D-90 in `docs/DECISIONS.md`; the
 report text is §3.4 of `docs/REPORT.md`.
 
+### Part R H-40 — repair limits, constants, PNG amplification and PDF labels (2026-12-04)
+
+```text
+Task: H-40 — make --max-validator-memory reach repair revalidation (L9), stop
+      PNG repair prefix amplification (P15), source the CLI limit defaults from
+      the library constants (A8), and resolve the PDF label/score question
+      (§9 Q16, L22/L23).
+Change: src/signatures/repair.rs (analyze_repair calls analyze_with_limits with
+        the caller's budget; validate uses it), src/signatures/repair_image.rs
+        (inflate_png_prefix appends only the remaining declared bytes and stops
+        at expected), src/cli.rs (default_value_t for --max-validator-memory and
+        --max-work-per-candidate; scan --help note for the PDF reason),
+        src/scan.rs (PDF verified validity_reason = decoded_object_graph),
+        src/signatures/pdf.rs (xref bonus uses the chosen revision only),
+        tests/limit_defaults.rs (new), tests/pdf_structure_validation.rs (the
+        explicit PDF reason and the not-rendered note).
+New tests: src/signatures/repair.rs —
+        repair_revalidation_uses_the_configured_validator_budget;
+        src/signatures/repair_image.rs —
+        png_prefix_never_exceeds_the_declared_size; src/signatures/pdf.rs —
+        xref_bonus_uses_only_the_chosen_revision; tests/limit_defaults.rs —
+        limit_defaults_match_the_library_constants; tests/pdf_structure_validation.rs —
+        pdf_verified_reason_names_the_object_graph.
+```
+
+**Before/after measurements.** The P15 red run used a 16x16 greyscale fixture
+(272 declared raw bytes) whose IDAT inflates to 64 MiB: the prefix was
+**278,528 bytes** before the cap and **272 bytes** after it. The L9 fixture is
+a 1x1000 RGBA PNG cut at three quarters of its IDAT payload; its analysis end
+is 968 with the default budget and **361** with `--max-validator-memory 256`,
+and `repair::validate` now uses 361 instead of the default 968. The A8 CLI
+change makes `--help` render `[default: 268435456]` for
+`--max-validator-memory` and `--max-work-per-candidate`, both equal to the
+library constants; the generated README and G9 agree (55 options / 245 tests).
+
+**PDF Q16 evidence.** All 19 PDF corpus and fixture files were scanned in
+decode mode with the pre-H-40 Q14 binary and this tree. `score`, `validation`
+and `validity` are unchanged for every row; 14 verified rows changed only
+`validity_reason` from `validator_passed` to `decoded_object_graph`. A crafted
+two-revision PDF whose chosen revision has an invalid `startxref` but whose
+earlier revision has a valid xref scores **85 before and 75 after**; its
+validity stays `structural`, as before. In default structure mode all 19 PDFs
+remain score 100 / `structure_only`. The PDF remains `verified` only for the
+object-graph definition, and the report note "page content was not rendered"
+stays present.
+
+The decision is D-91 in `docs/DECISIONS.md`; the report text is §3.3, §3.4 and
+§3.8 of `docs/REPORT.md`. The full `scripts/gate.sh` run exits 0
+(`GATE GREEN`): 245 tests, G9 55 options / 245 tests, status green, golden 8/8,
+with only the allowed stale `dist/` skip.
+
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
 The external revision for `fb97875` was copied verbatim to

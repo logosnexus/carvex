@@ -215,13 +215,18 @@ fn parse_png_repair(data: &[u8], limits: ValidationLimits) -> Result<PngRepairLa
 
 /// Inflate at most the declared image size; a cut prefix yields fewer rows.
 fn inflate_png_prefix(idat: &[u8], expected: u64) -> Result<Vec<u8>, String> {
+    let expected = usize::try_from(expected).unwrap_or(usize::MAX);
     let mut raw = Vec::new();
-    raw.try_reserve_exact(usize::try_from(expected).unwrap_or(usize::MAX))
+    raw.try_reserve_exact(expected)
         .map_err(|_| "cannot reserve PNG repair memory".to_string())?;
     let mut inflater = Decompress::new(true);
     let mut scratch = vec![0u8; PNG_INFLATE_BUFFER];
     let mut input: &[u8] = idat;
     loop {
+        let remaining = expected.saturating_sub(raw.len());
+        if remaining == 0 {
+            break;
+        }
         let before_in = inflater.total_in();
         let before_out = inflater.total_out();
         let status = inflater
@@ -231,16 +236,15 @@ fn inflate_png_prefix(idat: &[u8], expected: u64) -> Result<Vec<u8>, String> {
             usize::try_from(inflater.total_in().saturating_sub(before_in)).unwrap_or(usize::MAX);
         let written =
             usize::try_from(inflater.total_out().saturating_sub(before_out)).unwrap_or(usize::MAX);
-        let produced = range(
-            &scratch,
-            0,
-            written.min(usize::try_from(expected).unwrap_or(0)),
-        )
-        .ok_or_else(|| "PNG inflate produced an invalid span".to_string())?;
+        let produced = range(&scratch, 0, written.min(remaining))
+            .ok_or_else(|| "PNG inflate produced an invalid span".to_string())?;
         raw.try_reserve_exact(produced.len())
             .map_err(|_| "cannot reserve PNG repair memory".to_string())?;
         raw.extend_from_slice(produced);
-        if status == InflateStatus::StreamEnd || (consumed == 0 && written == 0) {
+        if raw.len() >= expected
+            || status == InflateStatus::StreamEnd
+            || (consumed == 0 && written == 0)
+        {
             break;
         }
         input = input.get(consumed..).unwrap_or(&[]);
@@ -889,4 +893,34 @@ pub(crate) fn crop_jpeg(data: &[u8], limits: ValidationLimits) -> Result<Cropped
         rows,
         limits,
     })
+}
+
+#[cfg(test)]
+// Test fixtures use fixed slices and expect valid layouts; the production
+// repair path above remains subject to the deny list.
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_prefix_never_exceeds_the_declared_size() {
+        // A 16x16 greyscale image declares 272 raw bytes (16 rows of a filter
+        // byte plus 16 pixels). A hostile IDAT can inflate to 64 MiB with a
+        // high compression ratio; the prefix used for a crop must stop at the
+        // declared size instead of accumulating `expected` bytes per 64 KiB
+        // inflate step.
+        const EXPECTED: u64 = 16 * 17;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let zeros = vec![0u8; 1024 * 1024];
+        for _ in 0..64 {
+            encoder.write_all(&zeros).unwrap();
+        }
+        let idat = encoder.finish().unwrap();
+        let raw = inflate_png_prefix(&idat, EXPECTED).unwrap();
+        assert!(
+            raw.len() as u64 <= EXPECTED + PNG_INFLATE_BUFFER as u64,
+            "inflated {} bytes for a {EXPECTED}-byte image",
+            raw.len()
+        );
+    }
 }
