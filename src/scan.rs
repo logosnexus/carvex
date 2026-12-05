@@ -426,11 +426,11 @@ pub enum AlignMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncMode {
-    /// Flush each file before it is renamed into place (the current default).
-    #[default]
+    /// Flush each file before it is renamed into place.
     Each,
-    /// Flush a bounded batch of files, rename the batch, then flush the
-    /// touched directories once.
+    /// Flush a bounded batch of files concurrently, rename the batch, then
+    /// flush the touched directories once (the default after §9 Q14).
+    #[default]
     Batch,
     /// Do not flush data or directories (explicit opt-out).
     None,
@@ -479,7 +479,7 @@ pub struct ScanOptions {
     pub validate: ValidationMode,
     /// Alignment requirement in bytes.
     pub align: AlignMode,
-    /// Durability policy for written outputs (H-38; default `each`).
+    /// Durability policy for written outputs (H-38; default `batch` after §9 Q14).
     pub sync: SyncMode,
     /// Overwrite existing output when true.
     pub force: bool,
@@ -588,7 +588,7 @@ impl Default for ScanOptions {
             suppress_nested: true,
             validate: ValidationMode::Structure,
             align: AlignMode::None,
-            sync: SyncMode::Each,
+            sync: SyncMode::Batch,
             force: false,
             quiet: true,
             verbose: false,
@@ -2005,7 +2005,7 @@ pub fn run_scan(
     );
     print_verbose_candidates(&kept, opts);
     let write_ctx = WriteCtx(
-        source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop,
+        source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop, &pool,
     );
     let files = publish_scan_outputs(write_ctx, &mut stats, &mut warnings)?;
     let (interrupted, nondeterministic_stop) = finish_scan_warnings(
@@ -5631,8 +5631,7 @@ fn stream_file_digest(
     tmp: &Path,
     data: &CarvedData,
     scratch: &mut [u8],
-    sync: SyncMode,
-) -> Result<String> {
+) -> Result<(String, File)> {
     let mut file = File::create(tmp)
         .with_context(|| format!("cannot create temporary file '{}'", tmp.display()))?;
     let mut hasher = sha2::Sha256::new();
@@ -5664,14 +5663,7 @@ fn stream_file_digest(
             .with_context(|| "cannot append repair suffix")?;
         hasher.update(&data.repair_suffix);
     }
-    if sync == SyncMode::None {
-        drop(file);
-    } else {
-        file.sync_all()
-            .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
-        drop(file);
-    }
-    Ok(hex(&hasher.finalize()))
+    Ok((hex(&hasher.finalize()), file))
 }
 
 /// H-38: replace a finished temporary file with its final name. On POSIX
@@ -6679,6 +6671,7 @@ struct WriteCtx<'a>(
     &'a ScanOptions,
     &'a MemoryBudget,
     &'a Stop,
+    &'a rayon::ThreadPool,
 );
 
 const SYNC_BATCH: usize = 256;
@@ -6687,6 +6680,47 @@ struct PendingOutput {
     paths: OutputPaths,
     record: CarvedFile,
     output_len: u64,
+    file: Option<File>,
+}
+
+/// H-38/Q14: close and, for the durable modes, flush every staged temporary
+/// file before any rename. Batch mode issues the data flushes concurrently on
+/// the scan's worker pool; `each` mode keeps the historical serial order.
+fn flush_pending_files(
+    pending: &mut [PendingOutput],
+    sync: SyncMode,
+    pool: &rayon::ThreadPool,
+) -> Result<()> {
+    match sync {
+        SyncMode::Batch => {
+            pool.install(|| {
+                pending.par_iter().try_for_each(|item| -> Result<()> {
+                    if let Some(file) = item.file.as_ref() {
+                        file.sync_all().with_context(|| {
+                            format!("cannot flush temporary file '{}'", item.paths.tmp.display())
+                        })?;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        SyncMode::Each => {
+            for item in pending.iter() {
+                if let Some(file) = item.file.as_ref() {
+                    file.sync_all().with_context(|| {
+                        format!("cannot flush temporary file '{}'", item.paths.tmp.display())
+                    })?;
+                }
+            }
+        }
+        SyncMode::None => {}
+    }
+    // POSIX can rename an open file, but Windows cannot; close every handle
+    // before the publish loop.
+    for item in pending.iter_mut() {
+        item.file = None;
+    }
+    Ok(())
 }
 
 /// H-38: publish a batch of finished temporary files under one durability
@@ -6696,6 +6730,7 @@ struct PendingOutput {
 fn flush_output_batch(
     pending: &mut Vec<PendingOutput>,
     sync: SyncMode,
+    pool: &rayon::ThreadPool,
     records: &mut Vec<CarvedFile>,
     written: &mut u64,
     stats: &mut ScanStats,
@@ -6703,6 +6738,12 @@ fn flush_output_batch(
 ) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
+    }
+    if let Err(e) = flush_pending_files(pending, sync, pool) {
+        for item in pending.drain(..) {
+            discard_output_tmp(&item.paths.tmp, warnings);
+        }
+        return Err(e);
     }
     let mut dirs: HashSet<PathBuf> = HashSet::new();
     let mut failure: Option<anyhow::Error> = None;
@@ -6769,16 +6810,17 @@ fn stage_output(
     warnings: &mut Vec<Warning>,
     stats: &mut ScanStats,
 ) -> Result<Option<PendingOutput>> {
-    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop) = ctx;
+    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
     ensure_output_parent(&paths, created_dirs)?;
-    let digest = match stream_file_digest(source, &paths.tmp, data, scratch, opts.sync) {
-        Ok(digest) => digest,
+    let (digest, file) = match stream_file_digest(source, &paths.tmp, data, scratch) {
+        Ok(result) => result,
         Err(e) => {
             discard_output_tmp(&paths.tmp, warnings);
             return Err(e);
         }
     };
     if digest != data.sha256 {
+        drop(file);
         discard_output_tmp(&paths.tmp, warnings);
         stats.rejected = stats.rejected.saturating_add(1);
         warnings.push(source_changed_warning(data, &paths.rel_path, &digest));
@@ -6789,6 +6831,7 @@ fn stage_output(
         paths,
         record,
         output_len: data.output_len,
+        file: Some(file),
     }))
 }
 
@@ -6796,7 +6839,7 @@ fn write_outputs(
     ctx: WriteCtx<'_>,
     stats: &mut ScanStats,
 ) -> Result<(Vec<CarvedFile>, Vec<Warning>)> {
-    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop) = ctx;
+    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop, pool) = ctx;
     // With more than one scanned volume each file goes into its own
     // `part<N>/` sub-directory so outputs of different partitions cannot be
     // confused (A-07 `--partition all`).
@@ -6808,6 +6851,10 @@ fn write_outputs(
     let mut warnings = Vec::new();
     let output_limit = effective_max_output(opts);
     let mut written = 0u64;
+    // Batch mode publishes `written` only when a batch flushes; `accepted`
+    // tracks the bytes already staged so `--max-output` selects the same files
+    // as the historical per-file path.
+    let mut accepted = 0u64;
     let mut skipped_output = 0usize;
     let batch_size = if opts.sync == SyncMode::Batch {
         SYNC_BATCH
@@ -6825,6 +6872,7 @@ fn write_outputs(
             flush_output_batch(
                 &mut pending,
                 opts.sync,
+                pool,
                 &mut records,
                 &mut written,
                 stats,
@@ -6832,11 +6880,12 @@ fn write_outputs(
             )?;
             break;
         }
-        if written.saturating_add(data.output_len) > output_limit {
+        if accepted.saturating_add(data.output_len) > output_limit {
             skipped_output = files.len().saturating_sub(idx);
             flush_output_batch(
                 &mut pending,
                 opts.sync,
+                pool,
                 &mut records,
                 &mut written,
                 stats,
@@ -6860,6 +6909,7 @@ fn write_outputs(
                 let _ = flush_output_batch(
                     &mut pending,
                     opts.sync,
+                    pool,
                     &mut records,
                     &mut written,
                     stats,
@@ -6883,11 +6933,13 @@ fn write_outputs(
                 record.path
             );
         }
+        accepted = accepted.saturating_add(item.output_len);
         pending.push(item);
         if pending.len() >= batch_size {
             flush_output_batch(
                 &mut pending,
                 opts.sync,
+                pool,
                 &mut records,
                 &mut written,
                 stats,
@@ -6898,6 +6950,7 @@ fn write_outputs(
     flush_output_batch(
         &mut pending,
         opts.sync,
+        pool,
         &mut records,
         &mut written,
         stats,
@@ -6920,7 +6973,7 @@ fn publish_scan_outputs(
     let (files, write_warnings) = write_outputs(ctx, stats)?;
     warnings.extend(write_warnings);
     update_output_stats(stats, &files);
-    let WriteCtx(_, out_dir, _, _, _, opts, _, _) = ctx;
+    let WriteCtx(_, out_dir, _, _, _, opts, _, _, _) = ctx;
     if opts.manifest {
         write_manifest_with_sync(out_dir, &files, opts.sync)?;
     }

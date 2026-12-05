@@ -66,7 +66,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         suppress_nested: true,
         validate: ValidationMode::Structure,
         align: AlignMode::None,
-        sync: lazare::scan::SyncMode::Each,
+        sync: lazare::scan::SyncMode::Batch,
         force: false,
         quiet: true,
         verbose: false,

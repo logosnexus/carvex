@@ -302,16 +302,21 @@ pass, so `--max-candidates` selection and `--threads` determinism are unchanged.
 Only a task whose quota exceeds its stored list is re-read. On the A.5 dense
 fixture the chunk reads fall from 504.0 to 252.0 MiB; the residual small reads
 are validator/write-stage re-reads of each candidate. `--sync {each,batch,none}`
-selects the output policy: `each` (the default, unchanged until §9 Q14) flushes
-each temporary file before its rename; `batch` flushes up to 256 temporary
-files, renames them, then flushes each touched directory once; `none` is an
-explicit opt-out. The manifest and atomic report share the same `publish_file`
-and policy. Directories are created once per distinct parent, POSIX `rename`
-replaces the destination without a preceding `exists()`/`remove_file()`, and a
-failed temporary-file cleanup emits `OUTPUT_CLEANUP_FAILED`. On the A.5 fixture
-`mkdir` falls from 3,001 to 2 calls and `statx` from 6,005 to 6; the output
-tree, manifest bytes and report rows are byte-identical across `each`, `batch`
-and `none`, and `--threads 1/2/8` select the same files.
+selects the output policy: `batch` (the default after §9 Q14) stages up to 256
+temporary files, flushes their data concurrently on the worker pool, renames
+the batch, then flushes each touched directory once; `each` keeps the
+historical flush-before-rename order for every file and `none` is an explicit
+opt-out. A crash can therefore lose only un-renamed batch temporaries, never
+publish a short renamed output. The manifest and atomic report share the same
+`publish_file` and policy. Directories are created once per distinct parent,
+POSIX `rename` replaces the destination without a preceding
+`exists()`/`remove_file()`, and a failed temporary-file cleanup emits
+`OUTPUT_CLEANUP_FAILED`. On the A.5 fixture the default issues 3,000 data and
+12 directory fsyncs; `--sync each` issues 3,000 and `--sync none` issues 0.
+`mkdir` falls from 3,001 to 2 calls and `statx` from 6,005 to 6; on ext4 the
+four-worker batch flush takes 2.4 s versus 5.8 s for the serial mechanism. The
+output tree, manifest bytes and report rows are byte-identical across `each`,
+`batch` and `none`, and `--threads 1/2/8` select the same files.
 
 `--validate decode` uses format-specific validators. For PNG, the validator
 checks the expected filtered-scanline size derived from IHDR against
