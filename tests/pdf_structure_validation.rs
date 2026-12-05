@@ -146,6 +146,20 @@ fn compressed_root_catalog_is_verified() {
 }
 
 #[test]
+fn pdf_verified_reason_names_the_object_graph() {
+    // H-40/Q16: `verified` for PDF means the object graph, xref and page tree
+    // verified; the content stream was not rendered. Say so in the report.
+    let dir = tempfile::tempdir().unwrap();
+    let (file, _) = scan("pdf_minimal.pdf", dir.path());
+    assert_eq!(file["validation"], "decoded");
+    assert_eq!(file["validity"], "verified");
+    assert_eq!(file["validity_reason"], "decoded_object_graph");
+    assert!(file["notes"].as_array().unwrap().iter().any(|note| note
+        .as_str()
+        .is_some_and(|note| note.contains("page content was not rendered"))));
+}
+
+#[test]
 fn tiny_validator_budget_is_unverified_not_suspect() {
     let dir = tempfile::tempdir().unwrap();
     let (file, _) = scan_with_args(

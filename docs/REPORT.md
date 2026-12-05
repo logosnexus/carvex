@@ -346,6 +346,11 @@ model:
 | `partial` | `partial` | `truncated` | truncated, salvaged or prefix-only |
 | `repaired` | `partial`/`decoded` | `repaired` | repair applied and the result re-validates |
 
+For a PDF row whose `validity` is `verified`, `validity_reason` is
+`decoded_object_graph`: the object graph, xref and page tree verified, not the
+rendered page content. The report still carries the explicit check note
+"page content was not rendered"; other formats keep `validator_passed`.
+
 A `repaired` row is produced only after the rebuilt bytes pass the deep
 validator (§3.8); an unvalidated suffix is not represented by this label. The
 optional `sha256_original` field records the source bytes when repair changed
@@ -420,7 +425,7 @@ Scores are used to filter junk candidates. The default threshold is 50.
 | `startxref` points to valid xref/object | +20 |
 | `startxref` present but target invalid | +5 |
 | `/Root` present | +10 |
-| xref or `/XRef` present | +10 |
+| xref or `/XRef` present in the chosen revision | +10 |
 | Truncated PDF with objects | 60 (+5 if xref present) |
 
 ### 3.6. Bounded bifragment gap carving (B-06)
@@ -645,7 +650,10 @@ the note `repair attempted, not validated` plus a failed `repair` check.
 
 Only a result that passes revalidation is labelled `repaired`. Every rebuilt
 file is deep-validated in both `--validate structure` and `--validate decode`
-modes; `Unverified` is not accepted as a proof. For PDF this means the H-19
+modes; `Unverified` is not accepted as a proof. Both the rebuilt-file analysis
+and the deep revalidation use `--max-validator-memory` (L9), and PNG crop
+inflation stops at the declared raw size instead of accumulating that size per
+inflate step (P15). For PDF this means the H-19
 structural validator passes even in default `structure` mode; a bare `%%EOF`
 without a resolvable xref/catalog is not sufficient. A successful repair emits
 `sha256_original`, the hash of the bytes read from the image, and
