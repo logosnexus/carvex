@@ -2328,7 +2328,8 @@ decision, and the consequences.
   reports a progress-printer panic under `--verbose` instead of discarding the
   join result; no worker result was ever discarded. (5) A3 keeps the H-38
   `OUTPUT_CLEANUP_FAILED` warning and adds `stats.cleanup_failed`, serialized
-  only when nonzero, plus one verbose count line. (6) A10 enables the three
+  only when nonzero and stripped from schema-1 reports like every other v2
+  stat, plus one verbose count line. (6) A10 enables the three
   numeric-cast lints as a **non-gating advisory** gate step; the current tree
   reports 203 warnings. Fixing them wholesale is D-58 stage 2, not this
   hygiene item, and no blanket `allow` is added. (7) L4 is documented: after

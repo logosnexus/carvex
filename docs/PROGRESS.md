@@ -897,9 +897,10 @@ branch names its unused generation with `_generation`.
 reported through the existing debug channel (`--verbose`) instead of being
 discarded, and the carriage-return clear still runs only when a printer thread
 existed. `discard_output_tmp` remains the H-38 warning path; it also increments
-`stats.cleanup_failed`, which is omitted from JSON while zero, so default
-reports and golden D0 are byte-identical. A verbose run prints the failure
-count once after the write stage.
+`stats.cleanup_failed`, which is omitted from JSON while zero and stripped
+from schema-1 reports as a v2 stat, so default reports and golden D0 are
+byte-identical. A verbose run prints the failure count once after the write
+stage.
 
 **A10, L4 and L6.** The numeric-cast lints are enabled as an advisory gate
 step (`-W cast_possible_truncation -W cast_sign_loss -W cast_possible_wrap`):
