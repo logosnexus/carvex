@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-44 (Part R): the PDF validator's measured hot paths are now linear, and
+  the analyzer, validator and repair loops share the deterministic
+  `--max-work-per-candidate` budget. On the measured fixtures a 256,000-object
+  decode fell from 27.9 to 0.30 s, and 400,000-token `endobj` / `stream`
+  floods fell from 156.1 / 30.6 s to 0.039 / 0.104 s; the repair catalog and
+  object-stream lookups are also linear. A 1,000,000-token flood completes in
+  0.087 s with the default budget, or stops in 0.036 s with a coded
+  `WORK_LIMIT` warning and exit 3 under a 4 MiB budget. P13f and P14 measured
+  linear and are unchanged. The E01 chunk cache is capped at 256 KiB as well
+  as eight chunks: 32 KiB chunks keep the same reads and peak RSS, while
+  4 MiB chunks lower single-threaded peak RSS from 57.7 to 24.9 MiB (4 MiB
+  chunks, `--threads 4`, `--max-memory 16M`: 104.6 to 72.0 MiB). PDF `Need`,
+  notes and validity are byte-identical on the Appendix-C/A.5 corpus plus
+  10,000 seeded mutations (digest `ba5431…34cf5`); no default output changes.
 - H-42 (Part R): budget waiters are registered under the mutex, a successful
   reservation no longer calls `notify_all`, and release signals only while a
   waiter is parked (always `notify_all`, because waiters request different

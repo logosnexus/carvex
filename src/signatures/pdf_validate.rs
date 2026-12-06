@@ -8,7 +8,10 @@
 
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{Analysis, Validation, ValidationCheck, ValidationDetail, ValidationLimits};
+use super::{
+    Analysis, Validation, ValidationCheck, ValidationDetail, ValidationLimits, WorkExhausted,
+    WorkMeter,
+};
 use flate2::{Decompress, FlushDecompress, Status as InflateStatus};
 use std::collections::{HashMap, HashSet};
 
@@ -192,25 +195,34 @@ fn collect_xref_sections(
     sections
 }
 
-/// Run bounded PDF structure validation. `data` is the carved candidate whose
-/// length is `analysis.end`; no bytes beyond the selected revision are used.
-pub(super) fn validate(
+/// H-44: validation with the candidate's work budget. `Err` means the budget,
+/// not the document, ended the checks; the scanner reports `WORK_LIMIT`.
+pub(super) fn validate_meter(
     data: &[u8],
     analysis: &Analysis,
     limits: ValidationLimits,
-) -> ValidationDetail {
-    validate_inner(data, analysis, limits, false)
+    work: Option<&WorkMeter>,
+) -> Result<ValidationDetail, WorkExhausted> {
+    validate_inner(data, analysis, limits, false, work)
 }
 
 /// H-04 R2: a rebuilt trailer is only a proof of repair if the document still
 /// has a readable page. Ordinary validation deliberately stays structural; the
-/// stricter check applies only to the repair path.
-pub(super) fn validate_for_repair(
+/// stricter check applies only to the repair path. H-44 threads the work meter.
+pub(super) fn validate_for_repair_meter(
     data: &[u8],
     analysis: &Analysis,
     limits: ValidationLimits,
-) -> ValidationDetail {
-    validate_inner(data, analysis, limits, true)
+    work: Option<&WorkMeter>,
+) -> Result<ValidationDetail, WorkExhausted> {
+    validate_inner(data, analysis, limits, true, work)
+}
+
+fn charge(work: Option<&WorkMeter>, bytes: u64) -> Result<(), WorkExhausted> {
+    match work {
+        Some(meter) => meter.charge(bytes),
+        None => Ok(()),
+    }
 }
 
 fn validate_inner(
@@ -218,7 +230,8 @@ fn validate_inner(
     analysis: &Analysis,
     limits: ValidationLimits,
     require_readable_page: bool,
-) -> ValidationDetail {
+    work: Option<&WorkMeter>,
+) -> Result<ValidationDetail, WorkExhausted> {
     let mut out = Collector::default();
     let selected = data.get(..analysis.end).unwrap_or(data);
     let Some(startxref) = find_startxref(selected) else {
@@ -226,13 +239,13 @@ fn validate_inner(
             "startxref_target",
             "no startxref value before the selected %%EOF",
         );
-        return out.finish();
+        return Ok(out.finish());
     };
 
     let sections = collect_xref_sections(selected, limits, &mut out, startxref);
 
     let Some(newest) = sections.first() else {
-        return out.finish();
+        return Ok(out.finish());
     };
 
     check_size(&mut out, newest, &sections);
@@ -272,16 +285,25 @@ fn validate_inner(
         out.pass("encrypt", "no /Encrypt entry in the selected trailer");
     }
 
+    // P13a: newest-first merge with a set instead of a linear scan per entry.
+    // The order (first occurrence wins) is unchanged.
     let mut entries: Vec<(u64, ObjEntry)> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut lookup: HashMap<u64, usize> = HashMap::new();
     for section in &sections {
         for (number, entry) in &section.entries {
-            if !entries.iter().any(|(existing, _)| existing == number) {
+            charge(work, 16)?;
+            if seen.insert(*number) {
+                lookup.insert(*number, entries.len());
                 entries.push((*number, entry.clone()));
             }
         }
     }
-    if let Err(issue) = validate_compressed_entries(selected, &entries, limits) {
-        out.issue(issue);
+    let mut cache = StreamCache::new(limits);
+    match validate_compressed_entries(selected, &entries, &lookup, limits, &mut cache, work) {
+        Ok(()) => {}
+        Err(ValidatorAbort::Issue(issue)) => out.issue(issue),
+        Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
     }
     out.record(
         "xref_entries",
@@ -291,11 +313,15 @@ fn validate_inner(
             entries.len()
         ),
     );
-    check_root(&mut out, selected, &entries, newest, limits);
+    check_root(
+        &mut out, selected, &entries, &lookup, newest, limits, &mut cache, work,
+    )?;
     if require_readable_page && !out.failed {
-        check_page_tree(&mut out, selected, &entries, newest, limits);
+        check_page_tree(
+            &mut out, selected, &entries, &lookup, newest, limits, &mut cache, work,
+        )?;
     }
-    out.finish()
+    Ok(out.finish())
 }
 
 /// Resolve one xref object to its dictionary body, using only bounded helpers.
@@ -304,15 +330,34 @@ fn validate_inner(
 fn object_body_bytes(
     data: &[u8],
     entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
     number: u64,
     limits: ValidationLimits,
-) -> Result<Vec<u8>, Issue> {
-    let entry = entries
-        .iter()
-        .find(|(obj_number, _)| *obj_number == number)
+    cache: &mut StreamCache,
+    work: Option<&WorkMeter>,
+) -> Result<Vec<u8>, ValidatorAbort> {
+    let entry = lookup
+        .get(&number)
+        .and_then(|index| entries.get(*index))
         .map(|(_, entry)| entry)
         .ok_or_else(|| Issue::fail("startxref_target", format!("object {number} is absent")))?;
-    let body: Vec<u8> = match entry {
+    object_bytes(data, entries, lookup, number, entry, limits, cache, work)
+}
+
+/// Body bytes for one already-resolved xref entry (H-44: shared by the root,
+/// page-tree and compressed-entry checks).
+#[allow(clippy::too_many_arguments)]
+fn object_bytes(
+    data: &[u8],
+    entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
+    number: u64,
+    entry: &ObjEntry,
+    limits: ValidationLimits,
+    cache: &mut StreamCache,
+    work: Option<&WorkMeter>,
+) -> Result<Vec<u8>, ValidatorAbort> {
+    match entry {
         ObjEntry::Uncompressed {
             offset,
             generation: gen,
@@ -320,62 +365,73 @@ fn object_body_bytes(
             let offset = usize::try_from(*offset)
                 .map_err(|_| Issue::fail("startxref_target", "object offset is out of range"))?;
             let range = object_body(data, offset, number, *gen)?;
-            data.get(range).unwrap_or_default().to_vec()
+            charge(work, range.len() as u64)?;
+            Ok(data.get(range).unwrap_or_default().to_vec())
         }
         ObjEntry::Compressed {
             object_stream,
             index,
         } => {
-            let (buffer, range) =
-                compressed_body(data, entries, *object_stream, *index, number, limits)?;
-            buffer.get(range).unwrap_or_default().to_vec()
+            let stream = cache.stream(data, entries, lookup, *object_stream, limits, work)?;
+            let range = object_stream_range(stream, *index, number)?;
+            charge(work, range.len() as u64)?;
+            Ok(stream.decoded.get(range).unwrap_or_default().to_vec())
         }
-    };
-    Ok(body)
+    }
 }
 
 /// H-04 R2: walk the catalog's page tree with hard node/depth bounds. A `/Count 0`
 /// tree claims no page and is left alone (the synthetic repair fixtures use it);
 /// otherwise at least one `/Type /Page` object must resolve inside the carved
 /// bytes. Nested `/Pages` nodes are followed one bounded level at a time.
+#[allow(clippy::too_many_arguments)]
 fn check_page_tree(
     out: &mut Collector,
     data: &[u8],
     entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
     newest: &Section,
     limits: ValidationLimits,
-) {
+    cache: &mut StreamCache,
+    work: Option<&WorkMeter>,
+) -> Result<(), WorkExhausted> {
     let Some((number, _)) = newest.root else {
-        return;
+        return Ok(());
     };
-    let Ok(catalog) = object_body_bytes(data, entries, number, limits) else {
-        return;
+    let catalog = match object_body_bytes(data, entries, lookup, number, limits, cache, work) {
+        Ok(body) => body,
+        Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
+        Err(ValidatorAbort::Issue(_)) => return Ok(()),
     };
     let Some((pages_number, _)) = ref_value(&catalog, 0..catalog.len(), b"/Pages") else {
         out.fail("page_tree", "catalog has no direct /Pages reference");
-        return;
+        return Ok(());
     };
-    let Ok(pages) = object_body_bytes(data, entries, pages_number, limits) else {
-        out.fail(
-            "page_tree",
-            format!("/Pages {pages_number} could not be resolved in the carved bytes"),
-        );
-        return;
+    let pages = match object_body_bytes(data, entries, lookup, pages_number, limits, cache, work) {
+        Ok(body) => body,
+        Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
+        Err(ValidatorAbort::Issue(_)) => {
+            out.fail(
+                "page_tree",
+                format!("/Pages {pages_number} could not be resolved in the carved bytes"),
+            );
+            return Ok(());
+        }
     };
     if name_value(&pages, 0..pages.len(), b"/Type") != Some(b"/Pages") {
         out.fail(
             "page_tree",
             format!("/Pages {pages_number} has no /Type /Pages entry"),
         );
-        return;
+        return Ok(());
     }
     let Some(declared) = direct_int(&pages, 0..pages.len(), b"/Count") else {
         out.fail("page_tree", "page tree has no direct /Count value");
-        return;
+        return Ok(());
     };
     if declared == 0 {
         out.pass("page_tree", "page tree declares no pages");
-        return;
+        return Ok(());
     }
     let mut queue = vec![(pages_number, 0usize)];
     let mut visited = HashSet::new();
@@ -386,8 +442,10 @@ fn check_page_tree(
             continue;
         }
         examined += 1;
-        let Ok(body) = object_body_bytes(data, entries, number, limits) else {
-            continue;
+        let body = match object_body_bytes(data, entries, lookup, number, limits, cache, work) {
+            Ok(body) => body,
+            Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
+            Err(ValidatorAbort::Issue(_)) => continue,
         };
         match name_value(&body, 0..body.len(), b"/Type") {
             Some(b"/Page") => readable += 1,
@@ -415,6 +473,7 @@ fn check_page_tree(
             format!("{readable} readable page object(s) resolved in the page tree"),
         );
     }
+    Ok(())
 }
 
 fn check_size(out: &mut Collector, newest: &Section, sections: &[Section]) {
@@ -451,61 +510,42 @@ fn check_size(out: &mut Collector, newest: &Section, sections: &[Section]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_root(
     out: &mut Collector,
     data: &[u8],
     entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
     newest: &Section,
     limits: ValidationLimits,
-) {
+    cache: &mut StreamCache,
+    work: Option<&WorkMeter>,
+) -> Result<(), WorkExhausted> {
     let Some((number, generation)) = newest.root else {
         out.fail(
             "root_catalog",
             "selected trailer has no direct /Root reference",
         );
-        return;
+        return Ok(());
     };
-    let Some(entry) = entries
-        .iter()
-        .find(|(obj_number, _)| *obj_number == number)
+    let Some(entry) = lookup
+        .get(&number)
+        .and_then(|index| entries.get(*index))
         .map(|(_, entry)| entry)
     else {
         out.fail(
             "root_catalog",
             format!("/Root {number} {generation} R is absent from the xref"),
         );
-        return;
+        return Ok(());
     };
-    let body: Vec<u8> = match entry {
-        ObjEntry::Uncompressed {
-            offset,
-            generation: gen,
-        } => {
-            let Ok(offset) = usize::try_from(*offset) else {
-                out.fail(
-                    "root_catalog",
-                    format!("/Root {number} offset is out of range"),
-                );
-                return;
-            };
-            match object_body(data, offset, number, *gen) {
-                Ok(range) => data.get(range).unwrap_or_default().to_vec(),
-                Err(issue) => {
-                    out.issue(issue);
-                    return;
-                }
-            }
+    let body = match object_bytes(data, entries, lookup, number, entry, limits, cache, work) {
+        Ok(body) => body,
+        Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
+        Err(ValidatorAbort::Issue(issue)) => {
+            out.issue(issue);
+            return Ok(());
         }
-        ObjEntry::Compressed {
-            object_stream,
-            index,
-        } => match compressed_body(data, entries, *object_stream, *index, number, limits) {
-            Ok((buffer, range)) => buffer.get(range).unwrap_or_default().to_vec(),
-            Err(issue) => {
-                out.issue(issue);
-                return;
-            }
-        },
     };
     let body_range = 0..body.len();
     match name_value(&body, body_range, b"/Type") {
@@ -525,6 +565,7 @@ fn check_root(
             format!("/Root {number} {generation} R has no /Type entry"),
         ),
     }
+    Ok(())
 }
 
 fn parse_section(data: &[u8], offset: u64, limits: ValidationLimits) -> Result<Section, Issue> {
@@ -951,14 +992,93 @@ struct ObjectStream {
     first: usize,
     numbers: Vec<u64>,
     offsets: Vec<u64>,
+    /// Offsets sorted once per stream (P13b/P13g): the next object's start is
+    /// a binary search instead of a linear scan per compressed entry.
+    sorted_offsets: Vec<u64>,
+}
+
+/// A validator-local object-stream cache (P13g). One inflated stream can be
+/// referenced by many compressed objects and by the root/page-tree walk; it is
+/// inflated once. The cache is bounded by the validator memory budget and is
+/// cleared when a new stream would exceed it, so at most one stream over the
+/// budget is retained.
+struct StreamCache {
+    streams: HashMap<u64, ObjectStream>,
+    decoded_bytes: usize,
+    max_bytes: usize,
+}
+
+enum ValidatorAbort {
+    Issue(Issue),
+    Work(WorkExhausted),
+}
+
+impl From<Issue> for ValidatorAbort {
+    fn from(issue: Issue) -> Self {
+        Self::Issue(issue)
+    }
+}
+
+impl From<WorkExhausted> for ValidatorAbort {
+    fn from(_: WorkExhausted) -> Self {
+        Self::Work(WorkExhausted)
+    }
+}
+
+impl StreamCache {
+    fn new(limits: ValidationLimits) -> Self {
+        Self {
+            streams: HashMap::new(),
+            decoded_bytes: 0,
+            max_bytes: usize::try_from(limits.max_validator_memory).unwrap_or(usize::MAX),
+        }
+    }
+
+    fn stream<'a>(
+        &'a mut self,
+        data: &[u8],
+        entries: &[(u64, ObjEntry)],
+        lookup: &HashMap<u64, usize>,
+        object_stream: u64,
+        limits: ValidationLimits,
+        work: Option<&WorkMeter>,
+    ) -> Result<&'a ObjectStream, ValidatorAbort> {
+        if !self.streams.contains_key(&object_stream) {
+            let loaded = load_object_stream(data, entries, lookup, object_stream, limits)?;
+            // The inflate output and parsed header tables are validator
+            // scratch; charge the decoded bytes so a stream farm cannot run
+            // outside --max-work-per-candidate.
+            charge(work, loaded.decoded.len() as u64)?;
+            let footprint = loaded
+                .decoded
+                .len()
+                .saturating_add(loaded.numbers.len().saturating_mul(8))
+                .saturating_add(loaded.offsets.len().saturating_mul(8))
+                .saturating_add(loaded.sorted_offsets.len().saturating_mul(8));
+            if self.decoded_bytes.saturating_add(footprint) > self.max_bytes {
+                self.streams.clear();
+                self.decoded_bytes = 0;
+            }
+            self.decoded_bytes = self.decoded_bytes.saturating_add(footprint);
+            self.streams.insert(object_stream, loaded);
+        }
+        self.streams.get(&object_stream).ok_or_else(|| {
+            ValidatorAbort::Issue(Issue::fail(
+                "xref_entries",
+                format!("object stream {object_stream} was not loaded"),
+            ))
+        })
+    }
 }
 
 fn validate_compressed_entries(
     data: &[u8],
     entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
     limits: ValidationLimits,
-) -> Result<(), Issue> {
-    let mut streams = HashMap::new();
+    cache: &mut StreamCache,
+    work: Option<&WorkMeter>,
+) -> Result<(), ValidatorAbort> {
     for (number, entry) in entries {
         let ObjEntry::Compressed {
             object_stream,
@@ -967,43 +1087,24 @@ fn validate_compressed_entries(
         else {
             continue;
         };
-        if !streams.contains_key(object_stream) {
-            let loaded = load_object_stream(data, entries, *object_stream, limits)?;
-            streams.insert(*object_stream, loaded);
-        }
-        let stream = streams.get(object_stream).ok_or_else(|| {
-            Issue::fail(
-                "xref_entries",
-                format!("object stream {object_stream} was not loaded"),
-            )
-        })?;
+        charge(work, 32)?;
+        let stream = cache.stream(data, entries, lookup, *object_stream, limits, work)?;
+        charge(work, 16)?;
         object_stream_range(stream, *index, *number)?;
     }
     Ok(())
 }
 
-fn compressed_body(
-    data: &[u8],
-    entries: &[(u64, ObjEntry)],
-    object_stream: u64,
-    index: u64,
-    expected_number: u64,
-    limits: ValidationLimits,
-) -> Result<(Vec<u8>, std::ops::Range<usize>), Issue> {
-    let stream = load_object_stream(data, entries, object_stream, limits)?;
-    let range = object_stream_range(&stream, index, expected_number)?;
-    Ok((stream.decoded, range))
-}
-
 fn load_object_stream(
     data: &[u8],
     entries: &[(u64, ObjEntry)],
+    lookup: &HashMap<u64, usize>,
     object_stream: u64,
     limits: ValidationLimits,
 ) -> Result<ObjectStream, Issue> {
-    let entry = entries
-        .iter()
-        .find(|(number, _)| *number == object_stream)
+    let entry = lookup
+        .get(&object_stream)
+        .and_then(|index| entries.get(*index))
         .map(|(_, entry)| entry)
         .ok_or_else(|| {
             Issue::fail(
@@ -1103,11 +1204,14 @@ fn load_object_stream(
         offsets.push(offset);
         cursor = next;
     }
+    let mut sorted_offsets = offsets.clone();
+    sorted_offsets.sort_unstable();
     Ok(ObjectStream {
         decoded,
         first,
         numbers,
         offsets,
+        sorted_offsets,
     })
 }
 
@@ -1130,11 +1234,11 @@ fn object_stream_range(
             format!("compressed index {index} holds object {number}, expected {expected_number}"),
         ));
     }
-    let offset = *stream
+    let raw_offset = *stream
         .offsets
         .get(index)
         .ok_or_else(|| Issue::fail("xref_entries", "compressed object offset is missing"))?;
-    let offset = usize::try_from(offset).map_err(|_| {
+    let offset = usize::try_from(raw_offset).map_err(|_| {
         Issue::fail(
             "xref_entries",
             "compressed object offset exceeds address space",
@@ -1144,12 +1248,17 @@ fn object_stream_range(
         .first
         .checked_add(offset)
         .ok_or_else(|| Issue::fail("xref_entries", "compressed object offset overflows"))?;
+    // P13b/P13g: the next offset is the first sorted value greater than this
+    // one; the old code rescanned every offset for every compressed object.
+    let next = stream
+        .sorted_offsets
+        .partition_point(|value| *value <= raw_offset);
     let end = stream
-        .offsets
+        .sorted_offsets
+        .get(next..)
+        .unwrap_or(&[])
         .iter()
-        .filter_map(|value| usize::try_from(*value).ok())
-        .filter(|value| *value > offset)
-        .min()
+        .find_map(|value| usize::try_from(*value).ok())
         .and_then(|value| stream.first.checked_add(value))
         .unwrap_or(stream.decoded.len())
         .min(stream.decoded.len());
