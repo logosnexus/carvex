@@ -2304,3 +2304,52 @@ decision, and the consequences.
 - **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
   259 tests, G9 55 options / 259 tests, status green, golden 8/8, perf green,
   and the only skip is the allowed stale `dist/` item.
+
+## D-95. H-45 hygiene: checked indexing, AnalyzeOptions, cleanup accounting and advisory casts (2026-12-06)
+
+- **Context:** review-v6 A1/A3/A4/A5/A9/A10/L4/L6 found lint asymmetry
+  (`scan.rs`, `cli.rs`, `io.rs` and `util.rs` did not deny the panic lints used
+  by `fs/`, `image/` and `signatures/`), two no-op statements kept otherwise
+  unused fields alive, discarded progress-printer join results, silently
+  discarded temporary-file cleanup errors (already turned into
+  `OUTPUT_CLEANUP_FAILED` by H-38), a four-scalar `analyze` signature, 188
+  `as usize` / 230 `as u64` casts, an allegedly unreachable growth-reserve
+  mapping (L4), and an output-limit claim (L6) that both review runs refuted.
+  D-58 had explicitly staged numeric-cast lints after the A-10 cleanup so no
+  blanket allow would be needed.
+- **Decision:** (1) A4 extends `deny(indexing_slicing, unwrap_used,
+  expect_used)` to `cli.rs`, `io.rs`, `util.rs` and `scan.rs`, one file per
+  commit. Production sites use `get`/`get_mut`/`split_at_mut`; the only new
+  allows are on the existing fixed-fixture test modules. (2) A5 replaces the
+  positional `at_limit` + `pdf_eof` pair with
+  `AnalyzeOptions { at_limit, pdf_eof }`; the single direct caller is updated.
+  (3) A9 removes the unused `EofCandidate::marker_pos` field and uses
+  `_generation` for the irrelevant xref-stream header generation. (4) A1
+  reports a progress-printer panic under `--verbose` instead of discarding the
+  join result; no worker result was ever discarded. (5) A3 keeps the H-38
+  `OUTPUT_CLEANUP_FAILED` warning and adds `stats.cleanup_failed`, serialized
+  only when nonzero, plus one verbose count line. (6) A10 enables the three
+  numeric-cast lints as a **non-gating advisory** gate step; the current tree
+  reports 203 warnings. Fixing them wholesale is D-58 stage 2, not this
+  hygiene item, and no blanket `allow` is added. (7) L4 is documented: after
+  the growth pre-check only the u64 accounting overflow can make the
+  reservation fail, and that remains an authoritative error rather than a
+  skip. (8) L6 needs no production change (the output-limit `break` is
+  correct); a new test pins `skipped_output` through the warning text.
+- **Evidence:** the A4 conversion covered all 43 `scan.rs` sites; clippy with
+  `-D warnings` and the H-22 lint step are clean. The A10 advisory count is
+  203 (`cargo clippy --all-targets --all-features --locked -- -W
+  clippy::cast_possible_truncation -W clippy::cast_sign_loss
+  -W clippy::cast_possible_wrap`). `output_limit_reports_the_skipped_candidate_count`
+  passes; the existing output-limit test is untouched. The full gate is green
+  with 260 registered tests (253 passed, 7 ignored), G9 55/260, golden D0
+  8/8 and `PERF GREEN`. Same-image A/B against the pre-H-45 `c49bbac` release
+  build: 0.039 s → 0.037 s (seven alternating runs, 0.948×); `s9_4m` is 0.545×
+  of its committed baseline. The gate's non-strict `rand64m` ratio (1.802× on
+  a 54 ms median against a frozen 30 ms baseline) is the same tiny-median
+  observation recorded for H-41/H-42/H-44, not an H-45 regression.
+- **Non-decisions:** no existing test, threshold, baseline, metric, score,
+  warning code or default output changed; `cleanup_failed` is invisible while
+  zero; L6 production code is unchanged; the cast lints stay advisory and no
+  cast cleanup outside code touched by Part R is attempted; `--sync each` and
+  `--sync none` remain selectable. Q15/Q17 (H-36) and Q5/Q8/Q9 remain open.

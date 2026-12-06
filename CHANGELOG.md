@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-45 (Part R): hygiene only. The panic-free lints
+  (`indexing_slicing`, `unwrap_used`, `expect_used`) now cover `cli.rs`,
+  `io.rs`, `util.rs` and `scan.rs` as well as the parser modules; production
+  slices are checked and only fixed-fixture tests carry local allows.
+  `signatures::analyze` takes a named `AnalyzeOptions` (at-limit and PDF EOF
+  mode), the unused PDF marker/generation no-ops are gone, progress-printer
+  panics are reported under `--verbose`, and temporary-file cleanup failures
+  remain the coded `OUTPUT_CLEANUP_FAILED` warning while also incrementing
+  `stats.cleanup_failed` (omitted from JSON while zero, so default reports are
+  unchanged). The numeric-cast clippy lints run as a non-gating advisory step
+  (203 warnings on this tree); a new test pins the output-limit skipped
+  candidate count. No score, emission rule, threshold or existing test
+  changed.
 - H-44 (Part R): the PDF validator's measured hot paths are now linear, and
   the analyzer, validator and repair loops share the deterministic
   `--max-work-per-candidate` budget. On the measured fixtures a 256,000-object

@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-12-04 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38 including §9 Q14; earlier rows are dated records). Every status below
+> Last updated: 2026-12-06 (H0 Appendix A.5 baseline on the `a40477f` build and
+> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38/H-40/H-41/H-42/H-44/H-45 including §9 Q14; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -849,6 +849,84 @@ The decision is D-94 in `docs/DECISIONS.md`; the report text is §3.4 of
 `docs/REPORT.md`. The full `scripts/gate.sh` run exits 0 (`GATE GREEN`): 259
 tests, G9 55 options / 259 tests, status green, golden 8/8, perf green, with
 only the allowed stale `dist/` skip.
+
+### Part R H-45 — hygiene: deny lints, analyze options, cleanup accounting and advisory casts (2026-12-06)
+
+```text
+Task: H-45 — close the review's hygiene items A1, A3, A4, A5, A9, A10, L4
+      and L6 without changing scanner output: no threshold, score, emission
+      rule, warning code or existing test.
+Change: src/cli.rs, src/io.rs, src/util.rs, src/scan.rs (A4: module-level
+        deny(indexing_slicing, unwrap_used, expect_used); production
+        indexing/slicing replaced with get/get_mut/split_at_mut plus explicit
+        invariant guards; audited test-only modules carry a targeted allow);
+        one file per commit: ffb799e, 6ba4841, 6f69c89, 8a5627c, with 738e2a2
+        rustfmt-only for io.rs; src/signatures/mod.rs (A5: AnalyzeOptions
+        { at_limit, pdf_eof }, analyze(kind, data, options)); repair.rs (the
+        single direct analyze call); src/signatures/pdf.rs (A9: remove the
+        unused EofCandidate::marker_pos and its no-op); pdf_validate.rs (A9:
+        _generation instead of `let _ = generation`); src/scan.rs (A1:
+        join_progress_thread reports a printer-thread panic under --verbose;
+        A3: discard_output_tmp counts stats.cleanup_failed and keeps the
+        H-38 OUTPUT_CLEANUP_FAILED warning, plus a verbose count line; L4:
+        document why a growth-reserve error is still authoritative and is
+        not mapped to a skip); tests/work_budgets.rs (L6: new skipped-output
+        count test); scripts/gate.sh (A10: advisory numeric-cast clippy step).
+New tests: tests/work_budgets.rs —
+        output_limit_reports_the_skipped_candidate_count.
+```
+
+**A4 audit.** The four modules named by the review now deny the same three
+panics as `fs/`, `image/` and `signatures/`. Every production slice was
+replaced by a checked form; the only new `allow` attributes are on the
+already-existing test modules (`h39_tests`, `h38_tests`, `h42_tests`,
+`io::tests`, `util::tests`), which build fixed fixtures. The `scan.rs`
+conversion had 43 flagged sites: progress buffers, B-06 head/join buffers,
+footer-carrier windows, the filler probe, nested suppression, the stream
+writer and the output-part lookup all now use `get`/`get_mut` with the same
+success path and an explicit invariant fallback. The A4 commits keep one
+source file each. No clippy suppression was added to production code.
+
+**A5 and A9.** `signatures::analyze` takes `AnalyzeOptions::new(at_limit,
+pdf_eof)` instead of two positional scalars; the only direct caller (a repair
+test) was updated. `EofCandidate::marker_pos` was never read, so the field and
+its assignment were removed rather than kept alive by a no-op; the xref-stream
+branch names its unused generation with `_generation`.
+
+**A1 and A3.** The joined handles are the progress printers. A panic is now
+reported through the existing debug channel (`--verbose`) instead of being
+discarded, and the carriage-return clear still runs only when a printer thread
+existed. `discard_output_tmp` remains the H-38 warning path; it also increments
+`stats.cleanup_failed`, which is omitted from JSON while zero, so default
+reports and golden D0 are byte-identical. A verbose run prints the failure
+count once after the write stage.
+
+**A10, L4 and L6.** The numeric-cast lints are enabled as an advisory gate
+step (`-W cast_possible_truncation -W cast_sign_loss -W cast_possible_wrap`):
+this tree reports **203** warnings, printed in the gate log but never gating,
+because D-58 stage 2 is pre-Part-R cleanup and a blanket `allow` would hide the
+signal. No cast was introduced by H-45. L4 is documented at
+`grow_carve_buffer`: after the `next > budget.limit()` check the reserve can
+only fail on the u64 accounting overflow the review described, and it stays an
+authoritative error. L6 was refuted by both review runs, so production code is
+unchanged; the new test pins the existing `skipped_output` value by asserting
+that a one-file `--max-output` limit reports exactly two skipped candidates on
+a three-candidate image.
+
+**Acceptance.** `cargo clippy --all-targets --all-features --locked -- -D
+warnings` and the H-22 `too_many_lines`/`too_many_arguments` step are clean.
+`cargo test --all-features --locked` is **253 passed, 0 failed, 7 ignored**
+(260 registered). The full `scripts/gate.sh` run exits 0 (`GATE GREEN`): 260
+tests, G9 55 options / 260 tests, status green, golden D0 8/8, `PERF GREEN`,
+and only the allowed stale `dist/` skip. The gate's non-strict `rand64m`
+line reads 1.802× on a 0.054 s median against the frozen 0.030 s baseline;
+the same tiny-median observation appears in H-41/H-42/H-44. A same-image A/B
+against the pre-H-45 `c49bbac` release build measured **0.039 s → 0.037 s**
+(median of seven alternating runs, **0.948×**), so H-45 introduced no
+regression; `s9_4m` is 0.545× of its committed baseline. No existing test was
+edited and no golden row changed.
+
+The decision is D-95 in `docs/DECISIONS.md`.
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
