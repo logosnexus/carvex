@@ -505,9 +505,34 @@ impl WorkMeter {
     }
 }
 
+/// Options for [`analyze`] (H-45/A5).
+///
+/// The two flags travel together because every caller has both and a bare
+/// `bool` position is easy to transpose at a call site.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnalyzeOptions {
+    /// The candidate ends at the scanner's configured size limit.
+    pub at_limit: bool,
+    /// Which `%%EOF` revision of a PDF is analyzed.
+    pub pdf_eof: PdfEofMode,
+}
+
+impl AnalyzeOptions {
+    /// Build options for one analysis call.
+    pub fn new(at_limit: bool, pdf_eof: PdfEofMode) -> Self {
+        Self { at_limit, pdf_eof }
+    }
+}
+
 /// Dispatch to the validator for `kind` with the default decode budget.
-pub fn analyze(kind: FileType, data: &[u8], at_limit: bool, pdf_mode: PdfEofMode) -> Need {
-    analyze_with_limits(kind, data, at_limit, pdf_mode, ValidationLimits::default())
+pub fn analyze(kind: FileType, data: &[u8], options: AnalyzeOptions) -> Need {
+    analyze_with_limits(
+        kind,
+        data,
+        options.at_limit,
+        options.pdf_eof,
+        ValidationLimits::default(),
+    )
 }
 
 /// Dispatch to the validator for `kind` with an explicit decode budget (H-25).

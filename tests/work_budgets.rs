@@ -95,6 +95,36 @@ fn output_limit_stops_after_the_last_file_that_fits() {
     assert!(!report.nondeterministic_stop);
 }
 
+/// L6/H-45: pin the number of candidates reported as skipped once the
+/// `--max-output` limit is reached. The existing test above pins the file
+/// count and the coded warning; this one pins `skipped_output` itself.
+#[test]
+fn output_limit_reports_the_skipped_candidate_count() {
+    let mut image = JPEG_1X1.to_vec();
+    for _ in 0..2 {
+        image.extend_from_slice(&[0u8; 512]);
+        image.extend_from_slice(JPEG_1X1);
+    }
+    let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
+    opts.min_size = 1;
+    opts.max_output = JPEG_1X1.len() as u64;
+    opts.threads = 1;
+
+    let report = run_raw(image, &opts).unwrap();
+    assert_code(&report, "OUTPUT_LIMIT");
+    assert_eq!(report.files.len(), 1, "only the file that fits is written");
+    let warning = report
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "OUTPUT_LIMIT")
+        .expect("OUTPUT_LIMIT warning");
+    assert!(
+        warning.message.contains("2 candidate(s) were not written"),
+        "skipped candidate count changed: {}",
+        warning.message
+    );
+}
+
 #[test]
 fn wall_clock_budget_flags_partial_results_as_nondeterministic() {
     let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);

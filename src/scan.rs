@@ -1246,6 +1246,10 @@ pub struct CarvedFile {
     pub sparse_bytes: Option<u64>,
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// Configuration/data structure.
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct ScanStats {
@@ -1277,6 +1281,10 @@ pub struct ScanStats {
     pub repaired: usize,
     /// Total bytes written to output files.
     pub bytes_written: u64,
+    /// Temporary output files that could not be removed (H-45/A3). Omitted
+    /// from the report unless nonzero so default output is unchanged.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cleanup_failed: usize,
     /// Number of scanned extents.
     pub extents: usize,
     /// Total bytes in scanned extents.
@@ -1690,9 +1698,10 @@ fn find_scan_candidates(
         find_candidates(&find_ctx, task_plan, &scan_progress, pool)?;
     candidates.sort_by_key(|c| (c.offset, c.kind as u8));
     candidates.dedup_by(|a, b| a.offset == b.offset && a.kind == b.kind);
-    if let Some(h) = scan_thread {
-        scan_progress.stop.store(true, Ordering::Relaxed);
-        let _ = h.join();
+    scan_progress.stop.store(true, Ordering::Relaxed);
+    let had_scan_thread = scan_thread.is_some();
+    join_progress_thread(scan_thread, "scan", opts.verbose);
+    if had_scan_thread {
         eprint!("\r{:100}\r", "");
     }
     Ok((candidates, scan_progress, candidate_limit_hit))
@@ -1721,9 +1730,10 @@ fn carve_candidates(
         let mut batch_out = carve_batch(source, batch, opts, &budget, pool, &carve_progress, stop)?;
         outcomes.append(&mut batch_out);
     }
-    if let Some(h) = carve_thread {
-        carve_progress.stop.store(true, Ordering::Relaxed);
-        let _ = h.join();
+    carve_progress.stop.store(true, Ordering::Relaxed);
+    let had_carve_thread = carve_thread.is_some();
+    join_progress_thread(carve_thread, "carve", opts.verbose);
+    if had_carve_thread {
         eprint!("\r{:100}\r", "");
     }
     Ok((outcomes, budget))
@@ -2997,7 +3007,11 @@ fn grow_carve_buffer<'a>(
     *scratch = Vec::new();
     guard.release();
     // A reserve failure here is an authoritative --max-memory error and is
-    // propagated to the caller exactly as before the refactor.
+    // propagated to the caller exactly as before the refactor. L4 (review)
+    // observed that, after the `next > budget.limit()` pre-check above, the
+    // remaining failure paths are unreachable unless the u64 accounting
+    // addition overflows (which requires an absurd --max-memory). Do not map
+    // that error to a skip: it is still a real, reportable budget failure.
     *guard = BudgetGuard::reserve(budget, next, "growing a carve buffer")?;
     scratch.resize(next as usize, 0);
     *buf_len = next;
@@ -5946,15 +5960,18 @@ fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// H-38: a cleanup failure must be visible, not silently discarded.
-fn discard_output_tmp(path: &Path, warnings: &mut Vec<Warning>) {
+/// H-38/H-45: a cleanup failure must be visible and counted, not discarded.
+fn discard_output_tmp(path: &Path, warnings: &mut Vec<Warning>, stats: &mut ScanStats) {
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => warnings.push(Warning::new(
-            "OUTPUT_CLEANUP_FAILED",
-            format!("cannot remove temporary file '{}': {e}", path.display()),
-        )),
+        Err(e) => {
+            stats.cleanup_failed = stats.cleanup_failed.saturating_add(1);
+            warnings.push(Warning::new(
+                "OUTPUT_CLEANUP_FAILED",
+                format!("cannot remove temporary file '{}': {e}", path.display()),
+            ));
+        }
     }
 }
 
@@ -6998,7 +7015,7 @@ fn flush_output_batch(
     }
     if let Err(e) = flush_pending_files(pending, sync, pool) {
         for item in pending.drain(..) {
-            discard_output_tmp(&item.paths.tmp, warnings);
+            discard_output_tmp(&item.paths.tmp, warnings, stats);
         }
         return Err(e);
     }
@@ -7029,7 +7046,7 @@ fn flush_output_batch(
     }
     if let Some(e) = failure {
         for item in pending.drain(..) {
-            discard_output_tmp(&item.paths.tmp, warnings);
+            discard_output_tmp(&item.paths.tmp, warnings, stats);
         }
         return Err(e);
     }
@@ -7072,13 +7089,13 @@ fn stage_output(
     let (digest, file) = match stream_file_digest(source, &paths.tmp, data, scratch) {
         Ok(result) => result,
         Err(e) => {
-            discard_output_tmp(&paths.tmp, warnings);
+            discard_output_tmp(&paths.tmp, warnings, stats);
             return Err(e);
         }
     };
     if digest != data.sha256 {
         drop(file);
-        discard_output_tmp(&paths.tmp, warnings);
+        discard_output_tmp(&paths.tmp, warnings, stats);
         stats.rejected = stats.rejected.saturating_add(1);
         warnings.push(source_changed_warning(data, &paths.rel_path, &digest));
         return Ok(None);
@@ -7216,6 +7233,15 @@ fn write_outputs(
     if skipped_output > 0 {
         warnings.push(output_limit_warning(skipped_output, written, output_limit));
     }
+    if opts.verbose && !opts.quiet {
+        let cleanup_failed = warnings
+            .iter()
+            .filter(|warning| warning.code == "OUTPUT_CLEANUP_FAILED")
+            .count();
+        if cleanup_failed > 0 {
+            eprintln!("[-] {cleanup_failed} temporary output file(s) could not be removed");
+        }
+    }
     Ok((records, warnings))
 }
 
@@ -7315,6 +7341,17 @@ pub fn write_manifest_with_sync(
         text.push_str(&format!("{}  {}\n", f.sha256, f.path));
     }
     write_file_atomic(&path, text.as_bytes(), sync)
+}
+
+/// H-45/A1: the joined handle is the progress printer, not a carving worker.
+/// Surface a panic through the debug channel instead of discarding it.
+fn join_progress_thread(handle: Option<std::thread::JoinHandle<()>>, label: &str, verbose: bool) {
+    let Some(handle) = handle else {
+        return;
+    };
+    if handle.join().is_err() && verbose {
+        eprintln!("[-] {label} progress printer thread panicked");
+    }
 }
 
 fn start_progress(
@@ -7696,7 +7733,9 @@ mod h38_tests {
         let path = dir.path().join("not-a-file");
         std::fs::create_dir(&path).unwrap();
         let mut warnings = Vec::new();
-        discard_output_tmp(&path, &mut warnings);
+        let mut stats = ScanStats::default();
+        discard_output_tmp(&path, &mut warnings, &mut stats);
+        assert_eq!(stats.cleanup_failed, 1);
         assert!(
             warnings
                 .iter()

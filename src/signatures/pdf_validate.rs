@@ -579,14 +579,13 @@ fn parse_section(data: &[u8], offset: u64, limits: ValidationLimits) -> Result<S
     if starts_token(data, pos, b"xref") {
         parse_classic(data, pos, limits)
     } else {
-        let (number, generation, body) = object_header(data, pos)?;
+        let (number, _generation, body) = object_header(data, pos)?;
         if number == 0 {
             return Err(Issue::fail(
                 "startxref_target",
                 "startxref points at object 0",
             ));
         }
-        let _ = generation;
         parse_xref_stream(data, body, limits)
     }
 }
