@@ -5,6 +5,8 @@
 //! construction and makes it possible to test the same code against an
 //! in-memory image, a split raw image, or a block device later.
 
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -105,7 +107,12 @@ pub fn read_exact_at(
             ));
         }
         let tmp = buf;
-        buf = &mut tmp[n..];
+        buf = tmp.get_mut(n..).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "image source returned more bytes than requested",
+            )
+        })?;
         offset = offset.saturating_add(n as u64);
     }
     Ok(())
@@ -126,15 +133,19 @@ pub fn sha256_source(source: &dyn ImageSource) -> Result<String> {
     let mut buf = vec![0u8; 8 * 1024 * 1024];
     while offset < source.len() {
         let want = (source.len() - offset).min(buf.len() as u64) as usize;
-        read_exact_at(source, &mut buf[..want], offset)
+        let chunk = buf.get_mut(..want).ok_or_else(|| {
+            anyhow::anyhow!("hash chunk length {want} exceeds the buffer")
+        })?;
+        read_exact_at(source, chunk, offset)
             .with_context(|| format!("cannot hash image at offset {offset}"))?;
-        hasher.update(&buf[..want]);
+        hasher.update(chunk);
         offset += want as u64;
     }
     Ok(crate::util::hex(&hasher.finalize()))
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
