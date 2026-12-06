@@ -133,9 +133,9 @@ pub fn sha256_source(source: &dyn ImageSource) -> Result<String> {
     let mut buf = vec![0u8; 8 * 1024 * 1024];
     while offset < source.len() {
         let want = (source.len() - offset).min(buf.len() as u64) as usize;
-        let chunk = buf.get_mut(..want).ok_or_else(|| {
-            anyhow::anyhow!("hash chunk length {want} exceeds the buffer")
-        })?;
+        let chunk = buf
+            .get_mut(..want)
+            .ok_or_else(|| anyhow::anyhow!("hash chunk length {want} exceeds the buffer"))?;
         read_exact_at(source, chunk, offset)
             .with_context(|| format!("cannot hash image at offset {offset}"))?;
         hasher.update(chunk);
