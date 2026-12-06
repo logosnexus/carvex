@@ -838,6 +838,16 @@ claim only.
 - `--quiet` and `--verbose` control the log level.
 - The default output directory must be empty; `--force` allows overwriting.
 
+H-45 kept every default report byte-identical while making the hygiene
+signals explicit. A temporary-file cleanup failure still emits the coded
+`OUTPUT_CLEANUP_FAILED` warning and is also counted in `stats.cleanup_failed`;
+the field is omitted while zero, so reports from ordinary runs do not change.
+A progress-printer panic is reported only under `--verbose`. The panic-free
+`indexing_slicing`/`unwrap_used`/`expect_used` lints now cover the four
+remaining top-level modules, and `signatures::analyze` takes a named
+`AnalyzeOptions` instead of positional scalars. Numeric-cast clippy lints are
+enabled as a non-gating advisory check (203 warnings on this tree, D-95).
+
 ### 3.15. Evidence containers: gaps, clamping and policy (H-36)
 
 Split discovery now lists every numeric sibling with the same stem and reads
