@@ -295,7 +295,10 @@ collection as soon as `--max-candidates` (default 1,000,000) is exceeded, and
 descriptors and scanner state without a report. `--max-memory` is not a
 process-RSS cap: carve buffers and B-06 stitch buffers are charged, while
 retained descriptors, JPEG/PDF decoder internals and the JSON report are not
-fully instrumented.
+fully instrumented. H-44 also caps the E01 chunk cache at 256 KiB as well as
+eight chunks, so a 4 MiB-chunk image no longer retains 8 × 4 MiB: the measured
+single-threaded peak fell from 57.7 to 24.9 MiB, while real 32 KiB chunks keep
+the historical 8 × 32 KiB working set and read shape.
 
 H-38 made candidate discovery one pass and made output durability explicit. The
 scanner reads each chunk once, counts every plausible header and keeps the
@@ -332,6 +335,22 @@ without an offset vector, and the output length must equal the declared size
 exactly. The full compressed IDAT payload, decoded image and row-offset vector
 are never materialized. JPEG and PDF use their own bounded checks and are not
 covered by the PNG-specific inflation bound; neither renders payload content.
+
+H-44 made the measured PDF validator paths linear and put every analyzer,
+validator and repair loop under the same deterministic per-candidate work
+budget. A meter charges xref merging, token scans, decoded object-stream bytes
+and repair revalidation; when `--max-work-per-candidate` is exhausted the
+candidate ends as `CARVEOUT WorkLimit`, which becomes the coded `WORK_LIMIT`
+warning, a partial report and exit 3 (the default 256 MiB budget is unchanged).
+Merged xref sections are deduplicated through a set and lookup map, the first
+and last ` obj` and the last `endstream` positions are computed once, repair
+object offsets are sorted and binary-searched, and a validation-wide
+object-stream cache is bounded by `--max-validator-memory`. On the measured
+fixtures a 256,000-object decode fell from 27.9 to 0.30 s, and 400,000-token
+`endobj` / `stream` floods from 156.1 / 30.6 s to 0.039 / 0.104 s; a
+1,000,000-token flood completes in 0.087 s by default or stops with
+`WORK_LIMIT` in 0.036 s at a 4 MiB budget. P13f and P14 measured linear and
+were left unchanged.
 
 #### 3.4.1. Validity labels (ADR-H1)
 

@@ -9,15 +9,43 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
 use super::{
+    analyze_with_limits_meter,
     repair_image::{crop_jpeg, crop_png},
-    validate_deep_detail, Analysis, FileType, Need, PdfEofMode, Validation, ValidationDetail,
-    ValidationLimits,
+    validate_deep_detail_meter, validate_pdf_repair_detail_meter, Analysis, FileType, Need,
+    PdfEofMode, Validation, ValidationDetail, ValidationLimits, WorkExhausted, WorkMeter,
 };
 use std::collections::HashMap;
 
 const MAX_REPAIR_OBJECTS: usize = 1_000_000;
 const MAX_OBJECT_BODY: usize = 64 * 1024;
 const MAX_XREF_OFFSET: u64 = 9_999_999_999;
+
+/// Why a repair plan or revalidation did not produce a repaired file.
+pub(crate) enum RepairError {
+    /// No honest repair is possible; the caller keeps the truncated bytes.
+    Rejected(String),
+    /// The per-candidate work budget ended the attempt (H-44). The scanner
+    /// reports `WORK_LIMIT`, not a silent repair failure.
+    WorkExhausted,
+}
+
+impl From<String> for RepairError {
+    fn from(reason: String) -> Self {
+        Self::Rejected(reason)
+    }
+}
+
+impl From<&str> for RepairError {
+    fn from(reason: &str) -> Self {
+        Self::Rejected(reason.to_string())
+    }
+}
+
+impl From<WorkExhausted> for RepairError {
+    fn from(_: WorkExhausted) -> Self {
+        Self::WorkExhausted
+    }
+}
 
 /// The bytes a repair will emit and the row coverage it claims.
 #[derive(Debug)]
@@ -48,10 +76,11 @@ pub(crate) fn build_plan(
     kind: FileType,
     data: &[u8],
     limits: ValidationLimits,
-) -> Result<RepairPlan, String> {
+    work: Option<&WorkMeter>,
+) -> Result<RepairPlan, RepairError> {
     match kind {
         FileType::Jpeg => {
-            let crop = crop_jpeg(data, limits)?;
+            let crop = crop_jpeg(data, limits).map_err(RepairError::Rejected)?;
             Ok(RepairPlan {
                 suffix: Vec::new(),
                 replacement: Some(crop.output),
@@ -60,7 +89,7 @@ pub(crate) fn build_plan(
             })
         }
         FileType::Png => {
-            let crop = crop_png(data, limits)?;
+            let crop = crop_png(data, limits).map_err(RepairError::Rejected)?;
             Ok(RepairPlan {
                 suffix: Vec::new(),
                 replacement: Some(crop.output),
@@ -69,7 +98,7 @@ pub(crate) fn build_plan(
             })
         }
         FileType::Pdf => Ok(RepairPlan {
-            suffix: build_pdf_suffix(data, limits)?,
+            suffix: build_pdf_suffix(data, limits, work)?,
             replacement: None,
             recovered_rows: None,
             total_rows: None,
@@ -83,10 +112,13 @@ fn analyze_repair(
     data: &[u8],
     pdf_mode: PdfEofMode,
     limits: ValidationLimits,
-) -> Need {
+    work: Option<&WorkMeter>,
+) -> Result<Need, WorkExhausted> {
     // The repair analysis step must use the caller's decode budget too; the
     // deep revalidation below already does (H-40/L9).
-    super::analyze_with_limits(kind, data, true, pdf_mode, limits)
+    Ok(analyze_with_limits_meter(
+        kind, data, true, pdf_mode, limits, work,
+    ))
 }
 
 /// Validate a reconstructed file. The caller supplies the complete bytes;
@@ -97,18 +129,28 @@ pub(crate) fn validate(
     limits: ValidationLimits,
     pdf_mode: PdfEofMode,
     rows: Option<(u32, u32)>,
-) -> Result<ValidatedRepair, String> {
-    let analysis = match analyze_repair(kind, data, pdf_mode, limits) {
+    work: Option<&WorkMeter>,
+) -> Result<ValidatedRepair, RepairError> {
+    let analysis = match analyze_repair(kind, data, pdf_mode, limits, work)? {
         Need::Analyzed(analysis) if analysis.complete && analysis.end == data.len() => analysis,
         Need::Analyzed(analysis) => {
-            return Err(format!(
+            return Err(RepairError::Rejected(format!(
                 "repaired file parsed only {}/{} byte(s)",
                 analysis.end,
                 data.len()
+            )))
+        }
+        Need::More => {
+            return Err(RepairError::Rejected(
+                "repaired file still needs more bytes".into(),
             ))
         }
-        Need::More => return Err("repaired file still needs more bytes".into()),
-        Need::Reject(reason) => return Err(format!("repaired file rejected: {reason}")),
+        Need::Reject(reason) => {
+            return Err(RepairError::Rejected(format!(
+                "repaired file rejected: {reason}"
+            )))
+        }
+        Need::WorkLimit => return Err(RepairError::WorkExhausted),
     };
     // External harness H-04 item 0: a repair changes output bytes, so both
     // validation modes require the same deep proof. `Unverified` is not a
@@ -118,16 +160,16 @@ pub(crate) fn validate(
         // H-04 R2: a rebuilt xref/trailer is not a proof of repair when the
         // page tree was cut away. The stricter check is repair-only so the
         // ordinary validator's structural contract stays unchanged.
-        super::validate_pdf_repair_detail(data, &analysis, limits)
+        validate_pdf_repair_detail_meter(data, &analysis, limits, work)?
     } else {
-        validate_deep_detail(kind, data, &analysis, limits)
+        validate_deep_detail_meter(kind, data, &analysis, limits, work)?
     };
     let accepted = detail.validation == Validation::Decoded;
     if !accepted {
-        return Err(format!(
+        return Err(RepairError::Rejected(format!(
             "repaired file revalidated as {:?}",
             detail.validation
-        ));
+        )));
     }
     let note = match kind {
         FileType::Pdf => "repair rebuilt the xref/trailer and revalidated".to_string(),
@@ -151,10 +193,17 @@ fn budget_objects(limits: ValidationLimits) -> usize {
         .clamp(1, MAX_REPAIR_OBJECTS)
 }
 
-fn build_pdf_suffix(data: &[u8], limits: ValidationLimits) -> Result<Vec<u8>, String> {
+fn build_pdf_suffix(
+    data: &[u8],
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+) -> Result<Vec<u8>, RepairError> {
     let max_objects = budget_objects(limits);
     let mut objects: HashMap<u64, (u16, usize)> = HashMap::new();
     for marker in memchr::memmem::find_iter(data, b" obj") {
+        if let Some(meter) = work {
+            meter.charge(16)?;
+        }
         let Some((number, generation, offset)) = object_header(data, marker) else {
             continue;
         };
@@ -282,11 +331,14 @@ fn root_reference(data: &[u8]) -> Option<(u64, u16)> {
 }
 
 fn catalog_object(data: &[u8], objects: &[(u64, u16, usize)]) -> Option<(u64, u16)> {
-    let offsets: Vec<usize> = objects.iter().map(|(_, _, offset)| *offset).collect();
+    let mut offsets: Vec<usize> = objects.iter().map(|(_, _, offset)| *offset).collect();
+    // P13c: `ordered` is sorted by object number, not by offset, so sort the
+    // offsets once and binary-search the next header. The old linear `find`
+    // per object was quadratic when no /Root survived.
+    offsets.sort_unstable();
     for (number, generation, offset) in objects {
         let next = offsets
-            .iter()
-            .find(|candidate| **candidate > *offset)
+            .get(offsets.partition_point(|candidate| candidate <= offset))
             .copied()
             .unwrap_or(data.len());
         let end = next
@@ -377,6 +429,14 @@ mod tests {
             }
             Need::More => "more".to_string(),
             Need::Reject(reason) => format!("reject {reason}"),
+            Need::WorkLimit => "work_limit".to_string(),
+        }
+    }
+
+    fn repaired_key(need: Result<Need, WorkExhausted>) -> String {
+        match need {
+            Ok(need) => need_key(&need),
+            Err(WorkExhausted) => "work_limit".to_string(),
         }
     }
 
@@ -393,11 +453,12 @@ mod tests {
             "fixture must make the default and the configured budget differ"
         );
         assert_eq!(
-            need_key(&analyze_repair(
+            repaired_key(analyze_repair(
                 FileType::Png,
                 &data,
                 PdfEofMode::Smart,
-                small
+                small,
+                None
             )),
             need_key(&limited)
         );

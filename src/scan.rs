@@ -7,9 +7,10 @@ use crate::signatures::png::{
     png_chunk_header_plausible, png_first_crc_gap, png_split_chunk_crc_ok, PngCrcGap,
 };
 use crate::signatures::{
-    analyze_with_limits, base_validity_checks, build_plan, validate_deep_detail, validate_repair,
-    Analysis, FileType, Need, PdfEofMode, Status, ValidatedRepair, Validation, ValidationCheck,
-    ValidationDetail, ValidationLimits, ValidationMode, Validity,
+    analyze_with_limits, analyze_with_limits_meter, base_validity_checks, build_plan,
+    validate_deep_detail, validate_deep_detail_meter, validate_repair, Analysis, FileType, Need,
+    PdfEofMode, RepairError, Status, ValidatedRepair, Validation, ValidationCheck,
+    ValidationDetail, ValidationLimits, ValidationMode, Validity, WorkMeter,
 };
 use crate::util::{
     complement_extents, hex, human_size, merge_extents, sha256_hex, sha256_hex_with_suffix,
@@ -274,6 +275,16 @@ impl WorkCounter {
 
     fn used(&self) -> u64 {
         self.used
+    }
+
+    /// A meter over the remaining per-candidate budget (H-44).
+    fn meter(&self) -> WorkMeter {
+        WorkMeter::new(self.limit.saturating_sub(self.used))
+    }
+
+    /// Fold analyzer/validator work back into the candidate total.
+    fn absorb(&mut self, meter: &WorkMeter) {
+        self.used = self.used.saturating_add(meter.used());
     }
 }
 
@@ -2655,9 +2666,15 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
     }
     // H-21/H-04: build, revalidate, and only then expose the changed bytes.
     // A crop repair is a complete replacement; a PDF repair is still a suffix.
-    let plan = match build_plan(cand.kind, &prefix[..end], limits) {
+    let meter = work.meter();
+    let plan_result = build_plan(cand.kind, &prefix[..end], limits, Some(&meter));
+    work.absorb(&meter);
+    let plan = match plan_result {
         Ok(plan) => Some(plan),
-        Err(reason) => {
+        Err(RepairError::WorkExhausted) => {
+            return Err(work_limit_outcome(cand, work.used(), work_limit));
+        }
+        Err(RepairError::Rejected(reason)) => {
             state.reason = Some(reason);
             None
         }
@@ -2695,7 +2712,17 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                                 ));
                             }
                             test_panic_probe(cand.offset, "validate");
-                            match validate_repair(cand.kind, &rebuilt, limits, opts.pdf_eof, rows) {
+                            let meter = work.meter();
+                            let repair_result = validate_repair(
+                                cand.kind,
+                                &rebuilt,
+                                limits,
+                                opts.pdf_eof,
+                                rows,
+                                Some(&meter),
+                            );
+                            work.absorb(&meter);
+                            match repair_result {
                                 Ok(ValidatedRepair {
                                     analysis: rebuilt_analysis,
                                     detail,
@@ -2721,7 +2748,10 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                                     analysis.notes.extend(rebuilt_analysis.notes);
                                     analysis.notes.push(note);
                                 }
-                                Err(reason) => state.reason = Some(reason),
+                                Err(RepairError::WorkExhausted) => {
+                                    return Err(work_limit_outcome(cand, work.used(), work_limit));
+                                }
+                                Err(RepairError::Rejected(reason)) => state.reason = Some(reason),
                             }
                         }
                         guard.release();
@@ -2743,6 +2773,7 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
     Ok(state)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validation_detail_for(
     cand: &Candidate,
     repair: &mut RepairState,
@@ -2751,18 +2782,32 @@ fn validation_detail_for(
     end: usize,
     opts: &ScanOptions,
     limits: ValidationLimits,
-) -> ValidationDetail {
+    work: &mut WorkCounter,
+    work_limit: u64,
+) -> Result<ValidationDetail, CarveOutcome> {
     if let Some(detail) = repair.detail.take() {
-        return detail;
+        return Ok(detail);
     }
     if opts.validate == ValidationMode::Decode {
         if analysis.complete {
-            validate_deep_detail(cand.kind, &prefix[..end], analysis, limits)
+            let meter = work.meter();
+            let detail = validate_deep_detail_meter(
+                cand.kind,
+                &prefix[..end],
+                analysis,
+                limits,
+                Some(&meter),
+            );
+            work.absorb(&meter);
+            match detail {
+                Ok(detail) => Ok(detail),
+                Err(_) => Err(work_limit_outcome(cand, work.used(), work_limit)),
+            }
         } else {
-            ValidationDetail::new(
+            Ok(ValidationDetail::new(
                 Validation::Partial,
                 vec!["file is truncated; decode validation skipped".into()],
-            )
+            ))
         }
     } else if analysis.complete {
         // The PNG structural parser already recomputes every chunk CRC. A
@@ -2773,7 +2818,7 @@ fn validation_detail_for(
             .iter()
             .map(|check| check.note.clone())
             .collect();
-        ValidationDetail {
+        Ok(ValidationDetail {
             validation: if analysis.integrity_failed() {
                 Validation::Partial
             } else {
@@ -2782,9 +2827,12 @@ fn validation_detail_for(
             notes,
             checks: analysis.integrity_checks.clone(),
             validated_bytes: 0,
-        }
+        })
     } else {
-        ValidationDetail::new(Validation::Partial, vec!["file is truncated".into()])
+        Ok(ValidationDetail::new(
+            Validation::Partial,
+            vec!["file is truncated".into()],
+        ))
     }
 }
 
@@ -3035,7 +3083,20 @@ fn finalize_analyzed_candidate(ctx: AnalyzedCandidateCtx<'_>) -> Result<CarveOut
             work_limit,
         ));
     }
-    let detail = validation_detail_for(cand, &mut repair, &analysis, prefix, end, opts, limits);
+    let detail = match validation_detail_for(
+        cand,
+        &mut repair,
+        &analysis,
+        prefix,
+        end,
+        opts,
+        limits,
+        work,
+        work_limit,
+    ) {
+        Ok(detail) => detail,
+        Err(outcome) => return Ok(outcome),
+    };
     match finalize_carved(CarveFinalize {
         cand,
         analysis,
@@ -3121,13 +3182,17 @@ fn carve_one_with_scratch(
             ));
         }
         test_panic_probe(cand.offset, "analyze");
-        match analyze_with_limits(
+        let meter = work.meter();
+        let need = analyze_with_limits_meter(
             cand.kind,
             &scratch[..read_len],
             at_limit,
             opts.pdf_eof,
             limits,
-        ) {
+            Some(&meter),
+        );
+        work.absorb(&meter);
+        match need {
             Need::Analyzed(mut analysis) => {
                 let tail_trimmed_bytes =
                     match prepare_analysis(cand, &scratch[..read_len], &mut analysis, opts) {
@@ -3154,6 +3219,9 @@ fn carve_one_with_scratch(
                 }
             }
             Need::Reject(reason) => return Ok(CarveOutcome::Rejected(reason)),
+            Need::WorkLimit => {
+                return Ok(work_limit_outcome(cand, work.used(), work_limit));
+            }
         }
     }
 }
@@ -4329,14 +4397,21 @@ fn deep_validate_head(
         }
         let at_limit = buf_len >= hard_limit;
         test_panic_probe(cand.offset, "bgc_head_analyze");
-        match analyze_with_limits(
+        let meter = work.meter();
+        let need = analyze_with_limits_meter(
             cand.kind,
             &bytes[..buf_len as usize],
             at_limit,
             opts.pdf_eof,
             limits,
-        ) {
+            Some(&meter),
+        );
+        work.absorb(&meter);
+        match need {
             Need::Reject(_) => return Ok(head_probe_miss()),
+            Need::WorkLimit => {
+                return Ok(head_probe_work_limit(cand, work.used(), work_limit));
+            }
             Need::More => {
                 if at_limit {
                     return Ok(head_probe_miss());
@@ -4382,8 +4457,18 @@ fn deep_validate_head(
                 }
                 let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
                 test_panic_probe(cand.offset, "bgc_head_validate");
-                let detail =
-                    validate_deep_detail(cand.kind, &bytes[..analysis.end], &analysis, limits);
+                let meter = work.meter();
+                let detail = validate_deep_detail_meter(
+                    cand.kind,
+                    &bytes[..analysis.end],
+                    &analysis,
+                    limits,
+                    Some(&meter),
+                );
+                work.absorb(&meter);
+                let Ok(detail) = detail else {
+                    return Ok(head_probe_work_limit(cand, work.used(), work_limit));
+                };
                 let deep_valid = head_deep_valid(&detail, &analysis);
                 validated_heads.insert(digest, deep_valid);
                 return Ok(HeadProbe {
@@ -4566,10 +4651,16 @@ fn try_fragment_join(
     )
     .with_context(|| format!("cannot read B-06 tail at {}", join.tail_start))?;
 
-    let Need::Analyzed(analysis) =
-        analyze_with_limits(cand.kind, &bytes, true, opts.pdf_eof, limits)
-    else {
-        return Ok(join_none());
+    let meter = work.meter();
+    let need =
+        analyze_with_limits_meter(cand.kind, &bytes, true, opts.pdf_eof, limits, Some(&meter));
+    work.absorb(&meter);
+    let analysis = match need {
+        Need::Analyzed(analysis) => analysis,
+        Need::WorkLimit => {
+            return Ok(join_work_limit(cand, work.used(), work_limit, false));
+        }
+        _ => return Ok(join_none()),
     };
     let Some((end, used_tail)) =
         junction_analysis(&analysis, bytes.len(), tail_len, opts.min_score, head_len)
@@ -4587,7 +4678,12 @@ fn try_fragment_join(
         ));
     }
     let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
-    let detail = validate_deep_detail(cand.kind, &bytes, &analysis, limits);
+    let meter = work.meter();
+    let detail = validate_deep_detail_meter(cand.kind, &bytes, &analysis, limits, Some(&meter));
+    work.absorb(&meter);
+    let Ok(detail) = detail else {
+        return Ok(join_work_limit(cand, work.used(), work_limit, true));
+    };
     // H-29 supersedes the stage-1 PDF exception from E-1 for B-06: a stitch
     // is emitted only when the authoritative honesty label is `verified`.
     let status = analysis.status(false);
@@ -6192,7 +6288,7 @@ fn metadata_analysis_for_entry(
     let need = analyze_with_limits(kind, data, true, ctx.opts.pdf_eof, ctx.vlimits);
     let analysis = match need {
         Need::Analyzed(analysis) => analysis,
-        Need::More | Need::Reject(_) => {
+        Need::More | Need::Reject(_) | Need::WorkLimit => {
             state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
             return None;
         }

@@ -757,6 +757,99 @@ memory paragraph in §3.3 and §3.7 of `docs/REPORT.md`. The full
 tests, status green, golden 8/8, perf green, with only the allowed stale
 `dist/` skip.
 
+### Part R H-44 — linear PDF validator paths, metered loops, byte-capped E01 cache (2026-12-05)
+
+```text
+Task: H-44 — measure P12 and P13a–g/P14 first, then fix only paths slower
+      than 2.5× per doubling: PDF xref merging, `endobj`/`stream` token
+      floods, repair catalog lookup and object streams, and the E01 chunk
+      cache.
+Change: src/signatures/mod.rs (WorkMeter, WorkExhausted, Need::WorkLimit and
+        the metered analyze/validate entry points),
+        src/signatures/pdf.rs (P13a HashSet + number→index lookup when xref
+        sections are merged; P13d one first-` obj` search and `rfind` for the
+        last; P13e precompute the last `endstream`),
+        src/signatures/pdf_validate.rs (P13c sorted offsets and
+        partition_point; P13g sorted offsets per object stream and a
+        validation-wide StreamCache bounded by --max-validator-memory;
+        ValidatorAbort), src/signatures/repair.rs (RepairError and meter
+        plumbing), src/scan.rs (WorkCounter::meter/absorb; every repair,
+        B-06 and validation call site now shares the candidate's
+        --max-work-per-candidate budget; exhaustion is CARVEOUT WorkLimit,
+        which becomes WORK_LIMIT), src/image/e01.rs (byte-capped cache
+        insertion), README.md (generated test count).
+New tests: tests/regress_h44.rs — pdf_decode_scale_is_linear,
+        pdf_endobj_flood_is_linear, pdf_stream_flood_is_linear,
+        million_token_pdf_flood_ends_inside_the_work_budget,
+        pdf_corpus_need_notes_and_validity_match_the_pre_fix_baseline,
+        pdf_corpus_and_10000_mutations_match_the_pre_fix_baseline (ignored
+        release differential); src/image/e01.rs —
+        cache_keeps_eight_32k_chunks, cache_retains_one_oversized_chunk,
+        cache_evicts_a_large_chunk_before_a_small_one. The existing
+        progressive-JPEG test gained only a Need::WorkLimit panic arm.
+```
+
+**Before/after measurements.** Release binary, one fixture per run, this
+4-vCPU host, seconds. Only the paths whose doubling ratio exceeded 2.5 were
+changed; P13b was not isolated by any fixture and is unchanged.
+
+| path (C.6A shape) | N | before | after |
+|---|---|---:|---:|
+| P13a tiny stream objects, `--validate decode` | 32 k / 64 k / 128 k / 256 k | 0.425 / 1.511 / 6.275 / **27.898** | 0.047 / 0.087 / 0.159 / **0.300** |
+| P13d `endobj` flood, default structure | 50 k / 100 k / 200 k / 400 k | 2.426 / 9.817 / 39.368 / **156.051** | 0.012 / 0.017 / 0.024 / **0.039** |
+| P13e `stream` flood, default structure | 50 k / 100 k / 200 k / 400 k | 0.680 / 2.266 / 7.979 / **30.603** | 0.019 / 0.028 / 0.059 / **0.104** |
+| P13c repair catalog lookup, `--repair --validate decode` | 8 k / 16 k / 32 k / 64 k | 0.036 / 0.107 / 0.345 / 1.308 | 0.016 / 0.027 / 0.041 / 0.077 |
+| P13g object-stream lookup, `--validate decode` | 8 k / 16 k / 32 k / 64 k | 0.036 / 0.103 / 0.368 / 1.590 | 0.014 / 0.020 / 0.033 / 0.056 |
+
+The accepted 256,000-object run is 0.300 s (≤ 2 s) and time(4N)/time(N) is
+3.4–3.5; P13d/P13e at 400,000 are 0.039 / 0.104 s (≤ 2 s) with 4N/N ratios
+3.3 and 5.5; P13c and P13g are 4.8 and 4.0. All are ≤ 6. P13f (512 / 1,024 /
+2,048 xref entries) measured 0.238 / 0.560 / 0.994 s and P14 repeated JPEG
+(50 / 100 / 200 candidates) 2.587 / 5.123 / 10.380 s and PNG (25 / 50 / 100)
+0.308 / 0.563 / 1.163 s; every doubling is below 2.5×, so both were
+documented and left unchanged.
+
+**Work budget.** `WorkMeter` charges the analyzer token scans, validator
+loops, decoded object-stream bytes and repair revalidation to the same
+`--max-work-per-candidate` counter that already covered read retries.
+A 1,000,000-token `endobj` PDF completes in **0.087 s** with the default
+budget (stream flood: 0.239 s), and with `--max-work-per-candidate 4M` it ends
+in **0.036 s** (stream: 0.025 s) with exit 3 and
+`warning[WORK_LIMIT]: 1 candidate(s) exceeded --max-work-per-candidate
+4194304 bytes`; the partial report has no file and is not
+`nondeterministic_stop`. The test checks both the low-budget warning and that
+the default budget still matches `bytes_scanned` to the image size.
+
+**E01 cache.** The chunk cache is now capped at 256 KiB as well as eight
+chunks; a chunk larger than the cap is retained alone. Real 32 KiB chunks
+keep the historical working set and read shape: 64 MiB JPEG-filled image,
+t1 2.586 → **2.543 s**, 4,168 KiB peak, 4,106 `pread64` calls / 134,245,377
+bytes with p50/p90/max 32,772 bytes; t4 1.029 → **0.889 s**, 4,176 KiB (the
+read count varies 7,834–7,950 with scheduling, unchanged from before). With
+4 MiB chunks the cache no longer retains 8 × 4 MiB: t1 0.485 → **0.350 s**
+and 57,656 → **24,860 KiB**; t1 with `--max-memory 16M` 57,540 → **24,820
+KiB**; t4 with 16M 104,620 → **72,036 KiB**.
+
+**Differential and fuzz evidence.** The temporary differential harness
+canonicalised `Need`, notes, checks and validity over the ten Appendix-C PDFs
+(both `at_limit` values), the A.5 PDFs and 10,000 seeded mutations. Pre-fix
+and post-fix outputs are byte-identical: `cases=10020 bytes=9023050
+digest=ba5431361965f1f7e9d8ed6dd146fcd23a5c957eb2a6daddb1afae7223f34cf5`.
+The fast regression pins the corpus part as `1b454dc7…af63f5607`, and the
+ignored release test pins the full 10,000-mutation digest. The PDF, JPEG and
+PNG fuzz targets each ran 60 s with no crash (logs under
+`bench/results/fuzz/`); the fuzz corpus is not committed. A dedicated
+`scripts/perf_gate.py --carvex target/release/carvex` run measured `s9_4m`
+**0.553×** and `rand64m` **0.971×** of the committed baselines, both inside
+the 10 % bound. The final `gate.sh` run also reports `PERF GREEN` (`s9_4m`
+0.511×; its non-strict `rand64m` line reads 1.445× on a 29 ms median, the same
+tiny-median scheduling observation recorded for H-41/H-42).
+
+The decision is D-94 in `docs/DECISIONS.md`; the report text is §3.4 of
+`docs/REPORT.md`. The full `scripts/gate.sh` run exits 0 (`GATE GREEN`): 259
+tests, G9 55 options / 259 tests, status green, golden 8/8, perf green, with
+only the allowed stale `dist/` skip.
+
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
 The external revision for `fb97875` was copied verbatim to

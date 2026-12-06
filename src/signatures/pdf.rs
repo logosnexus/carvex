@@ -1,5 +1,5 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-use super::{jpeg, Analysis, Need, PdfEofMode, ValidationLimits};
+use super::{jpeg, Analysis, Need, PdfEofMode, ValidationLimits, WorkExhausted, WorkMeter};
 
 const EOF_SUFFIX: &[u8] = b"\n%%EOF\n";
 
@@ -30,6 +30,18 @@ pub fn analyze_with_limits(
     at_limit: bool,
     mode: PdfEofMode,
     limits: ValidationLimits,
+) -> Need {
+    analyze_with_meter(data, at_limit, mode, limits, None)
+}
+
+/// H-44: analyzer variant that charges its token loops to the per-candidate
+/// work budget. Without a meter the historical output is unchanged.
+pub(super) fn analyze_with_meter(
+    data: &[u8],
+    at_limit: bool,
+    mode: PdfEofMode,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
 ) -> Need {
     if data.len() < 8 {
         return if at_limit {
@@ -66,12 +78,17 @@ pub fn analyze_with_limits(
         };
     }
 
-    let eofs = find_eofs(data.get(..search_end).unwrap_or(data));
+    let Ok(eofs) = find_eofs(data.get(..search_end).unwrap_or(data), work) else {
+        return Need::WorkLimit;
+    };
     if eofs.is_empty() {
         if !at_limit && boundaries.is_empty() {
             return Need::More;
         }
-        let (end, bound_note) = conservative_truncated_end(data, search_end, limits);
+        let Ok((end, bound_note)) = conservative_truncated_end(data, search_end, limits, work)
+        else {
+            return Need::WorkLimit;
+        };
         let mut need = truncated(
             end,
             true,
@@ -254,11 +271,18 @@ fn looks_like_more_revision(tail: &[u8]) -> bool {
         .any(|needle| memchr::memmem::find(window, needle).is_some())
 }
 
-fn find_eofs(data: &[u8]) -> Vec<EofCandidate> {
+fn find_eofs(data: &[u8], work: Option<&WorkMeter>) -> Result<Vec<EofCandidate>, WorkExhausted> {
+    let charge = |bytes: u64| -> Result<(), WorkExhausted> {
+        match work {
+            Some(meter) => meter.charge(bytes),
+            None => Ok(()),
+        }
+    };
     // Precompute once: " obj" offsets and first /Root position. This keeps the
     // per-EOF work O(log N) instead of rescanning the whole prefix (H-07/X04).
     let mut obj_offsets: Vec<usize> = Vec::new();
     for p in memchr::memmem::find_iter(data, b" obj") {
+        charge(16)?;
         obj_offsets.push(p);
         if obj_offsets.len() >= 2_000_000 {
             break;
@@ -268,6 +292,7 @@ fn find_eofs(data: &[u8]) -> Vec<EofCandidate> {
 
     let mut eofs = Vec::new();
     for p in memchr::memmem::find_iter(data, b"%%EOF") {
+        charge(16)?;
         if p < 8 {
             continue;
         }
@@ -295,7 +320,7 @@ fn find_eofs(data: &[u8]) -> Vec<EofCandidate> {
             break;
         }
     }
-    eofs
+    Ok(eofs)
 }
 
 /// True when the buffer tail is a fill pattern the generic carve trimmer will
@@ -334,17 +359,28 @@ fn conservative_truncated_end(
     data: &[u8],
     search_end: usize,
     limits: ValidationLimits,
-) -> (usize, Option<String>) {
+    work: Option<&WorkMeter>,
+) -> Result<(usize, Option<String>), WorkExhausted> {
+    let charge = |bytes: u64| -> Result<(), WorkExhausted> {
+        match work {
+            Some(meter) => meter.charge(bytes),
+            None => Ok(()),
+        }
+    };
     let prefix = data.get(..search_end).unwrap_or(data);
     // A long zero/FF fill after the cut is removed by the generic O(tail)
     // trimmer in `carve_one`. Letting it see the whole buffer keeps zero-padded
     // cuts byte-identical (S-REPAIR PDF and S-TAIL zero rows) while random or
     // text padding still gets the conservative structural end below.
     if padding_after_cut_is_trim_only(prefix) {
-        return (search_end, None);
+        return Ok((search_end, None));
     }
+    // P13d: find the first " obj" once. Re-searching the whole prefix for
+    // every `endobj` token was quadratic on a token flood.
+    let first_obj = memchr::memmem::find(prefix, b" obj");
     let mut end = 0usize;
     for pos in memchr::memmem::find_iter(prefix, b"endobj") {
+        charge(b"endobj".len() as u64)?;
         let mut candidate = pos.saturating_add(b"endobj".len());
         // The line terminator belongs to the object, not to the padding that
         // follows a cut. Take at most one line ending so a padded stream is
@@ -355,15 +391,17 @@ fn conservative_truncated_end(
         if prefix.get(candidate) == Some(&b'\n') {
             candidate += 1;
         }
+        // The original search was over `prefix[..pos]`, so the whole token
+        // must start before `pos`.
         if candidate <= search_end
-            && memchr::memmem::find(prefix.get(..pos).unwrap_or(&[]), b" obj").is_some()
+            && first_obj.is_some_and(|first| first.saturating_add(b" obj".len()) <= pos)
         {
             end = candidate;
         }
     }
 
     let mut bound_note = None;
-    if let Some((stream_start, stream, filter)) = last_open_stream(prefix, search_end) {
+    if let Some((stream_start, stream, filter)) = last_open_stream(prefix, search_end, work)? {
         let consumed = match filter {
             StreamFilter::Flate => super::zlib_prefix(&[stream], limits.max_validator_memory)
                 .map(|(_, consumed)| consumed),
@@ -394,13 +432,14 @@ fn conservative_truncated_end(
     if end < 8 {
         end = 8.min(prefix.len());
     }
-    for pos in memchr::memmem::find_iter(prefix, b" obj") {
+    if let Some(pos) = memchr::memmem::rfind(prefix, b" obj") {
+        charge(b" obj".len() as u64)?;
         let candidate = pos.saturating_add(b" obj".len());
         if candidate > end && candidate <= search_end {
             end = candidate;
         }
     }
-    (end, bound_note)
+    Ok((end, bound_note))
 }
 
 #[derive(Clone, Copy)]
@@ -420,16 +459,39 @@ impl StreamFilter {
     }
 }
 
+/// An open `stream` keyword: payload start, bounded payload and declared
+/// filter (H-44/P13e).
+type OpenStream<'a> = Option<(usize, &'a [u8], StreamFilter)>;
+
 /// Last `stream` keyword that has no `endstream` after it. Returns the payload
 /// start, the bounded slice ending at `search_end` and its declared filter.
-fn last_open_stream(prefix: &[u8], search_end: usize) -> Option<(usize, &[u8], StreamFilter)> {
+///
+/// P13e: the last `endstream` position is computed once instead of rescanning
+/// the rest of the file for every `stream` token (quadratic on a token flood).
+fn last_open_stream<'a>(
+    prefix: &'a [u8],
+    search_end: usize,
+    work: Option<&WorkMeter>,
+) -> Result<OpenStream<'a>, WorkExhausted> {
+    let charge = |bytes: u64| -> Result<(), WorkExhausted> {
+        match work {
+            Some(meter) => meter.charge(bytes),
+            None => Ok(()),
+        }
+    };
+    let region = prefix.get(..search_end).unwrap_or(prefix);
+    let last_endstream = memchr::memmem::rfind(region, b"endstream");
     let mut found = None;
-    for pos in memchr::memmem::find_iter(prefix, b"stream") {
+    for pos in memchr::memmem::find_iter(region, b"stream") {
+        charge(b"stream".len() as u64)?;
         if pos >= 3 && prefix.get(pos - 3..pos) == Some(b"end".as_slice()) {
             continue;
         }
         let after = pos.saturating_add(b"stream".len());
         if after > search_end {
+            continue;
+        }
+        if last_endstream.is_some_and(|endstream| endstream >= after) {
             continue;
         }
         let dict_start = pos.saturating_sub(512);
@@ -441,11 +503,6 @@ fn last_open_stream(prefix: &[u8], search_end: usize) -> Option<(usize, &[u8], S
         } else {
             StreamFilter::Other
         };
-        if memchr::memmem::find(prefix.get(after..search_end).unwrap_or(&[]), b"endstream")
-            .is_some()
-        {
-            continue;
-        }
         let mut start = after;
         if prefix.get(start) == Some(&b'\r') {
             start += 1;
@@ -455,7 +512,7 @@ fn last_open_stream(prefix: &[u8], search_end: usize) -> Option<(usize, &[u8], S
         }
         found = Some((start, prefix.get(start..search_end).unwrap_or(&[]), filter));
     }
-    found
+    Ok(found)
 }
 
 fn truncated(end: usize, at_limit: bool, prefix: &[u8], version: &str, why: &str) -> Need {
