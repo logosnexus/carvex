@@ -5,7 +5,6 @@ const EOF_SUFFIX: &[u8] = b"\n%%EOF\n";
 
 #[derive(Debug)]
 struct EofCandidate {
-    marker_pos: usize,
     end: usize,
     startxref: Option<u64>,
     xref_target: bool,
@@ -197,7 +196,6 @@ fn complete_analysis(
     } else {
         notes.push("no startxref before selected %%EOF".into());
     }
-    let _ = chosen.marker_pos;
     Need::Analyzed(Analysis {
         end: chosen.end,
         complete: true,
@@ -309,7 +307,6 @@ fn find_eofs(data: &[u8], work: Option<&WorkMeter>) -> Result<Vec<EofCandidate>,
         let objects = obj_offsets.partition_point(|&off| off < end) as u32;
         let has_root = first_root.is_some_and(|r| r < end);
         eofs.push(EofCandidate {
-            marker_pos: p,
             end,
             startxref,
             xref_target,

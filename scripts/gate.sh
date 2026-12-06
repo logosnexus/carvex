@@ -24,6 +24,19 @@ cargo clippy --all-targets --all-features --locked -- -D warnings
 echo "== clippy size and argument limits (H-22) =="
 cargo clippy --lib --locked -- -D clippy::too_many_lines -D clippy::too_many_arguments
 
+# A10/H-45: numeric-cast lints are advisory until the staged cleanup of
+# pre-Part-R code is complete (D-95). They must never fail the gate, and the
+# count is printed so a regression is visible in the log.
+echo "== clippy numeric casts (A10, advisory) =="
+cast_log="$(mktemp)"
+cargo clippy --all-targets --all-features --locked --message-format=short -- \
+    -W clippy::cast_possible_truncation \
+    -W clippy::cast_sign_loss \
+    -W clippy::cast_possible_wrap >"$cast_log" 2>&1 || true
+cast_count="$(grep -cE 'warning: casting|warning: casting between' "$cast_log" || true)"
+echo "A10 ADVISORY: ${cast_count:-0} numeric cast warning(s); not gated"
+rm -f "$cast_log"
+
 echo "== tests =="
 cargo test --all-features --locked
 

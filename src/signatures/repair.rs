@@ -444,7 +444,11 @@ mod tests {
     fn repair_revalidation_uses_the_configured_validator_budget() {
         let data = truncated_png(1000);
         let small = ValidationLimits::new(256);
-        let default = super::super::analyze(FileType::Png, &data, true, PdfEofMode::Smart);
+        let default = super::super::analyze(
+            FileType::Png,
+            &data,
+            super::super::AnalyzeOptions::new(true, PdfEofMode::Smart),
+        );
         let limited =
             super::super::analyze_with_limits(FileType::Png, &data, true, PdfEofMode::Smart, small);
         assert_ne!(
