@@ -15,6 +15,7 @@ fn progressive() -> (Vec<u8>, Analysis) {
         Need::Analyzed(analysis) => analysis,
         Need::More => panic!("progressive fixture requested more data"),
         Need::Reject(note) => panic!("progressive fixture rejected: {note}"),
+        Need::WorkLimit => panic!("progressive fixture exhausted a work budget it was never given"),
     };
     (data, analysis)
 }

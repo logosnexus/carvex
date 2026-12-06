@@ -15,11 +15,12 @@ pub mod png;
 mod repair;
 mod repair_image;
 
-pub(crate) use repair::{build_plan, validate as validate_repair, ValidatedRepair};
+pub(crate) use repair::{build_plan, validate as validate_repair, RepairError, ValidatedRepair};
 
 use clap::ValueEnum;
 use flate2::{Decompress, FlushDecompress, Status as InflateStatus};
 use serde::Serialize;
+use std::cell::Cell;
 use std::fmt;
 
 /// Default upper bound on the decompressed size accepted by PNG decode
@@ -446,6 +447,62 @@ pub enum Need {
     More,
     /// The header matched but the structure is invalid (false positive).
     Reject(String),
+    /// The parser exhausted the per-candidate work budget (H-44). This is not
+    /// a verdict on the candidate: the scanner reports `WORK_LIMIT` and exit 3.
+    WorkLimit,
+}
+
+/// Per-candidate analyzer/validator work budget (H-44).
+///
+/// The scanner owns the authoritative counter (`WorkCounter`); a meter is a
+/// view over the remaining budget handed to one analyzer/validator call. The
+/// counter is absorbed back after the call, so nested loops share the same
+/// per-candidate total. `Cell` keeps the plumbing free of `&mut` threading;
+/// analyzers run on one candidate per thread.
+#[derive(Debug)]
+pub struct WorkMeter {
+    limit: u64,
+    used: Cell<u64>,
+}
+
+/// The work budget was exhausted before the loop could finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkExhausted;
+
+impl WorkMeter {
+    /// Create a meter for `limit` bytes of work.
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: Cell::new(0),
+        }
+    }
+
+    /// Charge `bytes`; `Err` means the per-candidate budget is exhausted.
+    pub fn charge(&self, bytes: u64) -> Result<(), WorkExhausted> {
+        match self.used.get().checked_add(bytes) {
+            Some(next) if next <= self.limit => {
+                self.used.set(next);
+                Ok(())
+            }
+            _ => Err(WorkExhausted),
+        }
+    }
+
+    /// Charge a slice length.
+    pub fn charge_len(&self, bytes: usize) -> Result<(), WorkExhausted> {
+        self.charge(bytes as u64)
+    }
+
+    /// Bytes charged so far.
+    pub fn used(&self) -> u64 {
+        self.used.get()
+    }
+
+    /// Total budget.
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
 }
 
 /// Dispatch to the validator for `kind` with the default decode budget.
@@ -461,10 +518,23 @@ pub fn analyze_with_limits(
     pdf_mode: PdfEofMode,
     limits: ValidationLimits,
 ) -> Need {
+    analyze_with_limits_meter(kind, data, at_limit, pdf_mode, limits, None)
+}
+
+/// Analyzer entry point with an optional per-candidate work meter (H-44).
+/// Without a meter the historical behaviour is unchanged.
+pub(crate) fn analyze_with_limits_meter(
+    kind: FileType,
+    data: &[u8],
+    at_limit: bool,
+    pdf_mode: PdfEofMode,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+) -> Need {
     match kind {
         FileType::Jpeg => jpeg::analyze(data, at_limit),
         FileType::Png => png::analyze_with_limits(data, at_limit, limits),
-        FileType::Pdf => pdf::analyze_with_limits(data, at_limit, pdf_mode, limits),
+        FileType::Pdf => pdf::analyze_with_meter(data, at_limit, pdf_mode, limits, work),
     }
 }
 
@@ -645,10 +715,27 @@ pub fn validate_deep_detail(
     analysis: &Analysis,
     limits: ValidationLimits,
 ) -> ValidationDetail {
+    validate_deep_detail_meter(kind, data, analysis, limits, None).unwrap_or_else(|_| {
+        ValidationDetail::new(
+            Validation::Partial,
+            vec!["validator work budget exhausted".into()],
+        )
+    })
+}
+
+/// Detailed decode validation with an optional per-candidate work meter
+/// (H-44). `Err` means the work budget, not the evidence, ended the check.
+pub(crate) fn validate_deep_detail_meter(
+    kind: FileType,
+    data: &[u8],
+    analysis: &Analysis,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+) -> Result<ValidationDetail, WorkExhausted> {
     match kind {
-        FileType::Jpeg => validate_jpeg_detail(data, analysis, limits),
-        FileType::Png => validate_png_detail(data, analysis, limits),
-        FileType::Pdf => validate_pdf_detail(data, analysis, limits),
+        FileType::Jpeg => Ok(validate_jpeg_detail(data, analysis, limits)),
+        FileType::Png => Ok(validate_png_detail(data, analysis, limits)),
+        FileType::Pdf => pdf_validate::validate_meter(data, analysis, limits, work),
     }
 }
 
@@ -1267,22 +1354,16 @@ impl PngRowCursor {
     }
 }
 
-fn validate_pdf_detail(
-    data: &[u8],
-    analysis: &Analysis,
-    limits: ValidationLimits,
-) -> ValidationDetail {
-    pdf_validate::validate(data, analysis, limits)
-}
-
 /// H-04 R2: PDF repairs additionally require a readable page in the rebuilt
-/// document; ordinary decode validation remains purely structural.
-pub(crate) fn validate_pdf_repair_detail(
+/// document; ordinary decode validation remains purely structural. H-44 adds
+/// the candidate's work meter.
+pub(crate) fn validate_pdf_repair_detail_meter(
     data: &[u8],
     analysis: &Analysis,
     limits: ValidationLimits,
-) -> ValidationDetail {
-    pdf_validate::validate_for_repair(data, analysis, limits)
+    work: Option<&WorkMeter>,
+) -> Result<ValidationDetail, WorkExhausted> {
+    pdf_validate::validate_for_repair_meter(data, analysis, limits, work)
 }
 
 fn expected_png_raw_size(

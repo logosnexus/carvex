@@ -21,6 +21,10 @@ use std::sync::{Arc, Mutex};
 const EWF_MAGIC: &[u8] = b"EVF\x09\x0d\x0a\xff\x00";
 const LVF_MAGIC: &[u8] = b"LVF\x09\x0d\x0a\xff\x00";
 const CACHE_CHUNKS: usize = 8;
+/// P12/H-44: the chunk cache is also capped by retained bytes, so a large
+/// declared chunk cannot pin 8 × 64 MiB outside `--max-memory` accounting.
+/// 256 KiB keeps the historical 8 × 32 KiB working set unchanged.
+const CACHE_BYTES: usize = 256 * 1024;
 /// Hard cap on a declared EWF chunk (H-11).  Real images use 32 KiB or 64 KiB.
 const MAX_EWF_CHUNK: u64 = 64 * 1024 * 1024;
 
@@ -37,6 +41,38 @@ struct ChunkRef {
 struct Cache {
     order: VecDeque<usize>,
     data: HashMap<usize, Arc<Vec<u8>>>,
+    /// Sum of `data` value lengths, so eviction can enforce a byte cap.
+    bytes: usize,
+}
+
+impl Cache {
+    /// P12/H-44: evict while the cache would exceed either the chunk count or
+    /// the byte cap, then always retain the new chunk. A chunk larger than the
+    /// byte cap is therefore held alone instead of evicting itself in a loop.
+    fn insert(&mut self, index: usize, data: Arc<Vec<u8>>) {
+        let len = data.len();
+        while !self.order.is_empty() {
+            let incoming = if self.data.contains_key(&index) {
+                0
+            } else {
+                len
+            };
+            let fits = self.order.len() < CACHE_CHUNKS
+                && self.bytes.saturating_add(incoming) <= CACHE_BYTES;
+            if fits {
+                break;
+            }
+            if let Some(old) = self.order.pop_front() {
+                if let Some(removed) = self.data.remove(&old) {
+                    self.bytes = self.bytes.saturating_sub(removed.len());
+                }
+            }
+        }
+        if self.data.insert(index, data).is_none() {
+            self.bytes = self.bytes.saturating_add(len);
+        }
+        self.order.push_back(index);
+    }
 }
 
 /// A read-only, multi-segment EWF-E01 image.
@@ -206,13 +242,7 @@ impl E01Image {
             .cache
             .lock()
             .map_err(|_| anyhow::anyhow!("EWF chunk cache is poisoned"))?;
-        if cache.data.len() >= CACHE_CHUNKS {
-            if let Some(old) = cache.order.pop_front() {
-                cache.data.remove(&old);
-            }
-        }
-        cache.order.push_back(index);
-        cache.data.insert(index, Arc::clone(&data));
+        cache.insert(index, Arc::clone(&data));
         Ok(data)
     }
 
@@ -633,4 +663,56 @@ fn base36_encode(value: u32) -> Result<String> {
         .get((value % 36) as usize)
         .context("EWF segment number digit out of range")?;
     Ok(format!("{}{}", high as char, low as char))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(len: usize) -> Arc<Vec<u8>> {
+        Arc::new(vec![0u8; len])
+    }
+
+    #[test]
+    fn cache_keeps_eight_32k_chunks() {
+        // P12/H-44: real E01 chunks are 32 KiB, so the historical working set
+        // (8 chunks, 256 KiB) must be unchanged by the byte cap.
+        let mut cache = Cache::default();
+        for index in 0..CACHE_CHUNKS {
+            cache.insert(index, chunk(32 * 1024));
+        }
+        assert_eq!(cache.order.len(), CACHE_CHUNKS);
+        assert_eq!(cache.data.len(), CACHE_CHUNKS);
+        assert_eq!(cache.bytes, CACHE_BYTES);
+        cache.insert(CACHE_CHUNKS, chunk(32 * 1024));
+        assert_eq!(cache.order.len(), CACHE_CHUNKS);
+        assert_eq!(cache.data.len(), CACHE_CHUNKS);
+        assert!(!cache.data.contains_key(&0), "oldest chunk must be evicted");
+        assert_eq!(cache.bytes, CACHE_BYTES);
+    }
+
+    #[test]
+    fn cache_retains_one_oversized_chunk() {
+        // P12/H-44: 8 x 64 MiB was the review's worst case. A chunk larger
+        // than the byte cap is retained alone, never in an eviction loop.
+        let mut cache = Cache::default();
+        cache.insert(0, chunk(4 * 1024 * 1024));
+        assert_eq!(cache.order.len(), 1);
+        assert!(cache.data.contains_key(&0));
+        assert_eq!(cache.bytes, 4 * 1024 * 1024);
+        cache.insert(1, chunk(4 * 1024 * 1024));
+        assert_eq!(cache.order.len(), 1);
+        assert!(cache.data.contains_key(&1));
+        assert_eq!(cache.bytes, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn cache_evicts_a_large_chunk_before_a_small_one() {
+        let mut cache = Cache::default();
+        cache.insert(0, chunk(4 * 1024 * 1024));
+        cache.insert(1, chunk(32 * 1024));
+        assert!(!cache.data.contains_key(&0));
+        assert!(cache.data.contains_key(&1));
+        assert_eq!(cache.bytes, 32 * 1024);
+    }
 }

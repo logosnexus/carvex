@@ -2236,3 +2236,71 @@ decision, and the consequences.
   250 tests, G9 55 options / 250 tests, status green, golden 8/8, perf green,
   and the only skip is the allowed stale `dist/` item. `tests/memory_budget.rs`
   is unchanged and its 4 tests pass.
+
+## D-94. Linear PDF validator passes, a metered work budget and a byte-capped E01 cache (H-44, 2026-12-05)
+
+- **Context:** review-v6 P13a–g named quadratic PDF/PNG repair-validator paths
+  and P12 the E01 chunk cache. Only P13a and (on run A) P13d/P13e had been
+  reproduced; P13b/P13c/P13f/P13g and P14 were static or unmeasured, and the
+  A.5 row 18 contradicted run B on the token floods. H-44 therefore measured
+  first on the `3687895` tree (release, this 4-vCPU host) with N, 2N, 4N
+  fixtures: `--validate decode` on tiny stream objects (P13a), `--repair
+  --validate decode` without `/Root` (P13c), an object-stream-heavy PDF
+  (P13g), cut PDFs with `endobj` / `stream` floods (P13d/P13e), a many-object
+  one-xref-section PDF (P13f), repeated PNG/JPEG candidates (P14), and E01
+  images with 32 KiB and 4 MiB chunks (P12). Only paths above 2.5× per
+  doubling were changed.
+- **Decision:** (1) Add `WorkMeter`/`WorkExhausted` and `Need::WorkLimit` to
+  the signature layer. The scanner's existing `WorkCounter` hands each
+  analyzer/validator a meter over the remaining `--max-work-per-candidate`
+  budget and absorbs the used bytes afterwards, so read retries, analyzer
+  token loops and validator loops share one per-candidate total. Exhaustion is
+  `CARVEOUT WorkLimit`, which already becomes the coded `WORK_LIMIT` warning,
+  a partial report and exit 3. (2) P13a merges xref sections through a
+  `HashSet` plus a number→index `HashMap`; P13d precomputes the first ` obj`
+  once and uses `rfind` for the final one; P13e precomputes the last
+  `endstream`; P13c sorts the object offsets once and binary-searches the next
+  header with `partition_point`; P13g sorts one offset list per object stream
+  and adds a validation-wide `StreamCache` bounded by
+  `--max-validator-memory`, charging decoded stream bytes to the work meter
+  and counting the decoded+parsed footprint against the cache bound.
+  (3) P12 caps the E01 cache at 256 KiB *and* at
+  eight chunks: evict while a new chunk would exceed either cap, then always
+  insert the new chunk. Eight 32 KiB chunks retain the historical working set;
+  a chunk larger than 256 KiB is retained alone. (4) P13f and P14 are
+  documented as measured linear/acceptable and are not changed; P13b was not
+  isolated by any fixture and is unchanged.
+- **Evidence:** release, seconds per N. P13a decode: **0.047 / 0.087 / 0.159 /
+  0.300** at 32 k/64 k/128 k/256 k (before **0.425 / 1.511 / 6.275 /
+  27.898**), so the acceptance 256 k ≤ 2 s holds and time(4N)/time(N) is
+  3.4–3.5. P13d `endobj`: **0.012 / 0.017 / 0.024 / 0.039** at 50 k…400 k
+  (before **2.426 / 9.817 / 39.368 / 156.051**). P13e `stream`: **0.019 /
+  0.028 / 0.059 / 0.104** (before **0.680 / 2.266 / 7.979 / 30.603**).
+  P13c repair-catalog: **0.016 / 0.027 / 0.041 / 0.077** at 8 k…64 k (before
+  **0.036 / 0.107 / 0.345 / 1.308**). P13g object streams: **0.014 / 0.020 /
+  0.033 / 0.056** (before **0.036 / 0.103 / 0.368 / 1.590**). P13f (512 /
+  1,024 / 2,048 objects) 0.238 / 0.560 / 0.994 s and P14 repeated JPEG
+  2.587 / 5.123 / 10.380 s and PNG 0.308 / 0.563 / 1.163 s at 1×/2×/4× are
+  linear, so both stay as they are. A 1 M-token `endobj` PDF with the default
+  budget completes in 0.087 s; with `--max-work-per-candidate 4M` the same
+  input ends in 0.036 s with `WORK_LIMIT` and exit 3 (stream: 0.239 s; 0.025 s
+  and exit 3). E01 64 MiB JPEG-filled image: 32 KiB chunks keep p50/p90/max
+  32,772-byte reads and the same read count/bytes and peak RSS
+  (t1 2.586→2.543 s, 4,168 KiB; t4 1.029→0.889 s, 4,176 KiB). With 4 MiB
+  chunks the cache no longer retains 8 × 4 MiB: t1 0.485→0.350 s and
+  57,656→24,860 KiB; t1 with `--max-memory 16M` 57,540→24,820 KiB; t4 with
+  16M 104,620→72,036 KiB. The differential digest over the ten Appendix-C PDFs
+  (both `at_limit` values), the A.5 corpus and 10,000 seeded mutations is
+  byte-identical before/after: `cases=10020 bytes=9023050 digest=ba5431…34cf5`.
+  `tests/regress_h44.rs` pins the corpus part of that oracle and the three
+  time(4N)/time(N) ≤ 6 families; `src/image/e01.rs` pins the cache cases. The
+  PDF, JPEG and PNG fuzz targets each ran 60 s with no crash; the full
+  `gate.sh` run repeats every target for 60 s.
+- **Non-decisions:** no sharding or output-layout change; `--sync each` and
+  `--sync none` stay selectable; no threshold, baseline, metric or existing
+  test was changed; P13b is not isolated and P13f/P14 are not optimised; the 10⁶-token flood with the
+  default 256 MiB budget is not forced to warn (it completes, and the low
+  budget shows the warning path). Q15/Q17 (H-36) and Q5/Q8/Q9 remain open.
+- **Gate:** the full `scripts/gate.sh` run on this tree exits 0 (`GATE GREEN`):
+  259 tests, G9 55 options / 259 tests, status green, golden 8/8, perf green,
+  and the only skip is the allowed stale `dist/` item.
