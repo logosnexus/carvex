@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::io::{
     open_image_with_options, sha256_source, FreeStreamSource, InputFormat, OnReadError,
@@ -915,7 +917,9 @@ fn write_abort_partial_report(spec: AbortReportSpec<'_, '_>) -> Result<()> {
     if args.on_read_error != OnReadError::Abort || unreadable_regions.is_empty() {
         return Ok(());
     }
-    let first = &unreadable_regions[0];
+    let Some(first) = unreadable_regions.first() else {
+        return Ok(());
+    };
     let reason = first.detail.as_deref().unwrap_or(&first.reason);
     warnings.push(Warning::new(
         "READ_ABORTED",
