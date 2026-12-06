@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -24,8 +26,8 @@ pub fn hex(data: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(data.len() * 2);
     for b in data {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0f) as usize] as char);
+        s.push(HEX.get((b >> 4) as usize).copied().unwrap_or(b'0') as char);
+        s.push(HEX.get((b & 0x0f) as usize).copied().unwrap_or(b'0') as char);
     }
     s
 }
@@ -42,12 +44,13 @@ pub fn human_size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
+    let unit = UNITS.get(i).copied().unwrap_or("B");
     if v >= 100.0 {
-        format!("{v:.0} {}", UNITS[i])
+        format!("{v:.0} {unit}")
     } else if v >= 10.0 {
-        format!("{v:.1} {}", UNITS[i])
+        format!("{v:.1} {unit}")
     } else {
-        format!("{v:.2} {}", UNITS[i])
+        format!("{v:.2} {unit}")
     }
 }
 
@@ -213,6 +216,7 @@ impl Extent {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
