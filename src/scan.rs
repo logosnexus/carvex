@@ -1,3 +1,5 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
 use crate::fs::{
     self as fsx, FsInfo, MetadataLimits, MetadataPieceKind, MetadataReads, VolumeCtx,
     DEFAULT_METADATA_LIMITS,
@@ -2484,7 +2486,7 @@ fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
             let Some(v) = buf.get(rel + 5..rel + 8) else {
                 return false;
             };
-            v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit()
+            matches!(v, [a, b, c] if a.is_ascii_digit() && *b == b'.' && c.is_ascii_digit())
         }
         FileType::Png => true,
     }
@@ -2564,7 +2566,10 @@ fn prepare_analysis(
     }
     let mut tail_trimmed_bytes = 0;
     if !analysis.complete {
-        let (trimmed, notes) = trim_incomplete_tail(&prefix[..analysis.end]);
+        let Some(carved) = prefix.get(..analysis.end) else {
+            return Err(CarveOutcome::Rejected("invalid carved length".into()));
+        };
+        let (trimmed, notes) = trim_incomplete_tail(carved);
         if trimmed < analysis.end {
             tail_trimmed_bytes = (analysis.end - trimmed) as u64;
             analysis.notes.extend(notes);
@@ -2660,6 +2665,9 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
         work_limit,
         attempted,
     } = ctx;
+    let Some(prefix) = prefix.get(..end) else {
+        return Err(CarveOutcome::Rejected("invalid carved length".into()));
+    };
     let mut state = RepairState::new(attempted);
     if !attempted {
         return Ok(state);
@@ -2667,7 +2675,7 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
     // H-21/H-04: build, revalidate, and only then expose the changed bytes.
     // A crop repair is a complete replacement; a PDF repair is still a suffix.
     let meter = work.meter();
-    let plan_result = build_plan(cand.kind, &prefix[..end], limits, Some(&meter));
+    let plan_result = build_plan(cand.kind, prefix, limits, Some(&meter));
     work.absorb(&meter);
     let plan = match plan_result {
         Ok(plan) => Some(plan),
@@ -2701,7 +2709,7 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                             if has_replacement {
                                 rebuilt = replacement.unwrap_or_default();
                             } else {
-                                rebuilt.extend_from_slice(&prefix[..end]);
+                                rebuilt.extend_from_slice(prefix);
                                 rebuilt.extend_from_slice(&suffix);
                             }
                             if !work.add(rebuilt_len as u64) {
@@ -2738,7 +2746,7 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                                     state.total_rows = rows.map(|(_, total)| total);
                                     state.detail = Some(detail);
                                     state.note = Some(note.clone());
-                                    state.sha256_original = Some(sha256_hex(&prefix[..end]));
+                                    state.sha256_original = Some(sha256_hex(prefix));
                                     // Keep the original score and provenance
                                     // notes; only the footer status becomes
                                     // complete after revalidation. §9 Q13:
@@ -2788,16 +2796,14 @@ fn validation_detail_for(
     if let Some(detail) = repair.detail.take() {
         return Ok(detail);
     }
+    let Some(prefix) = prefix.get(..end) else {
+        return Err(CarveOutcome::Rejected("invalid carved length".into()));
+    };
     if opts.validate == ValidationMode::Decode {
         if analysis.complete {
             let meter = work.meter();
-            let detail = validate_deep_detail_meter(
-                cand.kind,
-                &prefix[..end],
-                analysis,
-                limits,
-                Some(&meter),
-            );
+            let detail =
+                validate_deep_detail_meter(cand.kind, prefix, analysis, limits, Some(&meter));
             work.absorb(&meter);
             match detail {
                 Ok(detail) => Ok(detail),
@@ -2862,6 +2868,9 @@ fn finalize_carved(ctx: CarveFinalize<'_>) -> Result<CarvedData, CarveOutcome> {
         tail_trimmed_bytes,
         opts,
     } = ctx;
+    let Some(prefix) = prefix.get(..end) else {
+        return Err(CarveOutcome::Rejected("invalid carved length".into()));
+    };
     let ValidationDetail {
         validation,
         notes: mut validation_notes,
@@ -2913,7 +2922,7 @@ fn finalize_carved(ctx: CarveFinalize<'_>) -> Result<CarvedData, CarveOutcome> {
     }
     let sha256 = match repair.sha256_output.clone() {
         Some(digest) => digest,
-        None => sha256_hex_with_suffix(&prefix[..end], &repair.suffix),
+        None => sha256_hex_with_suffix(prefix, &repair.suffix),
     };
     let replacement_len = repair.replacement.as_ref().map(|v| v.len() as u64);
     let output_len = replacement_len.unwrap_or(output_len);
@@ -3169,11 +3178,14 @@ fn carve_one_with_scratch(
         // Every growth step re-reads the full prefix after dropping the old
         // buffer and its permit. Waiting threads therefore hold no permit and
         // cannot deadlock each other.
-        if let Err(e) = read_exact_at(source, &mut scratch[..buf_len as usize], cand.offset) {
+        let read_len = buf_len as usize;
+        let Some(dst) = scratch.get_mut(..read_len) else {
+            return Ok(CarveOutcome::Rejected("invalid carve buffer length".into()));
+        };
+        if let Err(e) = read_exact_at(source, dst, cand.offset) {
             return Ok(CarveOutcome::Rejected(format!("read error: {e}")));
         }
         let at_limit = buf_len >= hard_limit;
-        let read_len = buf_len as usize;
         if !work.add(read_len as u64) {
             return Ok(work_limit_outcome(
                 cand,
@@ -3183,26 +3195,34 @@ fn carve_one_with_scratch(
         }
         test_panic_probe(cand.offset, "analyze");
         let meter = work.meter();
-        let need = analyze_with_limits_meter(
-            cand.kind,
-            &scratch[..read_len],
-            at_limit,
-            opts.pdf_eof,
-            limits,
-            Some(&meter),
-        );
+        let need = match scratch.get(..read_len) {
+            Some(read_prefix) => analyze_with_limits_meter(
+                cand.kind,
+                read_prefix,
+                at_limit,
+                opts.pdf_eof,
+                limits,
+                Some(&meter),
+            ),
+            None => {
+                return Ok(CarveOutcome::Rejected("invalid carve buffer length".into()));
+            }
+        };
         work.absorb(&meter);
         match need {
             Need::Analyzed(mut analysis) => {
+                let Some(read_prefix) = scratch.get(..read_len) else {
+                    return Ok(CarveOutcome::Rejected("invalid carve buffer length".into()));
+                };
                 let tail_trimmed_bytes =
-                    match prepare_analysis(cand, &scratch[..read_len], &mut analysis, opts) {
+                    match prepare_analysis(cand, read_prefix, &mut analysis, opts) {
                         Ok(trimmed) => trimmed,
                         Err(outcome) => return Ok(outcome),
                     };
                 return finalize_analyzed_candidate(AnalyzedCandidateCtx {
                     cand,
                     analysis,
-                    prefix: &scratch[..read_len],
+                    prefix: read_prefix,
                     tail_trimmed_bytes,
                     opts,
                     limits,
@@ -3424,20 +3444,26 @@ fn contiguous_range_has_multiple_footers(
         if stop.check() {
             return false;
         }
-        let want = (buf.len() - carry.len()) as u64;
+        let want = buf.len().saturating_sub(carry.len()) as u64;
         let take = (end - offset).min(want) as usize;
-        buf[..carry.len()].copy_from_slice(&carry);
-        if read_exact_at(source, &mut buf[carry.len()..carry.len() + take], offset).is_err() {
+        let filled = carry.len() + take;
+        let Some(window) = buf.get_mut(..filled) else {
+            return false;
+        };
+        let (head, tail) = window.split_at_mut(carry.len());
+        head.copy_from_slice(&carry);
+        if read_exact_at(source, tail, offset).is_err() {
             return false;
         }
-        let filled = carry.len() + take;
-        count += memchr::memmem::find_iter(&buf[..filled], needle).count();
+        count += memchr::memmem::find_iter(&*window, needle).count();
         if count > 1 {
             return true;
         }
         carry.clear();
         if filled > overlap {
-            carry.extend_from_slice(&buf[filled - overlap..filled]);
+            if let Some(tail) = window.get(filled - overlap..) {
+                carry.extend_from_slice(tail);
+            }
         }
         offset += take as u64;
     }
@@ -3510,7 +3536,9 @@ fn window_is_gap_like(window: &[u8]) -> bool {
     let unique = window
         .iter()
         .filter(|&&byte| {
-            let slot = &mut seen[byte as usize];
+            let Some(slot) = seen.get_mut(usize::from(byte)) else {
+                return false;
+            };
             let was_seen = *slot;
             *slot = true;
             !was_seen
@@ -3520,10 +3548,11 @@ fn window_is_gap_like(window: &[u8]) -> bool {
         return true;
     }
     (1..=32).any(|period| {
-        window
-            .iter()
-            .enumerate()
-            .all(|(index, &byte)| byte == window[index % period])
+        window.iter().enumerate().all(|(index, &byte)| {
+            window
+                .get(index % period)
+                .is_some_and(|&sample| sample == byte)
+        })
     })
 }
 
@@ -3559,12 +3588,18 @@ fn contiguous_range_has_gap(
         let block_end = end.min(offset.saturating_add(span));
         let take = (block_end - offset) as usize;
         let read_len = take + sample_len;
-        if read_exact_at(source, &mut buf[..read_len], offset).is_err() {
+        let Some(read_buf) = buf.get_mut(..read_len) else {
+            return false;
+        };
+        if read_exact_at(source, read_buf, offset).is_err() {
             return false;
         }
         let mut rel = 0usize;
         while rel < take {
-            if window_is_gap_like(&buf[rel..rel + sample_len]) {
+            let Some(sample) = read_buf.get(rel..rel.saturating_add(sample_len)) else {
+                return false;
+            };
+            if window_is_gap_like(sample) {
                 return true;
             }
             rel = rel.saturating_add(step);
@@ -3611,7 +3646,12 @@ fn gap_cluster_flags(
         // the one fallback read needed to keep the two paths identical.
         let mut probe = [0u8; 32];
         let (probe_ok, probe_bytes): (bool, &[u8]) = if readable {
-            (true, &window[..window.len().min(probe.len())])
+            (
+                true,
+                window
+                    .get(..window.len().min(probe.len()))
+                    .map_or(&[], |slice| slice),
+            )
         } else if read_exact_at(source, &mut probe, offset).is_ok() {
             (true, probe.as_slice())
         } else {
@@ -4385,7 +4425,10 @@ fn deep_validate_head(
         if stop.check() {
             return Ok(head_probe_miss());
         }
-        read_exact_at(source, &mut bytes[..buf_len as usize], cand.offset)
+        let Some(dst) = bytes.get_mut(..buf_len as usize) else {
+            return Ok(head_probe_miss());
+        };
+        read_exact_at(source, dst, cand.offset)
             .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
         let read_len = buf_len;
         if !work.add(read_len) {
@@ -4398,14 +4441,17 @@ fn deep_validate_head(
         let at_limit = buf_len >= hard_limit;
         test_panic_probe(cand.offset, "bgc_head_analyze");
         let meter = work.meter();
-        let need = analyze_with_limits_meter(
-            cand.kind,
-            &bytes[..buf_len as usize],
-            at_limit,
-            opts.pdf_eof,
-            limits,
-            Some(&meter),
-        );
+        let need = match bytes.get(..buf_len as usize) {
+            Some(read_bytes) => analyze_with_limits_meter(
+                cand.kind,
+                read_bytes,
+                at_limit,
+                opts.pdf_eof,
+                limits,
+                Some(&meter),
+            ),
+            None => return Ok(head_probe_miss()),
+        };
         work.absorb(&meter);
         match need {
             Need::Reject(_) => return Ok(head_probe_miss()),
@@ -4438,9 +4484,11 @@ fn deep_validate_head(
                 if !head_quality_ok(&analysis, bytes.len(), opts) {
                     return Ok(head_probe_miss());
                 }
+                let Some(carved) = bytes.get(..analysis.end) else {
+                    return Ok(head_probe_miss());
+                };
                 let validated = analysis.end as u64;
-                let digest =
-                    known_hash.map_or_else(|| sha256_hex(&bytes[..analysis.end]), str::to_string);
+                let digest = known_hash.map_or_else(|| sha256_hex(carved), str::to_string);
                 if let Some(&deep_valid) = validated_heads.get(&digest) {
                     return Ok(HeadProbe {
                         deep_valid,
@@ -4458,13 +4506,8 @@ fn deep_validate_head(
                 let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
                 test_panic_probe(cand.offset, "bgc_head_validate");
                 let meter = work.meter();
-                let detail = validate_deep_detail_meter(
-                    cand.kind,
-                    &bytes[..analysis.end],
-                    &analysis,
-                    limits,
-                    Some(&meter),
-                );
+                let detail =
+                    validate_deep_detail_meter(cand.kind, carved, &analysis, limits, Some(&meter));
                 work.absorb(&meter);
                 let Ok(detail) = detail else {
                     return Ok(head_probe_work_limit(cand, work.used(), work_limit));
@@ -4642,14 +4685,16 @@ fn try_fragment_join(
     }
     let capacity = usize::try_from(total).unwrap_or(usize::MAX);
     let mut bytes = vec![0u8; capacity];
-    read_exact_at(source, &mut bytes[..head_len as usize], cand.offset)
+    let Some(head_buf) = bytes.get_mut(..head_len as usize) else {
+        return Ok(join_none());
+    };
+    read_exact_at(source, head_buf, cand.offset)
         .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
-    read_exact_at(
-        source,
-        &mut bytes[head_len as usize..total as usize],
-        join.tail_start,
-    )
-    .with_context(|| format!("cannot read B-06 tail at {}", join.tail_start))?;
+    let Some(tail_buf) = bytes.get_mut(head_len as usize..total as usize) else {
+        return Ok(join_none());
+    };
+    read_exact_at(source, tail_buf, join.tail_start)
+        .with_context(|| format!("cannot read B-06 tail at {}", join.tail_start))?;
 
     let meter = work.meter();
     let need =
@@ -5584,20 +5629,26 @@ fn suppressed_flags(
     let mut keep = vec![true; candidates.len()];
     let mut order: Vec<usize> = (0..candidates.len()).collect();
     order.sort_by_key(|&i| {
-        (
-            candidates[i].candidate.offset,
-            std::cmp::Reverse(candidates[i].analysis.end),
-        )
+        candidates
+            .get(i)
+            .map_or((u64::MAX, std::cmp::Reverse(0)), |c| {
+                (c.candidate.offset, std::cmp::Reverse(c.analysis.end))
+            })
     });
     let mut stack: Vec<usize> = Vec::new();
     for i in order {
-        let child_start = candidates[i].candidate.offset;
-        let child_end = child_start.saturating_add(candidates[i].analysis.end as u64);
+        let Some(child) = candidates.get(i) else {
+            continue;
+        };
+        let child_start = child.candidate.offset;
+        let child_end = child_start.saturating_add(child.analysis.end as u64);
         while let Some(&top) = stack.last() {
-            let parent_end = candidates[top]
-                .candidate
-                .offset
-                .saturating_add(candidates[top].analysis.end as u64);
+            let parent_end = candidates.get(top).map_or(0, |candidate| {
+                candidate
+                    .candidate
+                    .offset
+                    .saturating_add(candidate.analysis.end as u64)
+            });
             if parent_end <= child_start {
                 stack.pop();
             } else {
@@ -5605,25 +5656,31 @@ fn suppressed_flags(
             }
         }
         let parent = stack.iter().rev().copied().find(|&j| {
-            let p = &candidates[j];
+            let Some(p) = candidates.get(j) else {
+                return false;
+            };
             let p_start = p.candidate.offset;
             let p_end = p_start.saturating_add(p.analysis.end as u64);
             p.analysis.complete
-                && p.analysis.end > candidates[i].analysis.end
+                && p.analysis.end > child.analysis.end
                 && p_start <= child_start
                 && p_end >= child_end
         });
         if let Some(j) = parent {
-            keep[i] = false;
+            if let Some(slot) = keep.get_mut(i) {
+                *slot = false;
+            }
             stats.suppressed_nested += 1;
             if opts.verbose {
-                eprintln!(
-                    "[-] nested object {} at offset {} suppressed inside {} at offset {}",
-                    candidates[i].candidate.kind.label(),
-                    child_start,
-                    candidates[j].candidate.kind.label(),
-                    candidates[j].candidate.offset
-                );
+                if let Some(parent) = candidates.get(j) {
+                    eprintln!(
+                        "[-] nested object {} at offset {} suppressed inside {} at offset {}",
+                        child.candidate.kind.label(),
+                        child_start,
+                        parent.candidate.kind.label(),
+                        parent.candidate.offset
+                    );
+                }
             }
             continue;
         }
@@ -5704,7 +5761,7 @@ fn postfilter(
         let keep = suppressed_flags(&candidates, stats, opts);
         let mut idx = 0usize;
         candidates.retain(|_c| {
-            let keep_this = keep[idx];
+            let keep_this = keep.get(idx).copied().unwrap_or(false);
             idx += 1;
             keep_this
         });
@@ -5749,11 +5806,15 @@ fn stream_range(
         if chunk == 0 {
             bail!("write buffer is empty");
         }
-        read_exact_at(source, &mut scratch[..chunk], at)
+        let Some(scratch_chunk) = scratch.get_mut(..chunk) else {
+            bail!("write buffer is smaller than the requested chunk");
+        };
+        read_exact_at(source, scratch_chunk, at)
             .with_context(|| format!("cannot re-read carved bytes at offset {at}"))?;
-        file.write_all(&scratch[..chunk])
+        let written: &[u8] = scratch_chunk;
+        file.write_all(written)
             .with_context(|| "cannot stream carved bytes to a temporary file")?;
-        hasher.update(&scratch[..chunk]);
+        hasher.update(written);
         at = at.saturating_add(chunk as u64);
         remaining -= chunk as u64;
     }
@@ -5789,7 +5850,12 @@ fn output_paths(
                 data.candidate.offset >= v.offset
                     && data.candidate.offset < v.offset.saturating_add(v.length)
             })
-            .map_or(1, |i| volumes[i].partition_index.unwrap_or(i + 1));
+            .map_or(1, |i| {
+                volumes
+                    .get(i)
+                    .and_then(|volume| volume.partition_index)
+                    .unwrap_or(i + 1)
+            });
         format!("part{part}/{filename}")
     } else {
         filename.clone()
@@ -7379,6 +7445,7 @@ pub fn print_summary(report: &ScanReport) {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod h39_tests {
     use super::*;
 
@@ -7525,6 +7592,7 @@ mod h39_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod h38_tests {
     use super::*;
 
@@ -7639,6 +7707,7 @@ mod h38_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod h42_tests {
     use super::*;
 
