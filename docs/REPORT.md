@@ -855,15 +855,17 @@ the contiguous run starting at the lowest present number. If a number is
 missing before the last sibling, the image is read only up to the gap, the scan
 emits `SPLIT_SEGMENT_GAP` naming the missing numbers, and the run exits 3.
 Later segments are never concatenated and the size of a missing segment is
-never guessed. A complete segment set is unchanged. This implements the
-recommended §9 Q17 behaviour; the question remains open for a user decision on
-an explicit gap-filling option.
+never guessed. A complete segment set is unchanged. This is the user's Q17
+answer of 2026-12-06 (D-96): warn, exit 3, read only to the gap, and add no
+zero-fill option.
 
 A dynamic VHD read is clamped to the declared current size even when the
 allocated block contains more bytes. The per-sector presence bitmap is still
 ignored by default; `--vhd-sector-bitmap honour` makes a cleared bit return
-zeroes, with bits read LSB-first inside each bitmap byte. The default remains
-`ignore` until §9 Q15 is answered with a real-tool VHD check.
+zeroes, with bits read LSB-first inside each bitmap byte. This is the user's
+Q15 answer of 2026-12-06 (D-96): keep `ignore` as the default until a VHD
+written by a real tool validates `honour`; then make `honour` the default and
+report the number of differing sectors as a note.
 
 `--max-stdin-bytes 18446744073709551615` is a typed "too large to probe" error
 instead of an arithmetic-overflow panic. The optional `detail` field is the only

@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Q5/Q8/Q9/Q15/Q17 (Part R): the five remaining §9 questions are closed
+  (D-96). Benchmark metric definitions, thresholds and the baseline stay
+  frozen; VMDK external extents stay off by default and the refusal now names
+  `--allow-external-extents`; an Appendix-A mismatch is recorded and
+  re-derived with ratios/counts instead of forcing the document's number; the
+  VHD sector bitmap keeps `ignore` until a real-tool VHD validates `honour`;
+  and a split gap warns with `SPLIT_SEGMENT_GAP`, exits 3 and is never
+  zero-filled. Apart from the error-message hint, no behaviour changes.
 - H-45 (Part R): hygiene only. The panic-free lints
   (`indexing_slicing`, `unwrap_used`, `expect_used`) now cover `cli.rs`,
   `io.rs`, `util.rs` and `scan.rs` as well as the parser modules; production
