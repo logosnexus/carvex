@@ -12,7 +12,9 @@ use carvex::signatures::FileType;
 use common::{scan_options, MemSource, JPEG_1X1};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
 
