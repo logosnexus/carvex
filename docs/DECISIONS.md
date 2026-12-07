@@ -2354,3 +2354,33 @@ decision, and the consequences.
   zero; L6 production code is unchanged; the cast lints stay advisory and no
   cast cleanup outside code touched by Part R is attempted; `--sync each` and
   `--sync none` remain selectable. Q15/Q17 (H-36) and Q5/Q8/Q9 remain open.
+
+## D-96. Part R questions closed: frozen metrics, VMDK extents, H0 mismatches, VHD bitmap and split gaps (Q5/Q8/Q9/Q15/Q17, 2026-12-06)
+
+- **Context:** five §9 questions remained open after H-45. The user answered
+  all five on 2026-12-06. Four confirm existing behaviour or staging; Q8 also
+  requires the VMDK refusal text to name the opt-in flag.
+- **Decision:** (1) **Q5** — benchmark metric definitions, thresholds and the
+  committed baseline stay frozen. New benchmark work is a separate task;
+  metrics are never redefined after seeing results. (2) **Q8** — VMDK external
+  extents stay disabled by default. Both refusal paths (absolute path and
+  directory escape) name `--allow-external-extents`, and
+  `external_extent_refusal_names_the_flag` pins the hint. (3) **Q9** — an
+  Appendix-A mismatch is recorded, not forced. The affected item is re-derived
+  from the repository using ratios and counts; absolute wall times and RSS
+  remain observations, not thresholds. (4) **Q15** — the VHD dynamic-reader
+  sector bitmap keeps `ignore` as the default. `honour` becomes the default
+  only after a VHD written by a real tool validates the difference, and the
+  number of differing sectors is then reported as a note. (5) **Q17** — a
+  split image with a missing middle segment keeps the implemented behaviour:
+  `SPLIT_SEGMENT_GAP` names the missing numbers, the run exits 3, and only the
+  contiguous prefix is read. The size of a missing segment is never guessed,
+  and no zero-fill option is added.
+- **Evidence:** the user's answers of 2026-12-06; `cargo test --all-features
+  --locked --test regress_vmdk_safety` passes 5/5 including the new hint test;
+  the full gate result is recorded in the matching `docs/PROGRESS.md` entry.
+- **Non-decisions:** no metric, threshold, baseline, score, emission rule,
+  output name or default output changes. The VHD bitmap default and the
+  split-gap policy are unchanged; `honour` is not promoted without a real-tool
+  fixture, and no gap-filling flag exists. H-45 and the rest of Part R remain
+  as recorded in D-95.
