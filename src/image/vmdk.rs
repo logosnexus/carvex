@@ -337,7 +337,9 @@ fn resolve(parent: &Path, name: &str, allow_external: bool) -> Result<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         if !allow_external {
-            bail!("VMDK absolute extent path '{name}' is not allowed");
+            bail!(
+                "VMDK absolute extent path '{name}' is not allowed (use --allow-external-extents to permit it)"
+            );
         }
         return Ok(path.to_path_buf());
     }
@@ -348,7 +350,7 @@ fn resolve(parent: &Path, name: &str, allow_external: bool) -> Result<PathBuf> {
         .with_context(|| format!("VMDK extent '{name}' cannot be resolved"))?;
     if !canonical.starts_with(&canonical_parent) && !allow_external {
         bail!(
-            "VMDK extent '{}' escapes the descriptor directory (parent {}, resolved {})",
+            "VMDK extent '{}' escapes the descriptor directory (parent {}, resolved {}); use --allow-external-extents to permit it",
             name,
             canonical_parent.display(),
             canonical.display()

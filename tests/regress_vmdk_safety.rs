@@ -147,3 +147,43 @@ fn parent_escape_is_rejected() {
     let result = open_image(&desc, InputFormat::Vmdk);
     assert!(result.is_err(), "parent escape must be rejected");
 }
+
+/// Q8/D-96: both refusal paths must name the opt-in flag, so an operator sees
+/// how to proceed instead of only that the extent was rejected.
+#[test]
+fn external_extent_refusal_names_the_flag() {
+    let dir = tmp_dir("q8_hint");
+    let outside = dir.join("outside.img");
+    fs::write(&outside, vec![0xABu8; 4096]).unwrap();
+
+    let absolute = dir.join("absolute.vmdk");
+    let text = format!(
+        "# Disk DescriptorFile\nversion=1\nCID=fffffffe\ncreateType=\"monolithicFlat\"\n\n\
+         # Extent description\nRW 8 FLAT \"{}\" 0\n",
+        outside.display()
+    );
+    fs::write(&absolute, text).unwrap();
+    let message = open_image(&absolute, InputFormat::Vmdk)
+        .err()
+        .expect("absolute extent must be rejected")
+        .to_string();
+    assert!(
+        message.contains("--allow-external-extents"),
+        "absolute-path error does not name the flag: {message}"
+    );
+
+    let sub = dir.join("inner");
+    fs::create_dir_all(&sub).unwrap();
+    let escaping = sub.join("escape.vmdk");
+    let text = "# Disk DescriptorFile\nversion=1\nCID=fffffffe\ncreateType=\"monolithicFlat\"\n\n\
+                # Extent description\nRW 8 FLAT \"../outside.img\" 0\n";
+    fs::write(&escaping, text).unwrap();
+    let message = open_image(&escaping, InputFormat::Vmdk)
+        .err()
+        .expect("escaping extent must be rejected")
+        .to_string();
+    assert!(
+        message.contains("--allow-external-extents"),
+        "directory-escape error does not name the flag: {message}"
+    );
+}
