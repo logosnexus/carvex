@@ -929,6 +929,36 @@ edited and no golden row changed.
 
 The decision is D-95 in `docs/DECISIONS.md`.
 
+### Part R — Q5, Q8, Q9, Q15 and Q17 answered (2026-12-06)
+
+```text
+Task: close the five §9 questions that remained open after H-45. Four confirm
+      current behaviour or staging; Q8 also adds the opt-in flag to the VMDK
+      refusal text.
+Change: src/image/vmdk.rs (absolute-path and directory-escape refusals name
+        --allow-external-extents); tests/regress_vmdk_safety.rs (new
+        external_extent_refusal_names_the_flag; the existing H-13 tests are
+        untouched); docs/DECISIONS.md (D-96), docs/REPORT.md §3.15,
+        docs/PROGRESS.md, CHANGELOG.md.
+New tests: tests/regress_vmdk_safety.rs —
+        external_extent_refusal_names_the_flag.
+Evidence: cargo test --all-features --locked --test regress_vmdk_safety ->
+        5 passed, 0 failed (the new test checks both refusal messages).
+Answers: Q5 keep metric definitions/thresholds/baseline frozen; Q8 keep VMDK
+        external extents off and name the flag; Q9 record an Appendix-A
+        mismatch and re-derive with ratios/counts; Q15 keep the bitmap
+        `ignore` default until a real-tool VHD validates `honour`; Q17 warn,
+        exit 3, read to the gap and add no zero-fill option.
+Gate: cargo fmt --check and clippy -D warnings green; full gate green
+        (261 registered tests: 254 passed, 7 ignored; G9 55 options / 261
+        tests; status green; golden D0 8/8; PERF GREEN; only the allowed
+        stale-dist skip).
+```
+
+No scanner output, score, threshold, baseline or existing test semantics
+changed; the only product-visible change is the added flag name in the two
+VMDK error messages. The decision is D-96 in `docs/DECISIONS.md`.
+
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
 The external revision for `fb97875` was copied verbatim to
