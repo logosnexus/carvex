@@ -1,7 +1,7 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-12-06 (H0 Appendix A.5 baseline on the `a40477f` build and
-> Part R H-35/H-34/H-36/H-43/H-37/H-39/H-38/H-40/H-41/H-42/H-44/H-45 including §9 Q14; earlier rows are dated records). Every status below
+> Last updated: 2026-12-07 (Part R H-34…H-45, the Q5/Q8/Q9/Q15/Q17 closure and
+> the green CI run at `224ce77`; earlier rows are dated records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -12,9 +12,9 @@
 
 | Component | Value |
 |---|---|
-| Date | 2026-11-28 (Q13 closure and current-HEAD CI verification; earlier rows below are dated historical records) |
+| Date | 2026-12-07 (Part R and Q5/Q8/Q9/Q15/Q17 closure; current-HEAD CI verification; earlier rows below are dated historical records) |
 | OS | Linux x86_64 (Kali), running in a container |
-| carvex | source `cabd89f49893` (Q13 default repair rescore, 0.3.1); H-30 acceptance `bench/results/h30_png_crc.txt` is 200/200 exact with 0 false `verified`; `dist/carvex-linux-x86_64` rebuilt from `cabd89f49893`, SHA-256 `81cbe1769568ec1d532ab6229d4b98d0fa32ea05109399d8b3a7bee2c7e50f20` (Windows: `f0fa1204d5202ad2109b20904e81638d13bd7f44684f486db6b20801aa418a8c`), `CI=true scripts/check_dist.sh` = DIST OK. Q13 CI run `46183092265` at the dist commit `b2f3bc8` completed success (30/30, including release gate G0-G9); prior R2-10 CI runs `46177821490` and `46178294777` also completed success (30/30) |
+| carvex | source `224ce77` (Part R H-34…H-45 and the Q5/Q8/Q9/Q15/Q17 closure, 0.3.1); `dist/carvex-linux-x86_64` rebuilt from `25119b03ed04`, SHA-256 `d2036a67f8fe10a2e353e522bd99c248597a0690ca38eed84045e833084eba66` (Windows: `1fb033dd419ec5511bf541c70c3ddd86462d70bba03b3573977ea99d0a56d149`), `CI=true scripts/check_dist.sh` = DIST OK. CI run `47734888640` at `224ce77` completed success (30/30, including `test (windows-latest)` with Tests and release gate G0-G9). The previous run `47730265442` at `082bf5d` failed only on the Windows clippy `PathBuf` warning and the stale dist; both were fixed in `25119b0`/`224ce77` |
 | rustc / cargo | 1.100.0 (0ef1bc386 2026-11-09) / 1.100.0 (pinned toolchain installed; no `RUSTUP_TOOLCHAIN` override needed) |
 | MSRV | 1.85.0, installed via rustup; `cargo +1.85 check --locked` passes |
 | Python | 3.13.12; Pillow 12.2.0; pypdf 6.9.2 |
@@ -958,6 +958,18 @@ Gate: cargo fmt --check and clippy -D warnings green; full gate green
 No scanner output, score, threshold, baseline or existing test semantics
 changed; the only product-visible change is the added flag name in the two
 VMDK error messages. The decision is D-96 in `docs/DECISIONS.md`.
+
+### CI verification — run 47734888640 at `224ce77` (2026-12-07)
+
+Remote CI run `47734888640` completed **success (30/30 jobs)** on the pushed
+`224ce77` tree. `test (windows-latest)` now executes Format, Clippy, Tests,
+Documentation and Release build, all success, so the H-38 durability tests are
+exercised on Windows (they were skipped when run `47730265442` stopped at the
+unused-`PathBuf` clippy warning). `release gate (G0-G9)` passed with
+`DIST OK version=0.3.1` for the binaries built from `25119b0`; the Windows and
+Linux packaged-binary smoke jobs and all 16 fuzz jobs also passed. The earlier
+failure in `47730265442` was limited to those two causes, fixed in `25119b0`
+(Windows import) and `224ce77` (dist rebuild).
 
 ### H0 verification — `harness-fb97875` (2026-11-28)
 
@@ -2732,9 +2744,14 @@ Residual risk / next: pedantic stage 2 (numeric casts) and stage 3 (API
 
 ## Blockers / open questions (current)
 
-- Current-HEAD CI run `45929051498` at `67f7674` (2026-11-27) completed
-  **success** (27/27 jobs), archived in `bench/results/ci_run_45929051498*.json`;
-  checksums in `bench/results/EVIDENCE.sha256`. The first push (`45927399604`
+- Current-HEAD CI run `47734888640` at `224ce77` (2026-12-07) completed
+  **success** (30/30 jobs), including `test (windows-latest)` with Tests and the
+  release gate (`DIST OK version=0.3.1`). The previous run `47730265442` at
+  `082bf5d` failed only on the Windows clippy `PathBuf` warning and the stale
+  dist, both fixed in `25119b0`/`224ce77`. Historical: run `45929051498` at
+  `67f7674` (2026-11-27) completed **success** (27/27 jobs), archived in
+  `bench/results/ci_run_45929051498*.json`; checksums in
+  `bench/results/EVIDENCE.sha256`. The first push (`45927399604`
   at `1280fa2`) failed 5/27 jobs because hosted runners had no Pillow: the
   eight image-oracle tests in `tests/regress_repair_images.rs` failed exactly as
   reproduced locally with a `python3` shim lacking `PIL`. CI now installs
@@ -2756,10 +2773,11 @@ Residual risk / next: pedantic stage 2 (numeric casts) and stage 3 (API
   Remaining R2-08 items SKIPPED with reasons: X16(a)/X17
   (ewfacquire/ewfexport/qemu-img missing), qpdf X11 controls (qpdf missing),
   wine64-real runner missing.
-- 0.3.1 dist binaries rebuilt from `d5be769` and `DIST OK`; shipped Linux is
-  glibc-linked (min GLIBC 2.34) because musl failed X23/R5. Green CI
-  `45332545060` (`749ee7a`, 27/27) recorded; `v0.3.1` tag pushed to origin. The
-  0.3.1 Windows binary was executed under Wine, not a Windows runner.
+- 0.3.1 dist binaries rebuilt from `25119b0` and `DIST OK` (the earlier
+  `d5be769` build was superseded); shipped Linux is glibc-linked (min GLIBC
+  2.34) because musl failed X23/R5. Green CI `47734888640` (`224ce77`, 30/30)
+  recorded; `v0.3.1` tag pushed to origin. The committed Windows binary was
+  executed by the packaged-binary smoke job on `windows-latest` in that run.
 - Coverage re-measured 2026-11-23 (cargo-llvm-cov, `scripts/coverage.sh`): 75.25% (8659/11507 lines), floor 60% PASS. No 80% claim.
 - Scientific benchmarks C-02, C-09 incomplete; C-06/C-07 partial; D2–D7 remain
   OPEN/PARTIAL. README conclusions apply only to D1.
