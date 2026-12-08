@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "part": "O",
+  "item": "H-46",
+  "baseline_commit": "8d98a3c588320472fa346ee2337cc55daff2ae9a",
+  "baseline_binary_sha256": "a3ad016c5c64fb3a6ce313f981c29ae7b074963388600f502d4d694c55fed4ef",
+  "crate_version": "0.3.1",
+  "machine": {
+    "os": "Linux 6.19.14+kali-amd64 x86_64",
+    "cpu": "AMD Ryzen 7 PRO 6850U with Radeon Graphics",
+    "cores": 4,
+    "memory_gib": 6,
+    "filesystem": "ext4 on /dev/sda1 (benchmark outputs under target/perf-o-baseline)",
+    "rustc": "1.100.0",
+    "python": "3.13.12",
+    "note": "4 vCPU laptop, not the 2 vCPU machine of harness run C; seconds are session-local, ratios and counters transfer."
+  },
+  "images": {
+    "e01": {
+      "path_hint": "DeletedImage.e01",
+      "sha256": "8b6f9937118e52edf4f49b422d4c1f7cb795d5fb259a69f1cdf400e1d56c0aa5",
+      "bytes": 67343534,
+      "kind": "EWF v1, one segment, 7985 chunks of 32768 bytes",
+      "chunks": 7985,
+      "chunk_bytes": 32768
+    },
+    "raw": {
+      "path_hint": "DeletedImage.raw",
+      "sha256": "9a416974637b00dc0163b868a83b4651eb07f0f083e4584a325cb9c5ae84199b",
+      "bytes": 261628416,
+      "derived_by": "bench/perf/e01raw.py"
+    },
+    "synthetic": {
+      "generator": "bench/perf/mk_trunc.py 64 20",
+      "sha256": "0f9e0de56b2ad9d0ccdb71ca2479888fd7e90bc7401506eae20e1c67050d9aff",
+      "bytes": 67108864,
+      "candidates": 40,
+      "note": "Environment-pinned by Pillow/libjpeg; harness run C pinned a9871294... and d6f4379f... with its encoder. This machine regenerates 0f9e0de5... and carves 8c9d5607...; A/B identity is always checked on the same fixture."
+    }
+  },
+  "scenarios": {
+    "O-RAW-T1": {
+      "args": ["--mode", "raw", "--no-fs", "--threads", "1"],
+      "reps": 3,
+      "pread_calls": 1205,
+      "read_bytes": 5541007027,
+      "read_ratio": 21.179,
+      "wall_median_s": 2.699,
+      "wall_min_s": 2.661,
+      "wall_max_s": 2.775,
+      "vmhwm_mib": 88.4,
+      "files": 254,
+      "out_bytes": 10543163,
+      "digest": "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
+    },
+    "O-E01-T1": {
+      "args": ["--mode", "raw", "--no-fs", "--threads", "1"],
+      "reps": 3,
+      "pread_calls": 168745,
+      "read_bytes_on_container": 5529251221,
+      "read_ratio_vs_logical": 21.134,
+      "read_ratio_vs_container": 82.105,
+      "wall_median_s": 18.135,
+      "wall_min_s": 17.204,
+      "wall_max_s": 18.631,
+      "vmhwm_mib": 93.0,
+      "files": 254,
+      "out_bytes": 10543163,
+      "digest": "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
+    },
+    "O-E01-T2": {
+      "args": ["--mode", "raw", "--no-fs", "--threads", "2"],
+      "reps": 2,
+      "wall_median_s": 13.045,
+      "vmhwm_mib": 181.6,
+      "files": 254,
+      "digest": "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
+    },
+    "O-SYNTH": {
+      "args": ["--mode", "raw", "--no-fs", "--threads", "1"],
+      "reps": 3,
+      "pread_calls": 463,
+      "read_bytes": 3233747004,
+      "read_ratio": 48.187,
+      "wall_median_s": 1.462,
+      "vmhwm_mib": 86.7,
+      "files": 40,
+      "out_bytes": 558304,
+      "digest": "8c9d5607ae9abcba9d988730f398ebc695204dd236634f217fe545cc8b8a160a"
+    }
+  },
+  "provenance": {
+    "raw_counter": "bench/perf/strace_reads.py, pread64 on the image descriptor",
+    "e01_counter": "bench/perf/strace_reads.py, pread64 on the container descriptor (largest pread total)",
+    "wall": "bench/perf/bench_o.py, median after a fresh output directory per run",
+    "vmhwm": "/proc/<pid>/status VmHWM polled every 10 ms",
+    "digest": "order-independent sha256 over (relative name, sha256) of every output file",
+    "cross_check": "raw 21.179x, E01 21.134x (168745 calls) and synthetic 48.187x reproduce harness A.6.4 for 8d98a3c."
+  }
+}

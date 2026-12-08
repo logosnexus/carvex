@@ -79,6 +79,14 @@ python3 scripts/check_status.py
 echo "== performance gate (G8) =="
 python3 scripts/perf_gate.py --carvex target/release/carvex
 
+echo "== Part O performance gate (H-46) =="
+if python3 -c "import PIL" >/dev/null 2>&1; then
+    python3 scripts/perf_gate_o.py --carvex target/release/carvex --self-check
+else
+    echo "SKIPPED Part O O-SYNTH (Pillow not installed); image scenarios below still SKIP without CARVEX_BENCH_E01"
+    python3 scripts/perf_gate_o.py --carvex target/release/carvex
+fi
+
 echo "== coverage (G5) =="
 if cargo llvm-cov --version >/dev/null 2>&1; then
     scripts/coverage.sh "${CARVEX_COVERAGE_MIN:-70}"

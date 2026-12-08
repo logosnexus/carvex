@@ -2906,3 +2906,41 @@ was changed.
   trials and no real-volume recall or false-accept rate was measured here.
 - H-33 has no exFAT/FAT12/16 fixture, ZIP/OOXML corpus, independent `zipfile`
   check or ZIP-bomb control; no coverage or safety number is claimed.
+
+## Part O — Phase H7 throughput work
+
+### Part O H-46 — benchmark infrastructure, baseline and ratio gate (2026-12-08)
+
+```text
+Task: H-46 — add a throughput benchmark that is red on 8d98a3c and green
+        after H-47, with counters and output identity as hard gates.
+Change: bench/perf/bench_o.py, bench/perf/e01raw.py, bench/perf/mk_trunc.py,
+        bench/perf/strace_reads.py, bench/perf/thresholds_o.toml,
+        bench/perf/baseline-8d98a3c-deletedimage.json, scripts/perf_gate_o.py,
+        tests/read_amplification.rs (H-46 red test, ignored until H-47),
+        docs/PERFORMANCE.md, scripts/gate.sh (one step), docs/DECISIONS.md
+        (D-97), docs/PROGRESS.md
+New tests: read_amplification.rs — truncated_candidates_do_not_read_more_than_
+        the_allowance (counts every ImageSource byte; 24.89x on the parent) and
+        output_tree_digest_is_order_independent_and_covers_names; perf_gate_o
+        --self-check (same binary: identical digest and read bytes, wall ratio
+        within 0.5..2.0; tree digest covers names and renames).
+Evidence: parent 8d98a3c binary sha256 a3ad016c…; E01 sha256 8b6f9937…,
+        raw twin 9a416974… (verified by e01raw.py before use); synthetic
+        fixture sha256 0f9e0de5… on this machine (Pillow 12.3.0; run C's
+        encoder pinned a9871294… / d6f4379f…, recorded in PERFORMANCE.md).
+        Counters reproduce harness A.6.4 exactly: raw 21.179x (1205 pread64),
+        E01 21.134x vs logical / 82.105x vs container (168745 calls), synthetic
+        48.187x (463 calls). Digests: 254 files 6b40d716… on raw and E01;
+        40 files 8c9d5607… on the local synthetic fixture.
+Gate: scripts/perf_gate_o.py on the parent -> exit 1 with all seven hard
+        failures (three read ratios, three VmHWM, E01-T2 VmHWM); the image
+        scenarios SKIP without CARVEX_BENCH_E01. The gate step is green after
+        H-47. Frozen perf_gate.py / thresholds.toml / baseline-0.2.0.json are
+        byte-identical (not read or edited).
+Measurement: parent raw 2.699 s, E01 18.135 s, E01 t2 13.045 s, synthetic
+        1.462 s; VmHWM 88.4 / 93.0 / 173.7 / 86.7 MiB. Seconds are
+        session-local; the committed baseline stores them as observations only.
+Residual risk / next: H-47 fixes the growth and removes the ignored attribute;
+        H-48/H-49/H-51 update the thresholds only through a decision record.
+```
