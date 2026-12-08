@@ -2384,3 +2384,33 @@ decision, and the consequences.
   split-gap policy are unchanged; `honour` is not promoted without a real-tool
   fixture, and no gap-filling flag exists. H-45 and the rest of Part R remain
   as recorded in D-95.
+
+## D-97. Part O questions answered: library API, inflate backend and E01 cache (Q19/Q20/Q21, 2026-12-08)
+
+- **Context:** round 3 of the harness raises three questions for Part O. The
+  user answered all three on 2026-12-08 after the recommendations were
+  presented: Q19 (library API stability), Q20 (a faster inflate dependency)
+  and Q21 (E01 cache memory).
+- **Decision:** (1) **Q19 — library API.** CarveX is documented as a "CLI +
+  library", not as CLI-first; the public `Need` enum is therefore library API.
+  H-47 states the contract in the existing doc comment and changes no variant.
+  H-48 may add an exact-need lower bound only through a private analyzer
+  channel; no public `MoreAtLeast(n)` variant is added, so no semver break and
+  no `#[non_exhaustive]` migration is needed. (2) **Q20 — inflate backend.**
+  First remove avoidable E01 work (exact-length reads, a reused inflater per
+  worker). Adopt a faster backend only if it beats `miniz_oxide` by at least
+  1.3× on `O-E01-T1`, is pure Rust by preference, passes `cargo deny` and
+  `cargo audit`, builds on MSRV 1.85 and keeps the E01 differential tests
+  green. The measured choice and its dependency record are written in a
+  follow-up decision. (3) **Q21 — E01 cache.** The chunk cache is charged to
+  the same `--max-memory` accounting as the carve buffers, sized
+  `min(2 × threads × 4 MiB, --max-memory / 4)`, with a 256 KiB floor when the
+  budget is small. It never bypasses the reserve-before-allocate rule.
+- **Evidence:** the user's 2026-12-08 answers; the H-46 baseline
+  (`bench/perf/baseline-8d98a3c-deletedimage.json`) and the Part O protocol
+  (`docs/PERFORMANCE.md`); H-47 states the `Need` contract without an API
+  change and its soundness test pins it.
+- **Non-decisions:** no public enum variant, no new dependency and no cache
+  accounting change is made by this record; H-49/H-48 implement their parts
+  under the measured acceptance rules above. Q5/Q8/Q9/Q15/Q17 (D-96) remain in
+  force and the frozen benchmark files are untouched.
