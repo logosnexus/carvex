@@ -2944,3 +2944,118 @@ Measurement: parent raw 2.699 s, E01 18.135 s, E01 t2 13.045 s, synthetic
 Residual risk / next: H-47 fixes the growth and removes the ignored attribute;
         H-48/H-49/H-51 update the thresholds only through a decision record.
 ```
+
+### Part O H-47 — grow the carve window only on an undecided verdict (2026-12-08)
+
+```text
+Task: H-47 — the carve window grew to the hard limit whenever a truncated
+        candidate returned Need::More, even when the parser had already seen
+        the bytes that decide the verdict (44.8x read amplification in H-46).
+        H-47 makes every decided verdict final at the current window and
+        leaves Need::More only where an extension of the buffer could still
+        change the analysis. No output byte changes.
+Change: src/signatures/mod.rs — the Need::More doc comment states the
+        contract; no variant is added or renamed (Q19 / D-97).
+        src/signatures/jpeg.rs — new interscan_needs_more(); scan_entropy
+        returns a final verdict when the interscan marker is already decided;
+        next_jpeg_marker is final when a present byte is not 0xFF; FF 00 after
+        SOF/SOS, a nested SOI after SOS, a declared length below 2 after SOF
+        and an invalid SOF after SOS are final.
+        src/signatures/png.rs — a non-alphabetic chunk type after IDAT is
+        final once all four type bytes are in the buffer.
+        src/signatures/pdf.rs — an empty document (search_end <= 8) is final
+        when a document boundary is already in the buffer; More remains only
+        when no boundary is present and the window is not at its limit.
+        tests/read_amplification.rs — the H-46 ignored test is active.
+        tests/regress_h47.rs — new soundness, pitfall and oracle tests.
+        README.md — generated block regenerated (261 -> 269 tests).
+        Cargo.lock — serde/serde_core/serde_derive 1.0.229 -> 1.0.230 and
+        serde_json 1.0.154 -> 1.0.157 fix the RUSTSEC advisories that turned
+        cargo-deny red for the gate; no crate is added, Cargo.toml is
+        unchanged and the API of the locked dependencies is unchanged.
+        docs/PROGRESS.md — this entry.
+
+Need::More producers after H-47 (extension can still change the verdict):
+  jpeg analyze len<4                      SOI may arrive            every-prefix
+  jpeg trailing FF run / marker absent    marker or fill may arrive every-prefix
+  jpeg segment length/payload crosses end header may complete       straddle test
+  jpeg entropy scan reaches the window end entropy/marker may follow every-prefix
+  png  analyze len<8                      signature may arrive      every-prefix
+  png  chunk header/payload/CRC cut       bytes may complete        every-prefix
+  pdf  len<8 / version cut by the window  header may complete       every-prefix
+  pdf  no boundary and search_end<=8      document body may arrive  every-prefix
+  pdf  no %%EOF with no boundary          %%EOF may arrive          every-prefix
+  pdf  Smart tail at window end, all-whitespace tail, revision prefix
+                                          a revision may follow      pdf unit tests
+Final at H-47 (previously returned More and read to the hard limit):
+  jpeg present non-0xFF byte after SOF; FF 00 after SOF/SOS; nested SOI
+       after SOS; declared segment length <2 after SOF; invalid SOF after
+       SOS; interscan marker whose header/payload is already in the buffer
+  png  non-alphabetic chunk type after IDAT with all four type bytes present
+  pdf  empty document when a boundary is already inside the buffer
+
+New tests: tests/regress_h47.rs (6 tests; the 10,000-mutation differential is
+        #[ignore]d for the default suite):
+        - every_final_prefix_verdict_is_stable_across_all_three_formats:
+          every prefix of three corpus representatives per format plus cuts,
+          FF runs, junk tails and splices (heads <= 2048 bytes);
+        - sampled_final_prefix_verdicts_are_stable: proptest, 2,000 cases of
+          corpus mutations with sampled cut points;
+        - jpeg_marker_straddling_the_buffer_end_still_requests_more: a DHT
+          header split after its first length byte requests More, the complete
+          invalid length is final, and a reserved marker is final;
+        - png_chunk_type_and_length_are_decided_only_when_present: a complete
+          type with a short payload requests More, a present non-alphabetic
+          type after IDAT is final;
+        - corpus_analysis_at_limit_matches_the_pre_h47_oracle:
+          sha256 2372da9fc490d803e155294d2cda84abea68f49e417a6fb03b950f46d59f4564;
+        - corpus_and_10000_mutations_match_the_pre_h47_oracle:
+          sha256 7bdbecbd84ca2451985a19efef6dcaf3812f3f7ec5e8313c9a2c086c26fa2098,
+          11.0 s in release with --ignored.
+        tests/read_amplification.rs —
+        truncated_candidates_do_not_read_more_than_the_allowance is no longer
+        ignored; it reads 24.89x the image on the parent and passes the
+        <=1.25x image + K x 256 KiB allowance after H-47.
+Evidence: the oracle is the 8d98a3c worktree at /tmp/opencode/parto/parent;
+        both pinned digests were produced there by the same analysis_text()
+        used by the test, so the differential compares parent and candidate on
+        identical inputs. The prefix test proves the contract directly: for
+        every checked prefix, a final verdict is unchanged by every byte that
+        follows it.
+        Part O gate (scripts/perf_gate_o.py, parent binary
+        /tmp/opencode/parto/bin/carvex-8d98a3c, candidate sha256 8b9e9e4b…):
+        O-SYNTH 1.05x / 8.5 MiB, O-RAW-T1 1.19x / 12.9 MiB, O-E01-T1 4.42x
+        container (was 82.105x) / 11.3 MiB, E01-T2 output identity; parent
+        counters 48.187x / 21.179x / 82.105x from H-46. Advisory wall speed-up
+        3.79x raw (2.562 -> 0.675 s) and 11.33x E01 (17.240 -> 1.521 s).
+        Scan-only wall with --sync none is 0.21 s; the remaining ~0.45 s is
+        the durable write stage on ext4, which H-51 addresses.
+        Image differential: parent and candidate are byte-identical on 14
+        configurations — raw/E01 at 1 and 2 threads (254 files, 6b40d716…),
+        --max-size 64K (272, b6c8e91b…), --max-size 1M (268, a806ae55…),
+        --types jpeg/png/pdf (101/162/8, 2a9fa255…/852449ba…/89193e51…),
+        --validate decode and --sync none (254, 6b40d716…), --repair (254,
+        51c359b5…) and the E01 max-size/sync variants. Reports are equal after
+        excluding argv, duration, timestamps, throughput, tool_info and
+        output_dir (and per-file mtime_unix), so the analysis text, notes,
+        checks, statistics and warnings are identical.
+Gate: scripts/gate.sh GATE GREEN, exit 0 (session log /tmp/opencode/parto/
+        gate-h47d.log): fmt, clippy (all targets/features, H-22 size and A10
+        numeric-cast advisories), 269 tests, docs, actionlint, cargo-deny
+        (advisories/bans/licenses/sources ok), cargo-audit, MSRV 1.85,
+        release build, G9 (55 options/269 tests), status labels, G8 perf,
+        Part O gate (O-SYNTH 1.05x/8.6 MiB; the two image rows SKIP in the
+        gate step because CARVEX_BENCH_E01 is not exported there - the
+        measured image rows above come from the separate run with the
+        fixture), coverage floor 70% lines, fuzz smoke 16 targets x 60 s,
+        review repro 34 scenarios, 0 failures, 0 XPASS, 2 skipped (X08 RSS
+        harness not available; X17 qemu-img missing), X08b/X26, golden,
+        benchmark smoke, dist.
+Residual risk / next: H-48 adds the exact-need lower bound through the
+        private analyzer channel (D-97) and tightens the raw/synthetic limit
+        to 1.10x; H-49 makes E01 reads exact and tightens the container ratio
+        to <=1.25x; H-51 removes the remaining durable-write cost. The PDF
+        Smart-mode tail (window end / all-whitespace / revision prefix) keeps
+        its intentional read-ahead: a further revision can change the chosen
+        footer, so More is sound there.
+```

@@ -166,6 +166,32 @@ fn plausible_segment_payload(marker: u8, payload: &[u8]) -> bool {
 /// The *following* scan is parsed by the normal loop, so an invalid continuation
 /// still ends the candidate at the first bad `FF`, while a real progressive
 /// JPEG keeps all of its intermediate DHT/DQT/SOS markers.
+///
+/// H-47: true when the verdict on this interscan marker could still change
+/// with more bytes (the marker byte, its length field or its segment payload
+/// crosses the end of the buffer). A false result means the marker is already
+/// decided and the caller may return the truncated verdict without growing.
+fn interscan_needs_more(data: &[u8], mut pos: usize) -> bool {
+    while data.get(pos) == Some(&0xFF) {
+        pos += 1;
+    }
+    let Some(&marker) = data.get(pos) else {
+        return true;
+    };
+    pos += 1;
+    if !matches!(marker, 0xC4 | 0xDA | 0xDB | 0xDC | 0xDD) {
+        return false;
+    }
+    let Some(seg_len) = be16(data, pos) else {
+        return true;
+    };
+    let seg_len = seg_len as usize;
+    if seg_len < 2 {
+        return false;
+    }
+    pos.checked_add(seg_len).is_none_or(|end| end > data.len())
+}
+
 fn valid_interscan_marker(data: &[u8], mut pos: usize) -> bool {
     if data.get(pos) != Some(&0xFF) {
         return false;
@@ -252,7 +278,7 @@ fn scan_entropy(
                 }
                 return EntropyStep::Fail(progress.truncated(
                     fill_start,
-                    at_limit,
+                    at_limit || !interscan_needs_more(data, q),
                     "invalid continuation after SOS",
                 ));
             }
@@ -269,9 +295,11 @@ fn next_jpeg_marker(
 ) -> Result<(u8, usize), Need> {
     if data.get(pos) != Some(&0xFF) {
         if progress.sof {
+            // H-47: the byte at `pos` is present and is not a marker, so no
+            // extension of the buffer can change this verdict.
             return Err(progress.truncated(
                 marker_start,
-                at_limit,
+                at_limit || pos < data.len(),
                 if progress.sos {
                     "invalid continuation after SOS"
                 } else {
@@ -336,9 +364,11 @@ pub fn analyze(data: &[u8], at_limit: bool) -> Need {
         match marker {
             0x00 => {
                 if progress.sof {
+                    // H-47: `FF 00` is outside entropy data here, so the
+                    // marker byte is in the buffer and the verdict is final.
                     return progress.truncated(
                         marker_start,
-                        at_limit,
+                        true,
                         if progress.sos {
                             "invalid marker 0x00 after SOS"
                         } else {
@@ -350,7 +380,8 @@ pub fn analyze(data: &[u8], at_limit: bool) -> Need {
             }
             0xD8 => {
                 if progress.sos {
-                    return progress.truncated(marker_start, at_limit, "next SOI after SOS");
+                    // H-47: the nested SOI marker is fully in the buffer.
+                    return progress.truncated(marker_start, true, "next SOI after SOS");
                 }
                 return Need::Reject("nested JPEG SOI".into());
             }
@@ -371,7 +402,9 @@ pub fn analyze(data: &[u8], at_limit: bool) -> Need {
         let seg_end = match jpeg_segment_end(data, pos, &progress, at_limit) {
             Ok(v) => v,
             Err(Need::Reject(_)) if progress.sof => {
-                return progress.truncated(marker_start, at_limit, "invalid segment after SOF");
+                // H-47: the only rejection here is a declared length below 2,
+                // which is decided by bytes already in the buffer.
+                return progress.truncated(marker_start, true, "invalid segment after SOF");
             }
             Err(need) => return need,
         };
@@ -379,7 +412,9 @@ pub fn analyze(data: &[u8], at_limit: bool) -> Need {
             if let Err(need) = apply_sof(data, pos, seg_end - pos, marker, &mut progress, at_limit)
             {
                 if progress.sos && matches!(&need, Need::Reject(_)) {
-                    return progress.truncated(marker_start, at_limit, "invalid SOF after SOS");
+                    // H-47: a structurally invalid SOF header is decided by
+                    // the segment bytes that are already present.
+                    return progress.truncated(marker_start, true, "invalid SOF after SOS");
                 }
                 return need;
             }

@@ -38,17 +38,9 @@ fn xorshift(state: &mut u64, out: &mut [u8]) {
 fn truncated_png_head() -> Vec<u8> {
     let mut at = 8usize;
     while at + 8 <= PNG.len() {
-        let len = u32::from_be_bytes([
-            PNG[at],
-            PNG[at + 1],
-            PNG[at + 2],
-            PNG[at + 3],
-        ]) as usize;
+        let len = u32::from_be_bytes([PNG[at], PNG[at + 1], PNG[at + 2], PNG[at + 3]]) as usize;
         if PNG.get(at + 4..at + 8) == Some(b"IDAT") {
-            let cut = at
-                .saturating_add(4)
-                .saturating_add(600)
-                .min(PNG.len());
+            let cut = at.saturating_add(4).saturating_add(600).min(PNG.len());
             return PNG[..cut].to_vec();
         }
         at = at.saturating_add(12).saturating_add(len);
@@ -103,7 +95,6 @@ impl ImageSource for CountingSource {
 }
 
 #[test]
-#[ignore = "H-46 red until H-47: the carve window grows on a decided verdict"]
 fn truncated_candidates_do_not_read_more_than_the_allowance() {
     let data = fixture();
     let image_bytes = data.len() as u64;
@@ -146,7 +137,10 @@ fn truncated_candidates_do_not_read_more_than_the_allowance() {
         report.stats.candidates,
         report.stats.carved,
     );
-    assert!(report.stats.carved >= CANDIDATES, "fixture must carve its candidates");
+    assert!(
+        report.stats.carved >= CANDIDATES,
+        "fixture must carve its candidates"
+    );
     let written = fs::read_dir(dir.path()).expect("output dir").count();
     assert_eq!(written, report.stats.carved);
 }

@@ -70,11 +70,13 @@ pub(super) fn analyze_with_meter(
     let boundaries = document_boundaries(data);
     let search_end = boundaries.first().copied().unwrap_or(data.len());
     if search_end <= 8 {
-        return if at_limit {
-            Need::Reject("PDF document is empty".into())
-        } else {
-            Need::More
-        };
+        // H-47: with no boundary the buffer itself is exactly the header, so
+        // only a longer buffer can supply a document. With a boundary already
+        // inside the first eight bytes the empty-document verdict is decided.
+        if !at_limit && boundaries.is_empty() {
+            return Need::More;
+        }
+        return Need::Reject("PDF document is empty".into());
     }
 
     let Ok(eofs) = find_eofs(data.get(..search_end).unwrap_or(data), work) else {

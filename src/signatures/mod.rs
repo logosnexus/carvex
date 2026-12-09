@@ -442,8 +442,16 @@ impl Analysis {
 pub enum Need {
     /// The `Analyzed` variant of `Need`.
     Analyzed(Analysis),
-    /// More bytes are required because the parser reached the current read limit
-    /// while the footer may still lie ahead.
+    /// More bytes are required because the current buffer cannot decide the
+    /// verdict.
+    ///
+    /// Contract (H-47): an analyzer returns `More` only when some extension of
+    /// the buffer could change its verdict — the decision depends on a byte at
+    /// or beyond the end of the buffer. Every other outcome is final even when
+    /// the caller has not reached its read limit (`at_limit == false`), so the
+    /// scanner may stop growing the carve window as soon as a final verdict is
+    /// returned. The verdict produced from a prefix is the same one the parser
+    /// reaches when the window is allowed to grow to the hard limit.
     More,
     /// The header matched but the structure is invalid (false positive).
     Reject(String),
