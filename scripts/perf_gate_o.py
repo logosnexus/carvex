@@ -245,10 +245,16 @@ def main() -> int:
         )
         expected_digest = None
     args = ["--mode", "raw", "--no-fs", "--threads", "1"]
-    synth = bench(a.carvex, fixture, args, os.path.join(synth_dir, "cand"), fixture_sha, 1, "O-SYNTH")
+    # CI runners can be cold: the very first scan of the freshly written fixture
+    # may be several times slower than the next one, which says nothing about
+    # the binary under test.  Warm the fixture and time the median of three
+    # runs so the same-binary wall check measures the harness, not page-cache
+    # state (the CI release gate saw 0.30x here before this change).
+    bench(a.carvex, fixture, args, os.path.join(synth_dir, "warm"), fixture_sha, 1, "O-SYNTH warm-up")
+    synth = bench(a.carvex, fixture, args, os.path.join(synth_dir, "cand"), fixture_sha, 3, "O-SYNTH")
     check_digest("O-SYNTH", synth, st["expected_files"], expected_digest, failures, notes)
     synth2 = bench(
-        a.carvex, fixture, args, os.path.join(synth_dir, "self"), fixture_sha, 1, "O-SYNTH self"
+        a.carvex, fixture, args, os.path.join(synth_dir, "self"), fixture_sha, 3, "O-SYNTH self"
     )
     if synth2.get("digest") != synth.get("digest"):
         failures.append("O-SYNTH: digest differs between two runs of the same binary")
