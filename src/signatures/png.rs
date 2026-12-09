@@ -148,8 +148,10 @@ fn read_png_chunk<'a>(
     if !ctype.iter().all(u8::is_ascii_alphabetic) {
         // A damaged chunk after a complete IHDR/IDAT is a salvageable
         // prefix, not a false header.  B-08 keeps the valid prefix.
+        // H-47: all four type bytes are already in the buffer (the header
+        // check above guarantees it), so the verdict is final.
         if progress.ihdr && progress.idat {
-            return Err(truncated_need("invalid chunk type after IDAT"));
+            return Err(progress.truncated(true, "invalid chunk type after IDAT"));
         }
         return Err(Need::Reject("PNG chunk type is not alphabetic".into()));
     }
