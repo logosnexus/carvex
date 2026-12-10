@@ -517,13 +517,46 @@ fn truncated(
 // compare with the frame geometry.  Spliced scans then fail even though every
 // marker is structurally valid.
 
-use std::collections::HashMap;
-
 type HuffmanTables = Vec<(usize, usize, HuffmanTable)>;
 
+const FAST_BITS: usize = 10;
+
+/// H-52: canonical Huffman decoding tables. Index 1 is length 1 up to index
+/// 16; codes of one length are consecutive in `symbols`. This replaces the
+/// former per-bit `HashMap<(length, code), symbol>` lookup in the hot loop
+/// with two array reads and one slice read, with identical results.
 #[derive(Clone, Default)]
 struct HuffmanTable {
-    codes: HashMap<(u8, u16), u8>,
+    counts: [u8; 17],
+    first_code: [u16; 17],
+    first_symbol: [u16; 17],
+    symbols: Vec<u8>,
+    /// H-52: prefix table indexed by the next ten bits. `(length << 8) |
+    /// symbol`, or 0 when the code is longer than ten bits. Prefix-free
+    /// canonical tables make a miss unambiguous, so the canonical loop
+    /// remains the exact fallback.
+    fast: Vec<u16>,
+}
+
+impl HuffmanTable {
+    fn build_fast(&mut self) {
+        let mut fast = vec![0u16; 1 << FAST_BITS];
+        for len in 1..=FAST_BITS {
+            let count = usize::from(self.counts.get(len).copied().unwrap_or(0));
+            let first_code = usize::from(self.first_code.get(len).copied().unwrap_or(0));
+            let first_symbol = usize::from(self.first_symbol.get(len).copied().unwrap_or(0));
+            let shift = FAST_BITS - len;
+            for j in 0..count {
+                let symbol = self.symbols.get(first_symbol + j).copied().unwrap_or(0);
+                let entry = ((len as u16) << 8) | u16::from(symbol);
+                let base = (first_code + j) << shift;
+                for slot in fast.iter_mut().skip(base).take(1usize << shift) {
+                    *slot = entry;
+                }
+            }
+        }
+        self.fast = fast;
+    }
 }
 
 /// Header-only frame claim used by the H-06 memory guard.
@@ -636,15 +669,18 @@ fn parse_dht_segment(data: &[u8], pos: usize) -> Option<(HuffmanTables, usize)> 
         let mut idx = 0usize;
         let mut table = HuffmanTable::default();
         for (i, &count) in counts.iter().enumerate() {
+            let len = i + 1;
+            *table.counts.get_mut(len)? = count;
+            *table.first_code.get_mut(len)? = code;
+            *table.first_symbol.get_mut(len)? = u16::try_from(idx).ok()?;
             for _ in 0..count {
-                table
-                    .codes
-                    .insert(((i + 1) as u8, code), *symbols.get(idx)?);
+                table.symbols.push(*symbols.get(idx)?);
                 idx += 1;
                 code = code.checked_add(1)?;
             }
             code <<= 1;
         }
+        table.build_fast();
         entries.push((class as usize, id, table));
     }
     if q != end {
@@ -935,7 +971,25 @@ fn median_f64(sorted: &[f64]) -> f64 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn strict_baseline_scan(data: &[u8]) -> Option<Result<(), String>> {
+    strict_baseline_scan_inner(data, &mut None)
+}
+
+/// H-52: like `strict_baseline_scan`, but also reports where the final
+/// post-scan check found trailing non-marker bytes. The validation path uses
+/// the position to prove the pinned decoder would skip that trailer to the
+/// analysed EOI and succeed.
+pub(crate) fn strict_scan_with_trailer(data: &[u8]) -> (Option<Result<(), String>>, Option<usize>) {
+    let mut extra_pos = None;
+    let result = strict_baseline_scan_inner(data, &mut extra_pos);
+    (result, extra_pos)
+}
+
+fn strict_baseline_scan_inner(
+    data: &[u8],
+    extra_pos: &mut Option<usize>,
+) -> Option<Result<(), String>> {
     if data.get(0..2) != Some(&[0xFF, 0xD8]) {
         return None;
     }
@@ -984,14 +1038,19 @@ pub(crate) fn strict_baseline_scan(data: &[u8]) -> Option<Result<(), String>> {
             0xDA => {
                 let frame = frame.as_ref()?;
                 let (scan, entropy) = parse_sos_header(data, pos, frame)?;
-                return Some(check_baseline_mcus(
+                let result = check_baseline_mcus(
                     data.get(entropy..)?,
                     frame,
                     &scan,
                     &dc_tables,
                     &ac_tables,
                     restart_interval,
-                ));
+                    extra_pos,
+                );
+                if let Some(pos) = *extra_pos {
+                    *extra_pos = Some(entropy.saturating_add(pos));
+                }
+                return Some(result);
             }
             _ => pos = skip_jpeg_segment(data, pos)?,
         }
@@ -1012,15 +1071,26 @@ enum Marker {
 
 enum Loaded {
     Byte(u8),
-    Marker(Marker),
+    Marker,
 }
 
+/// H-52: entropy reader with a committed bit window. Bytes are loaded once
+/// into a window of at most 23 bits (the most a 16-bit request can need);
+/// the canonical tables and the 10-bit prefix table consume from it without
+/// re-reading. `unit_start`/`unit_end` record where each still-unconsumed
+/// input byte came from, so `take_marker` resumes at the byte after the
+/// padding even when a speculative prefix fill read ahead. Stuffed `FF 00`
+/// bytes and markers are handled by `load`, exactly as before.
 struct BitReader<'a> {
     data: &'a [u8],
     pos: usize,
-    current: u8,
-    bits_left: u8,
-    pending: Option<Marker>,
+    window: u32,
+    window_bits: u8,
+    /// Input end offset of each loaded-but-not-fully-consumed byte, as a ring.
+    unit_end: [usize; 4],
+    head: u8,
+    units: u8,
+    pending_start: Option<usize>,
 }
 
 impl BitReader<'_> {
@@ -1036,50 +1106,101 @@ impl BitReader<'_> {
             if next == 0xFF {
                 continue;
             }
-            return Some(match next {
-                0x00 => Loaded::Byte(0xFF),
-                0xD0..=0xD7 => Loaded::Marker(Marker::Restart(next)),
-                0xD9 => Loaded::Marker(Marker::Eoi),
-                _ => Loaded::Marker(Marker::Other),
-            });
+            if next == 0x00 {
+                return Some(Loaded::Byte(0xFF));
+            }
+            return Some(Loaded::Marker);
+        }
+    }
+
+    /// Fill the window to at least `n` bits (n <= 16). A marker or the end of
+    /// the entropy slice stops the fill; the bits already present stay valid.
+    fn fill_to(&mut self, n: u8) -> Result<(), &'static str> {
+        while self.window_bits < n {
+            if self.pending_start.is_some() {
+                return Err("marker before all MCUs were decoded");
+            }
+            let start = self.pos;
+            match self.load() {
+                Some(Loaded::Byte(byte)) => {
+                    let slot = (usize::from(self.head) + usize::from(self.units)) & 3;
+                    let Some(unit_end) = self.unit_end.get_mut(slot) else {
+                        return Err("entropy window overflow");
+                    };
+                    *unit_end = self.pos;
+                    self.window = (self.window << 8) | u32::from(byte);
+                    self.window_bits = self.window_bits.saturating_add(8);
+                    self.units = self.units.saturating_add(1);
+                }
+                Some(Loaded::Marker) => {
+                    self.pending_start = Some(start);
+                    return Err("marker before all MCUs were decoded");
+                }
+                None => return Err("entropy data ended before all MCUs"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Discard `n` bits from the top of the window, dropping whole input
+    /// units as they become empty.
+    fn consume(&mut self, n: u8) {
+        self.window_bits = self.window_bits.saturating_sub(n);
+        let keep = (usize::from(self.window_bits) + 7) >> 3;
+        let units = usize::from(self.units);
+        if keep < units {
+            let drop = units - keep;
+            self.head = ((usize::from(self.head) + drop) & 3) as u8;
+            self.units = keep as u8;
         }
     }
 
     fn read_bit(&mut self) -> Result<u8, String> {
-        if self.bits_left == 0 {
-            match self.load() {
-                Some(Loaded::Byte(b)) => {
-                    self.current = b;
-                    self.bits_left = 8;
-                }
-                Some(Loaded::Marker(m)) => {
-                    self.pending = Some(m);
-                    return Err("marker before all MCUs were decoded".into());
-                }
-                None => return Err("entropy data ended before all MCUs".into()),
-            }
-        }
-        self.bits_left -= 1;
-        Ok((self.current >> self.bits_left) & 1)
+        self.fill_to(1)?;
+        let shift = self.window_bits - 1;
+        let bit = ((self.window >> shift) & 1) as u8;
+        self.consume(1);
+        Ok(bit)
     }
 
     fn read_bits(&mut self, n: u32) -> Result<u32, String> {
         if n > 16 {
             return Err("invalid coefficient bit count".into());
         }
-        let mut value = 0u32;
-        for _ in 0..n {
-            value = (value << 1) | u32::from(self.read_bit()?);
+        if n == 0 {
+            return Ok(0);
         }
+        let n = n as u8;
+        self.fill_to(n)?;
+        let shift = self.window_bits - n;
+        let mask = (1u32 << n) - 1;
+        let value = (self.window >> shift) & mask;
+        self.consume(n);
         Ok(value)
     }
 
-    fn take_marker(&mut self) -> Result<Marker, String> {
-        if let Some(marker) = self.pending.take() {
-            return Ok(marker);
-        }
-        self.bits_left = 0;
+    fn take_marker(&mut self, extra_pos: &mut Option<usize>) -> Result<Marker, String> {
+        // Padding bits belong to the oldest unconsumed input byte; anything
+        // after that byte must be a marker sequence. Restart the marker scan
+        // from that exact byte so the extra-entropy check sees the same byte
+        // the original byte-at-a-time reader would have seen.
+        let start = if self.units > 0 {
+            self.unit_end
+                .get(usize::from(self.head) & 3)
+                .copied()
+                .unwrap_or(self.pos)
+        } else if let Some(start) = self.pending_start {
+            start
+        } else {
+            self.pos
+        };
+        self.window = 0;
+        self.window_bits = 0;
+        self.units = 0;
+        self.pending_start = None;
+        self.pos = start;
         if *self.data.get(self.pos).ok_or("missing marker")? != 0xFF {
+            *extra_pos = Some(self.pos);
             return Err("extra entropy data after the last MCU".into());
         }
         self.pos += 1;
@@ -1105,6 +1226,7 @@ fn check_baseline_mcus(
     dc_tables: &[Option<HuffmanTable>; 4],
     ac_tables: &[Option<HuffmanTable>; 4],
     restart_interval: u32,
+    extra_pos: &mut Option<usize>,
 ) -> Result<(), String> {
     let mcu_w = (frame.width as u64).div_ceil(8 * frame.max_h as u64);
     let mcu_h = (frame.height as u64).div_ceil(8 * frame.max_v as u64);
@@ -1112,15 +1234,18 @@ fn check_baseline_mcus(
     let mut reader = BitReader {
         data: entropy,
         pos: 0,
-        current: 0,
-        bits_left: 0,
-        pending: None,
+        window: 0,
+        window_bits: 0,
+        unit_end: [0; 4],
+        head: 0,
+        units: 0,
+        pending_start: None,
     };
     let mut decoded = 0u64;
     let mut restart_index = 0u8;
     while decoded < expected {
         if restart_interval > 0 && decoded > 0 && decoded % restart_interval as u64 == 0 {
-            match reader.take_marker()? {
+            match reader.take_marker(&mut None)? {
                 Marker::Restart(marker) if marker == 0xD0 + restart_index => {
                     restart_index = (restart_index + 1) & 7;
                 }
@@ -1149,7 +1274,7 @@ fn check_baseline_mcus(
         }
         decoded += 1;
     }
-    match reader.take_marker()? {
+    match reader.take_marker(extra_pos)? {
         Marker::Eoi => Ok(()),
         Marker::Restart(_) => Err("restart marker after the last MCU".into()),
         Marker::Other => Err("unexpected marker after the last MCU".into()),
@@ -1192,11 +1317,43 @@ fn decode_block(
 }
 
 fn decode_symbol(reader: &mut BitReader<'_>, table: &HuffmanTable) -> Result<u8, String> {
+    // H-52: the overwhelmingly common codes fit in ten bits. Fill the
+    // window speculatively; a marker or EOF just leaves fewer bits and the
+    // canonical loop below reports exactly the error it always did.
+    let mut start = 1usize;
     let mut code = 0u16;
-    for length in 1..=16u8 {
+    if !table.fast.is_empty() {
+        let _ = reader.fill_to(FAST_BITS as u8);
+        if usize::from(reader.window_bits) >= FAST_BITS {
+            let shift = usize::from(reader.window_bits) - FAST_BITS;
+            let index = ((reader.window >> shift) as usize) & ((1 << FAST_BITS) - 1);
+            let entry = table.fast.get(index).copied().unwrap_or(0);
+            let len = (entry >> 8) as u8;
+            if len != 0 {
+                reader.consume(len);
+                return Ok((entry & 0xFF) as u8);
+            }
+            // On a miss the prefix is already known; resume at the next
+            // length instead of re-reading those bits.
+            reader.consume(FAST_BITS as u8);
+            code = u16::try_from(index).unwrap_or(0);
+            start = FAST_BITS + 1;
+        }
+    }
+    for length in start..=16usize {
         code = (code << 1) | u16::from(reader.read_bit()?);
-        if let Some(&symbol) = table.codes.get(&(length, code)) {
-            return Ok(symbol);
+        let count = u16::from(table.counts.get(length).copied().unwrap_or(0));
+        let first = table.first_code.get(length).copied().unwrap_or(0);
+        if code >= first {
+            let delta = code - first;
+            if delta < count {
+                let base = usize::from(table.first_symbol.get(length).copied().unwrap_or(0));
+                return table
+                    .symbols
+                    .get(base + usize::from(delta))
+                    .copied()
+                    .ok_or_else(|| "invalid Huffman code in entropy data".into());
+            }
         }
     }
     Err("invalid Huffman code in entropy data".into())

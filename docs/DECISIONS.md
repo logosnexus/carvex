@@ -2597,3 +2597,56 @@ decision, and the consequences.
   threshold/baseline edit, and no existing test modified; the three
   `h50_tests` unit tests are additions. Wall time remains advisory under
   D-96 rule 11.
+
+## D-102. H-52 decode-mode JPEG validation: strict scan first, scaled verify, no note changes (2026-12-10)
+
+- **Context:** `--validate decode` on the raw `DeletedImage` twin cost 4.84x
+  the default wall; JPEG dominated at 6.23x. A profile of 62 strict scans and
+  72 decodes put the strict baseline scan at 632 ms and the pixel decode at
+  308 ms. Cross-tabulating the two results showed 46 files that decode
+  successfully and are then rejected by the strict scan (35 of them only for
+  "extra entropy data after the last MCU"), 3 strict `None`, 13 strict `Ok`
+  and 10 decoder errors. The harness requires the same digest, labels,
+  scores and notes, with the splice rate at or below 0.001.
+- **Decision:** three changes, all inside the JPEG validator:
+  1. The strict scanner's per-bit `HashMap<(length, code), symbol>` lookup
+     becomes canonical arrays (`counts`, `first_code`, `first_symbol`,
+     `symbols`) plus a 10-bit prefix table. The entropy reader keeps a
+     committed bit window of at most 23 bits and a 4-slot ring of input
+     offsets, so each byte is loaded once; `take_marker` resumes at the byte
+     after the padding and still reports the first non-marker byte.
+  2. The strict scan runs before the pixel decode. The pixel decode is
+     skipped only when the strict rejection is exactly the final post-scan
+     "extra entropy data after the last MCU" and the next marker after the
+     rejected trailer is the analysed EOI. jpeg-decoder 0.3.2's
+     `read_marker` deliberately skips extraneous bytes to the next marker
+     (libjpeg compatibility), and `read_info()` has already succeeded, so
+     the full decode can only reproduce the same Partial note. Any other
+     marker keeps the decode authoritative.
+  3. When the strict result is `Err` or `None`, pixels are never consulted:
+     the validator confirms decoder success at 1/8 scale
+     (`Decoder::scale(1, 1)`), capturing `info()` before scaling so the
+     dimension note is unchanged, and falls back to a fresh full decode if
+     scaling itself fails. Strict `Ok` files still decode fully for the
+     content-continuity check.
+  The trailer position is converted from entropy-relative to file-relative
+  before `trailer_marker_is_eoi` uses it. A snapshot/restore 9-bit peek was
+  measured first and rejected (JPEG decode 0.400 -> 0.469 s).
+- **Evidence:** raw twin 261,628,416 B, `bench/perf/bench_o.py`, one thread,
+  medians of 21 reps over three interleaved rounds: default 0.227-0.231 s,
+  decode 0.432-0.435 s, ratio **1.879-1.908x, median 1.903x** (CPU ratio
+  2.05-2.10x; VmHWM 14.3-14.4 MiB, unchanged). JPEG-only wall 0.163-0.174 ->
+  0.369-0.384 s; PNG and PDF stay at 1.0-1.4x. The 254-file
+  `--validate decode` JSON has zero validation-field diffs against the H-48
+  build and keeps digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (254 files, 10,543,163 B) with identical counters. The splice guard is
+  3/4,000 = 0.0008 (limit 0.001); both PNG bomb guards pass.
+- **Non-decisions:** no label, score or note changed; the differential
+  compares `validation`, `validity`, `notes`, `checks` and
+  `validated_bytes` per file. No frozen threshold, baseline, metric or
+  `scripts/repro_xfail.txt` edit, no dependency change (`miniz_oxide` stays,
+  D-98), no existing test changed. One new unit test
+  (`h52_trailer_eoi_skip_keeps_the_strict_note`) pins the note and the
+  absolute trailer position. Wall time remains advisory under D-96 rule 11.
+
