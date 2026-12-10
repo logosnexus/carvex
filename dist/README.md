@@ -1,17 +1,19 @@
 # CarveX 0.3.1 prebuilt binaries
 
-These binaries were rebuilt from current `main` after Part O (H-46 … H-51 and
-H-48), build commit `f903f01088057ba29376c48803ffbe4aa91ea9c7` (descendant of
+These binaries were rebuilt from current `main` after Part O (H-46 … H-51, H-48 and
+H-50), build commit `d64fd4e27ce347a6eac94f3feca0a3303f313eab` (descendant of
 release tag `v0.3.1` at `d5be769b93c5a9989cd53a69d7d662c10eb13996`). Both
-report `carvex 0.3.1` and write `tool_info.commit = f903f0108805` in schema-2
+report `carvex 0.3.1` and write `tool_info.commit = d64fd4e27ce3` in schema-2
 reports.
 
-The product-visible change since the previous dist build (H-51) is performance
-only: H-48 keeps the already-read prefix when a carve window grows, reserves
-only the added bytes, and starts PNG windows at 16 KiB (JPEG/PDF stay at
-64 KiB). `--sync batch` remains the default and `each` / `none` stay
-selectable. Scan output is byte-identical: the 254-file `DeletedImage` digest
-is `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+The product-visible change since the previous dist build (H-48) is performance
+only: H-50 records the maximal runs of non-zero 4 KiB pages once per discovery
+task and shares them across the enabled types, so all-zero pages are not
+searched three times. The candidate list, candidate order and
+`--max-candidates` quota are unchanged. `--sync batch` remains the default and
+`each` / `none` stay selectable. Scan output is byte-identical: the 254-file
+`DeletedImage` digest is
+`6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
 (10,543,163 bytes) before and after.
 
 | File | Platform | Notes |
@@ -38,12 +40,12 @@ dependency was added; remedy is the glibc-linked Linux binary (R2-02).
 - Windows linker: `/usr/bin/x86_64-w64-mingw32-gcc`
 - Windows strip: `/usr/bin/x86_64-w64-mingw32-strip`
 - Wine: `/usr/bin/wine` (wine32 missing; the PE32+ binary runs anyway)
-- Source: `main` at `f903f01088057ba29376c48803ffbe4aa91ea9c7`
+- Source: `main` at `d64fd4e27ce347a6eac94f3feca0a3303f313eab`
 
 ## Build commands
 
 ```bash
-# from repository root at f903f01 (clean working tree)
+# from repository root at d64fd4e (clean working tree)
 cargo build --release --locked --target x86_64-unknown-linux-gnu
 cargo build --release --locked --target x86_64-pc-windows-gnu
 cp target/x86_64-unknown-linux-gnu/release/carvex dist/carvex-linux-x86_64
@@ -57,8 +59,8 @@ CI=true bash scripts/check_dist.sh   # DIST OK version=0.3.1
 ## Checksums
 
 ```text
-cece9adecf6a647742dae2147c17b7965e5e59f59e6c2bad797ad5f4b95d5b9a  carvex-linux-x86_64
-79e68ccb0c3dce6cf0f24a44cb2ee90b4fbaa3b96a1a3d3f3903ba900c34948f  carvex-windows-x86_64.exe
+3c97de282704ae01d9670a9e28a868737b071370287d4c5086d745cc30085af6  carvex-linux-x86_64
+7755608d4f686fd12a0bea799bd95c7d3405ce023822336d4b27a97722fd44a0  carvex-windows-x86_64.exe
 ```
 
 ## Execution evidence
@@ -69,7 +71,7 @@ The exact files in this directory were executed before commit.
 
 - `--version`: `carvex 0.3.1`
 - `info bench/images/mixed_fat32.img`: identified FAT32 (62.0 MiB), volume CARVEXFAT
-- `scan bench/images/mixed_fat32.img -o <tmp>/out --force --json-report <tmp>/report.json`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=f903f0108805`
+- `scan bench/images/mixed_fat32.img -o <tmp>/out --force --json-report <tmp>/report.json`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=d64fd4e27ce3`
 - Review repro (`scripts/review_repro.py --assert --ntfs-image bench/images/all-deleted_ntfs.img --xfail scripts/repro_xfail.txt`):
   **34 scenarios, 0 failures, 0 XPASS, 4 skipped** (qemu-img and the
   full-FAT32 R8 arm are unavailable in this invocation).
@@ -78,7 +80,7 @@ The exact files in this directory were executed before commit.
 
 - `wine carvex-windows-x86_64.exe --version`: `carvex 0.3.1`
 - `wine carvex-windows-x86_64.exe info Z:/home/kali/carvex/bench/images/mixed_fat32.img`: identified FAT32 (62.0 MiB), volume CARVEXFAT
-- `wine carvex-windows-x86_64.exe scan ... --json-report ...`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=f903f0108805`
+- `wine carvex-windows-x86_64.exe scan ... --json-report ...`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=d64fd4e27ce3`
 
 ## X23 / R5 / G8 (shipped Linux glibc binary)
 
