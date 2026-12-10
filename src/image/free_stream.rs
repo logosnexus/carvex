@@ -117,6 +117,14 @@ impl ImageSource for FreeStreamSource<'_> {
         self.len
     }
 
+    fn set_cache_bytes(&self, bytes: u64) {
+        self.backing.set_cache_bytes(bytes);
+    }
+
+    fn cache_bytes(&self) -> u64 {
+        self.backing.cache_bytes()
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || offset >= self.len {
             return Ok(0);

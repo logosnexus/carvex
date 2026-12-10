@@ -10,17 +10,22 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
 use super::{adler32, le_u16, le_u32, le_u64, record_unreadable_detail, OnReadError, RegionLog};
-use crate::io::{read_vec_at, ImageSource, RawFile};
+use crate::io::{read_exact_at, read_vec_at, ImageSource, RawFile};
 use anyhow::{bail, Context, Result};
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress, Status};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const EWF_MAGIC: &[u8] = b"EVF\x09\x0d\x0a\xff\x00";
 const LVF_MAGIC: &[u8] = b"LVF\x09\x0d\x0a\xff\x00";
 const CACHE_CHUNKS: usize = 8;
+/// H-49: compressed chunks are inflated through a fixed read window; a chunk
+/// larger than this stays bounded instead of allocating its stored size.
+const INFLATE_WINDOW: usize = 64 * 1024;
 /// P12/H-44: the chunk cache is also capped by retained bytes, so a large
 /// declared chunk cannot pin 8 × 64 MiB outside `--max-memory` accounting.
 /// 256 KiB keeps the historical 8 × 32 KiB working set unchanged.
@@ -35,17 +40,38 @@ struct ChunkRef {
     compressed: bool,
     /// Logical chunk index, used to size the final (partial) chunk.
     index: usize,
+    /// H-49: stored bytes from `offset` to the next chunk (or the end of the
+    /// section data). Compressed chunks are inflated inside this bound; stored
+    /// chunks read payload + Adler-32 trailer without touching the next chunk.
+    stored_len: u64,
 }
 
-#[derive(Default)]
 struct Cache {
     order: VecDeque<usize>,
     data: HashMap<usize, Arc<Vec<u8>>>,
     /// Sum of `data` value lengths, so eviction can enforce a byte cap.
     bytes: usize,
+    bytes_cap: usize,
+    max_chunks: usize,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new(CACHE_BYTES, CACHE_CHUNKS)
+    }
 }
 
 impl Cache {
+    fn new(bytes_cap: usize, max_chunks: usize) -> Self {
+        Self {
+            order: VecDeque::new(),
+            data: HashMap::new(),
+            bytes: 0,
+            bytes_cap,
+            max_chunks: max_chunks.max(1),
+        }
+    }
+
     /// P12/H-44: evict while the cache would exceed either the chunk count or
     /// the byte cap, then always retain the new chunk. A chunk larger than the
     /// byte cap is therefore held alone instead of evicting itself in a loop.
@@ -57,8 +83,8 @@ impl Cache {
             } else {
                 len
             };
-            let fits = self.order.len() < CACHE_CHUNKS
-                && self.bytes.saturating_add(incoming) <= CACHE_BYTES;
+            let fits = self.order.len() < self.max_chunks
+                && self.bytes.saturating_add(incoming) <= self.bytes_cap;
             if fits {
                 break;
             }
@@ -73,6 +99,23 @@ impl Cache {
         }
         self.order.push_back(index);
     }
+
+    /// H-49/Q21: apply a cache size derived from `--max-memory`. Evict
+    /// immediately so a scan that lowers the budget does not retain more than
+    /// the new cap.
+    fn set_limits(&mut self, bytes_cap: usize, max_chunks: usize) {
+        self.bytes_cap = bytes_cap;
+        self.max_chunks = max_chunks.max(1);
+        while !self.order.is_empty()
+            && (self.order.len() > self.max_chunks || self.bytes > self.bytes_cap)
+        {
+            if let Some(old) = self.order.pop_front() {
+                if let Some(removed) = self.data.remove(&old) {
+                    self.bytes = self.bytes.saturating_sub(removed.len());
+                }
+            }
+        }
+    }
 }
 
 /// A read-only, multi-segment EWF-E01 image.
@@ -83,6 +126,9 @@ pub struct E01Image {
     chunk_size: usize,
     len: u64,
     cache: Mutex<Cache>,
+    /// H-49: bytes the reader asked the container files for, before any
+    /// decompression. Exposed for the exact-read counting test.
+    container_read_bytes: AtomicU64,
     on_read_error: OnReadError,
     unreadable: RegionLog,
 }
@@ -210,9 +256,29 @@ impl E01Image {
             chunk_size,
             len,
             cache: Mutex::new(Cache::default()),
+            container_read_bytes: AtomicU64::new(0),
             on_read_error,
             unreadable,
         })
+    }
+
+    /// H-49: bytes the reader requested from the segment files so far.
+    pub fn container_read_bytes(&self) -> u64 {
+        self.container_read_bytes.load(Ordering::Relaxed)
+    }
+
+    /// H-49/Q21: resize the decoded-chunk cache. The scanner charges the
+    /// returned [`ImageSource::cache_bytes`] value to `--max-memory`.
+    fn apply_cache_bytes(&self, bytes: u64) {
+        let cap = usize::try_from(bytes)
+            .unwrap_or(usize::MAX)
+            .max(CACHE_BYTES);
+        let chunk_size = self.chunk_size.max(1);
+        let chunks = cap.saturating_div(chunk_size).saturating_add(1);
+        let max_chunks = chunks.max(CACHE_CHUNKS);
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.set_limits(cap, max_chunks);
+        }
     }
 
     /// Backing files tracked for source-change detection.
@@ -260,83 +326,111 @@ impl E01Image {
                 reference.segment
             )
         })?;
-        let available = file.len().saturating_sub(reference.offset);
         let expected = self.chunk_len(reference);
-        let chunk_start = reference.index as u64 * self.chunk_size as u64;
-
-        let allocate = |bytes: usize| -> Result<Vec<u8>> {
-            let mut out = Vec::new();
-            out.try_reserve_exact(bytes)
-                .context("EWF chunk allocation failed")?;
-            out.resize(bytes, 0);
-            Ok(out)
-        };
-
         if reference.compressed {
-            if available < 2 {
+            self.inflate_chunk(file, reference, expected)
+        } else {
+            self.read_stored_chunk(file, reference, expected)
+        }
+    }
+
+    /// H-49: inflate only `stored_len` bytes through one reused inflater per
+    /// worker. The old path built a `ZlibDecoder` over a 32 KiB reader for
+    /// every chunk and therefore -- with an unbounded `end` -- asked the
+    /// container for 32 KiB regardless of the compressed length.
+    fn inflate_chunk(
+        &self,
+        file: &RawFile,
+        reference: &ChunkRef,
+        expected: usize,
+    ) -> Result<Vec<u8>> {
+        let chunk_start = reference.index as u64 * self.chunk_size as u64;
+        if reference.stored_len < 2 {
+            return self.unreadable_or_bail(
+                chunk_start,
+                expected as u64,
+                "EWF compressed chunk is truncated",
+                format!(
+                    "EWF compressed chunk at byte {} is truncated",
+                    reference.offset
+                ),
+            );
+        }
+        let mut out = allocate_chunk(expected)?;
+        let filled = INFLATE_STATE.with(|state| {
+            INFLATE_INPUT.with(|input| {
+                let mut state = state.borrow_mut();
+                let mut input = input.borrow_mut();
+                state.reset(true);
+                inflate_windows(
+                    file,
+                    reference,
+                    &mut input,
+                    &mut state,
+                    &mut out,
+                    &self.container_read_bytes,
+                )
+            })
+        });
+        let filled = match filled {
+            Ok(filled) => filled,
+            Err(error) => {
                 return self.unreadable_or_bail(
                     chunk_start,
                     expected as u64,
-                    "EWF compressed chunk is truncated",
+                    "cannot decompress EWF chunk",
                     format!(
-                        "EWF compressed chunk at byte {} is truncated",
+                        "cannot decompress EWF chunk at byte {}: {error}",
                         reference.offset
                     ),
                 );
             }
-            let mut out = allocate(expected)?;
-            let mut decoder = ZlibDecoder::new(EwfChunkReader {
-                file,
-                offset: reference.offset,
-                end: file.len(),
-            })
-            .take(expected as u64);
-            let mut filled = 0usize;
-            while filled < expected {
-                let target = out.get_mut(filled..).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "EWF decode buffer")
-                })?;
-                match decoder.read(target) {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(e) => {
-                        return self.unreadable_or_bail(
-                            chunk_start,
-                            expected as u64,
-                            "cannot decompress EWF chunk",
-                            format!(
-                                "cannot decompress EWF chunk at byte {}: {e}",
-                                reference.offset
-                            ),
-                        );
-                    }
-                }
-            }
-            if filled < expected {
-                self.record_short_tail(chunk_start, filled, expected, reference)?;
-            }
-            Ok(out)
-        } else {
-            // A final chunk may be stored short (its checksum then covers only
-            // the real bytes) or padded to the full chunk size (some writers,
-            // and our fixtures, checksum the full chunk).  Accept either.
-            let mut candidates = vec![expected];
-            if self.chunk_size != expected {
-                candidates.push(self.chunk_size);
-            }
+        };
+        if filled < expected {
+            self.record_short_tail(chunk_start, filled, expected, reference)?;
+        }
+        Ok(out)
+    }
+
+    /// H-49: one bounded read for a stored chunk. `stored_len` comes from the
+    /// next chunk offset (or the section end), so the reader never consumes
+    /// the next chunk or the table that follows it.
+    fn read_stored_chunk(
+        &self,
+        file: &RawFile,
+        reference: &ChunkRef,
+        expected: usize,
+    ) -> Result<Vec<u8>> {
+        let chunk_start = reference.index as u64 * self.chunk_size as u64;
+        // A final chunk may be stored short (its checksum then covers only the
+        // real bytes) or padded to the full chunk size (some writers, and our
+        // fixtures, checksum the full chunk).  Accept either.
+        let mut candidates = vec![expected];
+        if self.chunk_size != expected {
+            candidates.push(self.chunk_size);
+        }
+        let payload = candidates.iter().copied().max().unwrap_or(expected);
+        let want = (payload as u64).saturating_add(4);
+        let read_len = reference.stored_len.min(want);
+        if read_len >= 4 {
+            let len = usize::try_from(read_len).context("EWF chunk read length")?;
+            let mut raw = allocate_chunk(len)?;
+            read_exact_at(file, &mut raw, reference.offset)
+                .with_context(|| format!("short EWF chunk at byte {}", reference.offset))?;
+            self.container_read_bytes
+                .fetch_add(read_len, Ordering::Relaxed);
             for stored_len in candidates {
-                let want = stored_len as u64 + 4;
-                if available < want {
+                let candidate = stored_len as u64 + 4;
+                if read_len < candidate {
                     continue;
                 }
-                let raw = read_vec_at(file, reference.offset, want as usize)?;
                 let stored_bytes = raw
                     .get(..stored_len)
                     .with_context(|| format!("short EWF chunk at byte {}", reference.offset))?;
                 let stored = adler32(stored_bytes);
                 let checksum = le_u32(&raw, stored_len, "EWF chunk checksum")?;
                 if stored == checksum {
-                    let mut out = allocate(expected)?;
+                    let mut out = allocate_chunk(expected)?;
                     let copy = expected.min(stored_len);
                     let destination = out.get_mut(..copy).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "EWF decode buffer")
@@ -348,16 +442,16 @@ impl E01Image {
                     return Ok(out);
                 }
             }
-            self.unreadable_or_bail(
-                chunk_start,
-                expected as u64,
-                "checksum mismatch in EWF chunk",
-                format!(
-                    "checksum mismatch in EWF chunk at byte {}",
-                    reference.offset
-                ),
-            )
         }
+        self.unreadable_or_bail(
+            chunk_start,
+            expected as u64,
+            "checksum mismatch in EWF chunk",
+            format!(
+                "checksum mismatch in EWF chunk at byte {}",
+                reference.offset
+            ),
+        )
     }
 
     /// Record the zero-filled tail of a compressed chunk that ended early.
@@ -414,6 +508,16 @@ impl ImageSource for E01Image {
         self.len
     }
 
+    fn set_cache_bytes(&self, bytes: u64) {
+        self.apply_cache_bytes(bytes);
+    }
+
+    fn cache_bytes(&self) -> u64 {
+        self.cache
+            .lock()
+            .map_or(CACHE_BYTES as u64, |cache| cache.bytes_cap as u64)
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         if offset >= self.len || buf.is_empty() {
             return Ok(0);
@@ -450,25 +554,110 @@ impl ImageSource for E01Image {
     }
 }
 
-/// Streams one compressed chunk without loading the rest of its segment.
-struct EwfChunkReader<'a> {
-    file: &'a RawFile,
-    offset: u64,
-    end: u64,
+// H-49: one inflater and one read window per worker thread, reused across
+// chunks. `Decompress` keeps its window allocation between calls; `reset`
+// starts a fresh zlib stream for the next chunk.
+thread_local! {
+    static INFLATE_STATE: RefCell<Decompress> = RefCell::new(Decompress::new(true));
+    static INFLATE_INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-impl Read for EwfChunkReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() || self.offset >= self.end {
-            return Ok(0);
+/// Upper bound for retained inflate input when a stream makes no progress.
+/// Valid zlib streams need at most a 32 KiB window of lookahead.
+const INFLATE_INPUT_CAP: usize = 1024 * 1024;
+
+/// Allocate a zeroed output buffer without aborting on a hostile size.
+fn allocate_chunk(bytes: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(bytes)
+        .context("EWF chunk allocation failed")?;
+    out.resize(bytes, 0);
+    Ok(out)
+}
+
+/// Inflate one chunk from at most `reference.stored_len` bytes.
+///
+/// Returns the number of decoded bytes (the caller records a short tail when
+/// it is below the logical chunk length). Input is fetched in bounded windows;
+/// unconsumed bytes are retained when the inflater needs more lookahead, so a
+/// large or hostile stored extent cannot force a matching allocation.
+fn inflate_windows(
+    file: &RawFile,
+    reference: &ChunkRef,
+    input: &mut Vec<u8>,
+    state: &mut Decompress,
+    out: &mut [u8],
+    counter: &AtomicU64,
+) -> Result<usize> {
+    let stored_len = reference.stored_len;
+    let mut read_total = 0u64;
+    let mut filled = 0usize;
+    let mut produced = 0usize;
+    input.clear();
+    loop {
+        if produced >= out.len() {
+            return Ok(produced);
         }
-        let want = (self.end - self.offset).min(buf.len() as u64) as usize;
-        let target = buf
-            .get_mut(..want)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "EWF chunk read buffer"))?;
-        let n = self.file.read_at(self.offset, target)?;
-        self.offset += n as u64;
-        Ok(n)
+        if filled == 0 {
+            let remaining = stored_len.saturating_sub(read_total);
+            if remaining == 0 {
+                return Ok(produced);
+            }
+            let want = remaining.min(INFLATE_WINDOW as u64) as usize;
+            input.clear();
+            input.resize(want, 0);
+            let n = file
+                .read_at(reference.offset + read_total, input)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            counter.fetch_add(n as u64, Ordering::Relaxed);
+            if n == 0 {
+                return Ok(produced);
+            }
+            read_total += n as u64;
+            filled = n;
+        }
+        let before_in = state.total_in();
+        let before_out = state.total_out();
+        let status = state
+            .decompress(
+                input.get(..filled).unwrap_or_default(),
+                out.get_mut(produced..).unwrap_or_default(),
+                FlushDecompress::None,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let used = (state.total_in() - before_in) as usize;
+        let made = (state.total_out() - before_out) as usize;
+        produced = produced.saturating_add(made);
+        if used > 0 {
+            input.copy_within(used..filled, 0);
+            filled -= used;
+        }
+        if matches!(status, Status::StreamEnd) {
+            return Ok(produced);
+        }
+        if used == 0 && made == 0 {
+            // The inflater needs more input to progress; keep the pending
+            // bytes and append the next window. Refuse an unbounded lookahead
+            // even on a hostile chunk.
+            let remaining = stored_len.saturating_sub(read_total);
+            if remaining == 0 || filled >= INFLATE_INPUT_CAP {
+                return Ok(produced);
+            }
+            let want =
+                (remaining.min(INFLATE_WINDOW as u64) as usize).min(INFLATE_INPUT_CAP - filled);
+            let start = filled;
+            input.resize(start + want, 0);
+            let target = input.get_mut(start..).unwrap_or_default();
+            let n = file
+                .read_at(reference.offset + read_total, target)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            counter.fetch_add(n as u64, Ordering::Relaxed);
+            if n == 0 {
+                return Ok(produced);
+            }
+            read_total += n as u64;
+            filled += n;
+        }
     }
 }
 
@@ -478,11 +667,13 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
     let mut chunks = Vec::new();
     let mut chunk_size = 0usize;
     let mut media_len = 0u64;
+    let mut boundaries = Vec::new();
 
     while let Some(descriptor_end) = pos.checked_add(76) {
         if descriptor_end > file_len {
             break;
         }
+        boundaries.push(pos);
         let descriptor = read_vec_at(file, pos, 76)?;
         let name = descriptor
             .get(..16)
@@ -562,6 +753,7 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
                         offset,
                         compressed,
                         index: 0, // assigned after all segments are merged
+                        stored_len: 0,
                     });
                 }
             }
@@ -579,7 +771,36 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
     if chunks.is_empty() {
         bail!("EWF segment contains no data table");
     }
+    assign_stored_lengths(&mut chunks, &mut boundaries, file_len);
     Ok((chunks, chunk_size, media_len))
+}
+
+/// H-49: the next chunk start (or, for the final chunk, the next section
+/// descriptor) bounds the stored extent. This is `e01raw.py`'s
+/// `entries[i + 1]` / `sectors_end` rule and also works for segment layouts
+/// without a `sectors` section, where the chunk blob is followed directly by
+/// the table descriptor.
+fn assign_stored_lengths(chunks: &mut [ChunkRef], boundaries: &mut [u64], file_len: u64) {
+    let mut starts: Vec<u64> = chunks.iter().map(|chunk| chunk.offset).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    boundaries.sort_unstable();
+    for chunk in chunks.iter_mut() {
+        let next_start = starts.partition_point(|start| *start <= chunk.offset);
+        let end = starts
+            .get(next_start)
+            .copied()
+            .into_iter()
+            .chain(
+                boundaries
+                    .iter()
+                    .copied()
+                    .find(|boundary| *boundary > chunk.offset),
+            )
+            .min()
+            .unwrap_or(file_len);
+        chunk.stored_len = end.saturating_sub(chunk.offset);
+    }
 }
 
 fn section_name(raw: &[u8]) -> String {
