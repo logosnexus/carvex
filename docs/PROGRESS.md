@@ -3135,3 +3135,64 @@ Residual risk / next: H-48 removes the 22,172,647 growth re-reads with a
         wall); 362a906 warms the fixture and uses the median of three runs
         without changing a threshold.
 ```
+
+### Part O H-51 — durable-write cadence on ext4 and thread scaling (2026-12-10)
+
+```text
+Task: H-51 — after H-47/H-49, a raw one-thread scan spent ~0.07 s of a
+        0.29 s run in the durable write stage (255 data fsyncs + one
+        directory fsync for 254 outputs, 10,543,163 bytes), which is 1.34x
+        the --sync none wall against the 1.25x proposal (run C measured
+        0.248 vs 0.144 s = 1.72x before H-47 removed the growth cost).
+        H-51 measures the write-stage arms without weakening D-90 and
+        records the thread scaling of the finish line.
+Change: src/scan.rs — SYNC_BATCH 256 -> 64. The sync policy is unchanged:
+        every staged file is still fsynced before its rename, the touched
+        directories are still flushed after each batch, `each` stays serial
+        and `batch` stays the default. A 64-file batch starts the data
+        flushes earlier, so later staged files are written while the file
+        system is finishing the previous batch's journal work; the
+        directory-flush amortisation remains (one per batch).
+Measurement: ext4 on /dev/sda1 (VMware, 4 vCPUs), DeletedImage raw twin
+        (261,628,416 bytes), bench/perf/bench_o.py --reps 5, five
+        interleaved default/none rounds per thread count. One thread:
+        default 0.247 s, none 0.220 s = 1.123x (256-file binary in the same
+        session: 0.282 / 0.225 s = 1.253x). Four threads: 0.145 / 0.127 s =
+        1.142x. Every run wrote 254 files with digest 6b40d716… and
+        10,543,163 bytes. The batch-size sweep (two rounds, same fixture)
+        gave ratios 1.00x at 32/48, 1.09x at 64/96, 1.18x at 128 and 1.27x
+        at 256; 64 is the smallest harness arm that keeps a meaningful
+        batch while meeting the proposal with margin.
+        E01: default 1.046 s vs none 1.039 s = 1.007x (the write stage is
+        inside the noise, as run C predicted).
+        Scaling, raw default: 1/2/4/8 threads 0.258/0.173/0.152/0.160 s;
+        efficiency T1/(N*TN) 0.746/0.424/0.202. Scan-only (--max-output 1)
+        0.184/0.132/0.093 s = 0.495 at four threads. E01 default:
+        1.025/0.655/0.431/0.463 s, efficiency 0.595 at four threads;
+        scan-only E01 0.961/0.590/0.387 s = 0.621 at four threads.
+Rejected: (a) concurrent data flushes were measured at 1/2/4/8/16 workers
+        (1.32-1.36x, no gain because ext4 serialises the journal commits)
+        and they make the frozen strace ordering test flaky: the rename is
+        logged on the writer thread while the fsync runs on a flush thread,
+        so the tracer can emit the rename line first (reproduced 1 in 5
+        runs). Reverted. (b) File::sync_data (fdatasync) is blocked by the
+        same frozen test: it traces only fsync( and asserts
+        flushes > outputs, so the arm cannot be committed without editing a
+        test, which Part O forbids. It was not adopted.
+Gate: GATE GREEN (scripts/gate.sh G0-G9, 2026-12-10; /home/kali/gate-logs/h51.log:
+        exit 0). The in-gate Part O run carried the synthetic row only
+        (O-SYNTH 1.05x / 8.7 MiB / 0.128 s) because the image scenarios are
+        image-optional; the focused raw/E01 rows and thresholds are in
+        PERFORMANCE.md §9 and D-99. check_dist reports the expected stale
+        dist at this commit; CI rebuilds it from a clean source commit.
+Residual risk / next: the 4-thread efficiency is below the proposed 0.6 on
+        the raw path. This is a 4-vCPU VM, not the >= 8-core machine of the
+        harness: the E01 (CPU-bound) scan reaches 0.621 scan-only / 0.595
+        end-to-end at four threads, while raw is pread/syscall-bound after
+        H-47 (1.19x image reads, mostly cache hits) and the serial write
+        stage (~0.06 s) caps the end-to-end number. Overlapping discovery and
+        carve across the SCAN_TASK_BATCH barrier was considered and not done
+        (quota determinism risk, P2). xfs, NTFS-3g and tmpfs were not
+        measured: xfs is not installed, NTFS-3g needs root and a loop mount,
+        and tmpfs is explicitly non-representative for a durability cost.
+```

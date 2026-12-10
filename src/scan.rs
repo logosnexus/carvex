@@ -6968,7 +6968,11 @@ struct WriteCtx<'a>(
     &'a rayon::ThreadPool,
 );
 
-const SYNC_BATCH: usize = 256;
+/// H-51: the data fsyncs of a batch are serialised by the file system's
+/// journal. Measured on ext4, 64 staged files per batch keeps the durable
+/// default near `--sync none` (about 1.1x; 256 measured about 1.3x) while
+/// still amortising the directory flush over a batch.
+const SYNC_BATCH: usize = 64;
 
 struct PendingOutput {
     paths: OutputPaths,
