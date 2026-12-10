@@ -309,3 +309,32 @@ proposed ≥ 1.10x full-scan ratio is not met: after H-48 and H-51 the default
 wall is dominated by the carve windows and the durable write stage, not the
 header passes. The walk is kept for the 1.160x discovery gain and the missed
 bar is recorded in D-101; no threshold was edited.
+
+## 12. H-52 decode-mode validation cost (2026-12-10)
+
+Full `--validate decode` on the raw `DeletedImage` twin was 4.84x the default
+wall, with JPEG at 6.23x. The profile showed the strict baseline scan
+(632 ms) and the pixel decode (308 ms) as the two costs. The fix keeps the
+strict Huffman tables as canonical arrays with a 10-bit prefix table and a
+committed bit window, runs the strict scan before the decode, skips the pixel
+decode only for the post-scan extra-entropy rejection when the trailer is the
+analysed EOI, and verifies decoder success at 1/8 scale for strict `Err` or
+`None` files, where pixels are unused. Strict `Ok` files still decode fully.
+
+Raw twin, `bench/perf/bench_o.py`, one thread, medians of 21 reps over three
+interleaved rounds:
+
+| run | default | decode | ratio |
+|---|---:|---:|---:|
+| all types | 0.227-0.231 s | 0.432-0.435 s | **1.879-1.908x** (median 1.903x) |
+| JPEG only | 0.163-0.174 s | 0.369-0.384 s | 2.12-2.30x |
+| PNG only | 0.153-0.164 s | 0.185-0.209 s | 1.13-1.37x |
+| PDF only | 0.131-0.132 s | 0.132-0.232 s | 1.0-1.77x |
+
+The measured decode budget stays under the proposed 2x wall. VmHWM is
+14.3-14.4 MiB, unchanged. The 254-file `--validate decode` tree keeps digest
+`6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+(254 files, 10,543,163 B) with zero validation-field diffs against the H-48
+build and identical counters. The splice guard reports 3/4,000 = 0.0008
+(limit 0.001), and both PNG decode-bomb guards still pass.
+

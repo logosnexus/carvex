@@ -815,10 +815,10 @@ fn jpeg_frame_preflight(
 }
 
 fn jpeg_decode_success(
-    data: &[u8],
     analysis: &Analysis,
     pixels: Vec<u8>,
     info: Option<jpeg_decoder::ImageInfo>,
+    scan: Option<Result<(), String>>,
 ) -> ValidationDetail {
     let (w, h) = info.map_or((0, 0), |i| (u32::from(i.width), u32::from(i.height)));
     if let (Some(ew), Some(eh)) = (analysis.width, analysis.height) {
@@ -841,7 +841,7 @@ fn jpeg_decode_success(
             validated_bytes: 0,
         };
     }
-    match jpeg::strict_baseline_scan(data) {
+    match scan {
         Some(Err(reason)) => {
             return ValidationDetail {
                 validation: Validation::Partial,
@@ -905,6 +905,47 @@ fn jpeg_decode_success(
     }
 }
 
+fn jpeg_decode_failure(error: impl std::fmt::Display) -> ValidationDetail {
+    ValidationDetail {
+        validation: Validation::Partial,
+        notes: vec![format!("JPEG decode failed: {error}")],
+        checks: Vec::new(),
+        validated_bytes: 0,
+    }
+}
+
+/// H-52: the strict scan's post-scan "extra entropy" rejection means every
+/// MCU decoded; the pinned decoder's `read_marker` skips trailing bytes up to
+/// the next marker (jpeg-decoder 0.3.2, libjpeg compatibility). When that
+/// marker is the EOI that the complete analysis already located, the full
+/// pixel decode cannot add information: the result is the same Partial note.
+/// Any other marker keeps the decode (and its error note) authoritative.
+fn trailer_marker_is_eoi(data: &[u8], pos: usize) -> bool {
+    let mut i = pos;
+    loop {
+        let Some(&byte) = data.get(i) else {
+            return false;
+        };
+        i += 1;
+        if byte != 0xFF {
+            continue;
+        }
+        loop {
+            let Some(&marker) = data.get(i) else {
+                return false;
+            };
+            i += 1;
+            if marker == 0xFF {
+                continue;
+            }
+            if marker == 0x00 {
+                break;
+            }
+            return marker == 0xD9;
+        }
+    }
+}
+
 fn validate_jpeg_detail(
     data: &[u8],
     analysis: &Analysis,
@@ -914,14 +955,45 @@ fn validate_jpeg_detail(
         return detail;
     }
     let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
+    // H-52: read the headers once. A header error is exactly the error
+    // `decode()` would return, so the note is unchanged.
+    if let Err(e) = decoder.read_info() {
+        return jpeg_decode_failure(e);
+    }
+    // Capture the full-resolution metadata before any scaling: every observed
+    // note that depends on dimensions uses the header claim, not pixels.
+    let info = decoder.info();
+    // The strict scan is pure; running it before the pixel decode lets a file
+    // rejected by its final post-scan check skip a decode whose only possible
+    // results are the same Partial note or a decoder error that cannot occur
+    // once the trailer is the analysed EOI.
+    let (scan, extra_pos) = jpeg::strict_scan_with_trailer(data);
+    if let (Some(Err(reason)), Some(pos)) = (&scan, extra_pos) {
+        if reason == "extra entropy data after the last MCU" && trailer_marker_is_eoi(data, pos) {
+            return ValidationDetail {
+                validation: Validation::Partial,
+                notes: vec![format!("baseline scan does not match the frame: {reason}")],
+                checks: Vec::new(),
+                validated_bytes: 0,
+            };
+        }
+    }
+    // H-52: a strict rejection (`Err`) keeps only the reason and a strict
+    // `None` keeps only an Unverified note with no continuity check; pixels
+    // are never part of either result. Confirm the decoder still succeeds at
+    // 1/8 scale, which shares the entropy parse but skips most of the IDCT
+    // and colour conversion work. Success and failure are identical; if
+    // scaling itself fails, fall back to a fresh full decode.
+    if matches!(scan, Some(Err(_)) | None) && decoder.scale(1, 1).is_ok() {
+        return match decoder.decode() {
+            Ok(pixels) => jpeg_decode_success(analysis, pixels, info, scan),
+            Err(e) => jpeg_decode_failure(e),
+        };
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
     match decoder.decode() {
-        Ok(pixels) => jpeg_decode_success(data, analysis, pixels, decoder.info()),
-        Err(e) => ValidationDetail {
-            validation: Validation::Partial,
-            notes: vec![format!("JPEG decode failed: {e}")],
-            checks: Vec::new(),
-            validated_bytes: 0,
-        },
+        Ok(pixels) => jpeg_decode_success(analysis, pixels, decoder.info(), scan),
+        Err(e) => jpeg_decode_failure(e),
     }
 }
 
@@ -1499,5 +1571,41 @@ mod tests {
     #[test]
     fn png_expected_size_for_1x1_rgba() {
         assert_eq!(expected_png_raw_size(1, 1, 8, 6, 0), Some(5));
+    }
+
+    #[test]
+    fn h52_trailer_eoi_skip_keeps_the_strict_note() {
+        // H-52 skips the full pixel decode when the only strict rejection is
+        // trailing entropy before the analysed EOI. The note must stay the
+        // one the previous full-decode order produced.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/bench/corpus/jpeg/jpeg_01_baseline_640x480.jpg"
+        );
+        let original = std::fs::read(path).unwrap();
+        let split = original.len() - 2;
+        let mut mutated = original[..split].to_vec();
+        mutated.push(0x00);
+        mutated.extend_from_slice(&[0xFF, 0xD9]);
+        let Need::Analyzed(analysis) = jpeg::analyze(&mutated, true) else {
+            panic!("expected a complete JPEG analysis");
+        };
+        // The pinned decoder still accepts this trailer, so the old order
+        // reached the strict note through the decode path as well.
+        assert!(jpeg_decoder::Decoder::new(std::io::Cursor::new(&mutated))
+            .decode()
+            .is_ok());
+        let (scan, extra_pos) = jpeg::strict_scan_with_trailer(&mutated);
+        assert!(
+            matches!(&scan, Some(Err(reason)) if reason == "extra entropy data after the last MCU")
+        );
+        assert_eq!(extra_pos, Some(split));
+        let detail = validate_jpeg_detail(&mutated, &analysis, ValidationLimits::default());
+        assert_eq!(detail.validation, Validation::Partial);
+        assert_eq!(
+            detail.notes,
+            vec!["baseline scan does not match the frame: extra entropy data after the last MCU"]
+        );
+        assert_eq!(detail.validated_bytes, 0);
     }
 }

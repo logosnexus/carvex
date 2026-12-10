@@ -3314,3 +3314,54 @@ Residual risk / next: the discovery phase still reads every page, so page
         contain no zero pages and pay the page scan; that is inside the 10%
         guard and is the measured cost of the walk.
 ```
+
+### Part O H-52 — decode-mode JPEG validation cost (2026-12-10)
+
+```text
+Task: H-52 — --validate decode cost 4.84x the default wall on the raw
+        DeletedImage twin; JPEG dominated at 6.23x. The harness allows
+        optimising the top entry (Huffman decode loop), requires an identical
+        digest, and forbids changing any label, score or note; the splice
+        guard must stay at or below 0.001.
+Change: src/signatures/jpeg.rs — canonical Huffman arrays (counts, first_code,
+        first_symbol, symbols) replace the per-bit HashMap; a 10-bit prefix
+        table handles the common codes and the canonical loop resumes at
+        length 11 on a miss; the entropy reader keeps a committed bit window
+        (at most 23 bits) and a 4-slot ring of input offsets so each byte is
+        loaded once. take_marker resumes at the byte after the padding and
+        reports the first non-marker byte; strict_scan_with_trailer converts
+        that position to a file offset.
+        src/signatures/mod.rs — read_info first, then the strict scan; skip
+        the pixel decode only for the post-scan "extra entropy data after the
+        last MCU" rejection when the next marker is the analysed EOI
+        (jpeg-decoder 0.3.2 read_marker skips extraneous bytes to the next
+        marker, libjpeg compatibility). For strict Err/None (pixels unused)
+        confirm decoder success at 1/8 scale via Decoder::scale(1, 1),
+        capturing info() before scaling and falling back to a fresh full
+        decode if scaling fails. Strict Ok keeps the full decode for
+        content_continuity.
+Measurement: raw twin 261,628,416 B, bench/perf/bench_o.py, one thread,
+        medians of 21 reps over three interleaved rounds: default
+        0.227-0.231 s, decode 0.432-0.435 s, ratio 1.879-1.908x (median
+        1.903x; CPU ratio 2.05-2.10x; VmHWM 14.3-14.4 MiB unchanged).
+        JPEG-only 0.163-0.174 -> 0.369-0.384 s; PNG/PDF 1.0-1.4x. The
+        254-file --validate decode JSON has zero diffs in validation,
+        validity, notes, checks and validated_bytes against the H-48 build,
+        keeps digest 6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64
+        (254 files, 10,543,163 B) and identical counters. Splice guard
+        3/4,000 = 0.0008 (limit 0.001); PNG decode-bomb guards pass.
+Outcome: the proposed decode/default wall <= 2x is met at 1.90x, down from
+        4.84x, with the same notes and output. The trailer position is now
+        absolute (it was entropy-relative during the first iteration; the
+        fix changes only which files take the skip path, and the differential
+        is still zero). The 9-bit snapshot/restore peek was measured and
+        rejected as slower. No frozen threshold, baseline, metric or
+        scripts/repro_xfail.txt edit; no dependency change.
+Gate: GATE GREEN (scripts/gate.sh G0-G9, 2026-12-10; /home/kali/gate-logs/h52.log:
+      exit 0, Part O gate PASS).
+Residual risk / next: strict Ok files still need a full pixel decode for the
+        continuity check; a decoder that accepts one more malformed file
+        would be a false-label regression, so the splice and mutation guards
+        stay authoritative.
+```
+
