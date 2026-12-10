@@ -30,6 +30,22 @@ pub trait ImageSource: Send + Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// H-49: size an internal container cache to `bytes`.
+    ///
+    /// Sources without a cache keep the default no-op.  The scanner calls
+    /// this before it creates its working-memory budget, so the final
+    /// [`Self::cache_bytes`] value is charged to `--max-memory`.
+    fn set_cache_bytes(&self, _bytes: u64) {}
+
+    /// H-49: bytes reserved by this source's internal container cache.
+    ///
+    /// The default is zero.  Container readers that retain decoded chunks
+    /// override it so the scanner can subtract the cache from the shared
+    /// working-memory budget.
+    fn cache_bytes(&self) -> u64 {
+        0
+    }
 }
 
 /// A regular file opened read-only.

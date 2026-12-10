@@ -49,9 +49,11 @@ container_bytes = 67343534
 logical_bytes = 261628416
 expected_files = 254
 expected_digest = "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
-# H-47 acceptance: <= 5x the container (H-49 tightens it to <= 1.25x through
-# a decision record after the reader rewrite is measured).
-max_container_read_ratio = 5.0
+# H-49 acceptance: exact stored extents plus one reused inflater read 1.33x of
+# the container on DeletedImage.e01 (89,516,138 / 67,343,534 bytes, 8,880
+# preads at 1 thread). The remainder is carve-window growth re-reading prefixes;
+# H-48's delta read removes it and tightens this to <= 1.2x (D-98).
+max_container_read_ratio = 1.35
 max_vmhwm_mib_t1 = 32
 
 [wall]

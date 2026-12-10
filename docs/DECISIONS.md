@@ -2414,3 +2414,50 @@ decision, and the consequences.
   accounting change is made by this record; H-49/H-48 implement their parts
   under the measured acceptance rules above. Q5/Q8/Q9/Q15/Q17 (D-96) remain in
   force and the frozen benchmark files are untouched.
+
+## D-98. H-49 E01 reader: exact reads, reused inflater, budgeted cache; zlib-rs rejected; interim container ratio (Q20/Q21, 2026-12-09)
+
+- **Context:** H-49 rewrites the EWF chunk path. The harness proposes a
+  container-read ratio ≤ 1.2× and a faster inflate back-end only when it beats
+  `miniz_oxide` by ≥ 1.3× on `O-E01-T1`. The reader is measured with the
+  Part O counters; wall time remains advisory (D-96 rule 11).
+- **Decision:** (1) **Reader.** Each `ChunkRef` carries a stored extent: the
+  distance to the next distinct chunk offset, and for the last chunk the next
+  section descriptor or the segment end. A compressed chunk is inflated inside
+  that extent through one reused `flate2::Decompress` and one bounded input
+  window per worker; a stored chunk is read once as
+  `min(stored_len, chunk_size + 4)` payload plus the Adler-32 trailer. The
+  decoded-chunk cache is sized `min(2 × threads × 4 MiB, --max-memory / 4)`
+  with a 256 KiB floor and the applied size is subtracted from `--max-memory`
+  before any carve buffer is reserved. No public `Need` variant is added
+  (Q19 / D-97). (2) **Q20.** `flate2` with the `zlib-rs` feature is
+  **rejected**: 1.031 s versus 1.118 s wall (1.08×, below 1.3×) and its
+  carved digest `c4c32469…` differs from the required `6b40d716…` (reproduced
+  twice). The default `miniz_oxide` back-end stays; no dependency or
+  `Cargo.lock` change is committed. (3) **Threshold.** The measured
+  one-thread `O-E01-T1` ratio is 1.33× (89,516,138 / 67,343,534 container
+  bytes). The remaining 22,172,647 bytes are 499 chunks re-read twice or three
+  times by the carve-window growth in `carve_one_with_scratch`, which re-reads
+  the whole prefix after each doubling; that is H-48's delta-read scope. The
+  Part O threshold is therefore tightened from 5.0× to 1.35× now, and H-48
+  tightens it again to ≤ 1.2×.
+- **Evidence:** `cargo test --test e01_exact_reads` 4/4 (seeded differential
+  over compressed/stored, short-final and one-chunk images; exact-read
+  counting; cache resizing), E01 unit tests 3/3, `regress_e01_safety` 6/6 and
+  `evidence_formats` 13/13. The focused Part O run on the release binary
+  SHA-256 `c70d9001722e931405af50a84a3c1963bf6f54f43e24791a2831daf2bc696e2d`
+  (`/home/kali/gate-logs/parto-h49-final.log`, parent `8d98a3c` built at
+  `a3ad016c…`) reports O-SYNTH 1.05×/8.8 MiB, O-RAW-T1 1.19×/13.0 MiB and
+  O-E01-T1 1.33×/25.9 MiB, exit 0, with advisory wall 3.73× raw and 11.18×
+  E01 in that interleaved session. The full `scripts/gate.sh` is GATE GREEN
+  with 273 tests (266 passed, 7 ignored), golden G7 8/8, review repro 0
+  failures/2 skips and the 16-target 60 s fuzz smoke. The Q20 A/B
+  used `bench/perf/bench_o.py --reps 5` with both binaries in one session.
+  The H-46 self-check was made cold-runner safe (warm-up plus the median of
+  three runs) after CI run `48228617407` failed it at 0.30× on a cold runner.
+- **Non-decisions:** no golden digests, scan semantics, warning codes, frozen
+  benchmark file or existing test changed; H-49 adds only
+  `tests/e01_exact_reads.rs` and the defaulted `ImageSource` cache hooks.
+  `zlib-rs` is not added; the cached bytes are charged through the existing
+  `--max-memory` budget, not outside it. The 1.2× proposal stays the H-48
+  target rather than being declared met now.

@@ -3059,3 +3059,79 @@ Residual risk / next: H-48 adds the exact-need lower bound through the
         its intentional read-ahead: a further revision can change the chosen
         footer, so More is sound there.
 ```
+
+### Part O H-49 — exact E01 chunk reads, one inflater per worker, budgeted cache (2026-12-09)
+
+```text
+Task: H-49 — every compressed chunk load asked the segment for 32 KiB
+        whatever the stored length (7,985 x 32 KiB = 250 MiB from a 67.3 MiB
+        container, 4.42x after H-47), built a new ZlibDecoder per chunk, and
+        kept only eight decoded chunks outside --max-memory accounting.
+        H-49 reads exactly the stored extent, reuses one inflater and read
+        window per worker, and sizes the decoded-chunk cache from the budget
+        (Q21 / D-97); no output byte changes.
+Change: src/image/e01.rs — ChunkRef::stored_len is the distance to the next
+        distinct chunk offset, or for the last chunk to the next section
+        descriptor / segment end; compressed chunks inflate inside that bound
+        through thread-local flate2::Decompress + Vec input, reset per chunk;
+        stored chunks read payload + Adler-32 once inside stored_len; Cache
+        gets resizable byte/chunk limits; AtomicU64 container_read_bytes
+        exposes the counter. src/io.rs — defaulted
+        ImageSource::set_cache_bytes/cache_bytes hooks. src/image/mod.rs and
+        src/image/free_stream.rs forward the hooks through wrappers.
+        src/scan.rs — container_cache_bytes = min(2 x threads x 4 MiB,
+        --max-memory / 4) with a 256 KiB floor; the applied cache charge is
+        subtracted from --max-memory before the worker budget is created.
+New tests: tests/e01_exact_reads.rs — a seeded differential sample over
+        compressed and stored images, a short final chunk and one-chunk
+        images equals the raw twin; compressed scan reads <= the container
+        size; a 64 MiB one-thread scan resizes the cache to 8 MiB and a second
+        pass over the 256 KiB fixture reads no container bytes; a stored chunk
+        is one payload+checksum read (16 x (4 KiB + 4) bytes).
+Evidence: cargo test --test e01_exact_reads 4/4; image::e01 unit tests 3/3;
+        regress_e01_safety 6/6; evidence_formats 13/13; cargo fmt and both
+        clippy passes clean. Part O with the H-47 parent 8d98a3c
+        (/home/kali/gate-logs/parto-h49-final.log, candidate SHA-256
+        c70d9001722e931405af50a84a3c1963bf6f54f43e24791a2831daf2bc696e2d,
+        parent a3ad016c5c64fb3a6ce313f981c29ae7b074963388600f502d4d694c55fed4ef):
+Measurement: O-SYNTH 1.05x / 8.8 MiB / 0.140 s; O-RAW-T1 1.19x / 13.0 MiB /
+        0.729 s; O-E01-T1 1.33x container / 25.9 MiB / 1.604 s (limit 1.35x,
+        32 MiB). Advisory wall versus 8d98a3c in that interleaved session:
+        3.73x raw (2.723 -> 0.730 s) and 11.18x E01 (17.927 -> 1.604 s); an
+        earlier preliminary session measured 4.92x / 11.88x against the same
+        parent, so the wall figures are session-local as rule 11 requires.
+        A direct one-thread strace reads
+        89,516,138 container bytes in 8,880 preads from 67,343,534 bytes
+        (1.3293x); discovery reads each of the 7,995 distinct offsets once
+        (67,343,491 bytes) and 499 chunks are re-read by carve-window growth
+        (386 three times, 113 twice; 22,172,647 extra bytes). Q20 A/B with
+        bench_o.py --reps 5 in one warm session: miniz_oxide 1.118 s /
+        1.029 s CPU, flate2+zlib-rs 1.031 s / 0.952 s CPU (1.08x), and
+        zlib-rs produced digest c4c32469... (10,541,160 bytes) instead of the
+        required 6b40d716... (10,543,163 bytes), reproduced twice — rejected,
+        so Cargo.toml/Cargo.lock keep the default back-end (D-98).
+Gate: scripts/gate.sh GATE GREEN, exit 0 (/home/kali/gate-logs/h49.log):
+        fmt, both clippy passes (H-22 size and the A10 numeric-cast
+        advisories), 273 tests (266 passed, 7 ignored with the documented
+        ntfs-3g SKIPs), docs, actionlint, cargo-deny, cargo-audit, MSRV 1.85,
+        release build, G9 (55 options / 273 tests), status labels, G8 perf,
+        Part O self-check (O-SYNTH 1.05x / 8.4 MiB; the two image rows SKIP
+        in the gate step because CARVEX_BENCH_E01 is not exported there - the
+        measured rows above come from the separate run with the fixture),
+        coverage floor 70% lines, the 16-target 60 s fuzz smoke, review repro
+        34 scenarios 0 failures / 0 XPASS / 2 SKIP (X08 RSS harness, X17
+        qemu-img), X08b/X26, golden G7 8/8 TP rows, benchmark smoke. dist
+        reports DIST STALE and is SKIPPED outside CI (source moved since
+        25119b0; R2-10).
+Residual risk / next: H-48 removes the 22,172,647 growth re-reads with a
+        delta read (only scratch[buf_len..next]) and exact-need windows through
+        the private analyzer channel if the measurement justifies them, then
+        tightens the container limit to
+        <= 1.2x; H-51 removes the remaining durable-write cost. The cache now
+        spends 8 MiB at one thread (27.0 MiB VmHWM, under the 32 MiB limit);
+        a four-thread scan charges 32 MiB and is bounded by the same budget
+        accounting. The CI release-gate failure at c4fbcab was the Part O
+        self-check comparing a cold first run with a warm second one (0.30x
+        wall); 362a906 warms the fixture and uses the median of three runs
+        without changing a threshold.
+```

@@ -52,7 +52,7 @@ Run by `scripts/perf_gate_o.py`:
 |---|---|---|---|
 | `O-SYNTH` | generated `mk_trunc.py 64 20` | `--mode raw --no-fs --threads 1` | read ratio (≤ 1.25× + K × 256 KiB), `VmHWM`, digest |
 | `O-RAW-T1` | `DeletedImage.raw` | same, 1 thread | read ratio ≤ 1.25×, `VmHWM` ≤ 32 MiB, digest |
-| `O-E01-T1` | `DeletedImage.e01` | same, 1 thread | container ratio ≤ 5× (H-47) then ≤ 1.25× (H-49), `VmHWM`, digest |
+| `O-E01-T1` | `DeletedImage.e01` | same, 1 thread | container ratio ≤ 5× (H-47), ≤ 1.35× (H-49), ≤ 1.2× after H-48, `VmHWM`, digest |
 | `O-E01-T2` | `DeletedImage.e01` | same, 2 threads | identity and `VmHWM` ≤ 96 MiB |
 
 `O-SYNTH` needs no evidence image and runs on every gate. The image scenarios
@@ -133,3 +133,51 @@ python3 scripts/perf_gate_o.py \
 Do not run a benchmark during a build or another benchmark. Do not compare
 seconds across sessions. Do not tune on the evidence image; the synthetic
 fixture and the corpus exist for that.
+
+## 8. H-49 E01 reader rewrite (2026-12-09)
+
+`src/image/e01.rs` now derives each chunk's stored extent from the next
+distinct chunk offset (the last chunk uses the next section descriptor or the
+segment end), inflates through one reused `flate2::Decompress` plus a bounded
+read window per worker, reads a stored chunk as one `chunk_size + 4` payload
+and Adler-32 read inside that extent, and resizes the decoded-chunk cache to
+`min(2 × threads × 4 MiB, --max-memory / 4)` with a 256 KiB floor. The applied
+cache size is charged to `--max-memory` before the scan's working-memory pool
+is created (Q21 / D-97).
+
+| scenario | read ratio | limit | VmHWM MiB | limit | wall s |
+|---|---|---|---|---|---|
+| O-SYNTH | 1.05× | 1.41× | 8.8 | 32.0 | 0.140 |
+| O-RAW-T1 | 1.19× | 1.25× | 13.0 | 32.0 | 0.729 |
+| O-E01-T1 | 1.33× | 1.35× | 25.9 | 32.0 | 1.604 |
+
+The E01 row is 8,880 `pread64` calls and 89,516,138 container bytes from the
+67,343,534-byte file (strace counter, one thread). Discovery reads every
+container byte exactly once (67,343,491 distinct bytes); 499 chunks are read
+again by carve-window growth (386 three times, 113 twice), adding 22,172,647
+bytes. Before H-49 the same scenario read 4.42× after H-47 and 82.105× in the
+H-46 baseline. Parent `8d98a3c` advisory wall in the same interleaved session:
+2.723 s raw and 17.927 s E01; the candidate took 0.730 s and 1.604 s
+(3.73× / 11.18×). An earlier preliminary session measured 4.92× / 11.88×
+against the same parent. Wall is not a threshold here (rule 11).
+
+The remaining growth re-reads are H-48's target: `carve_one_with_scratch`
+re-reads the whole prefix after each doubling. H-48's delta read, and the
+exact-need window if the measurement justifies it, remove them and tighten
+the container limit to ≤ 1.2×.
+
+### Q20 inflate back-end A/B (rejected)
+
+Both binaries were built from the H-49 tree and run with
+`bench/perf/bench_o.py --reps 5 -- --mode raw --no-fs --threads 1` on
+`DeletedImage.e01` (same session, warm cache):
+
+| back-end | wall median | CPU median | output digest | output |
+|---|---|---|---|---|
+| `miniz_oxide` (default) | 1.118 s | 1.029 s | `6b40d716…` | 254 files, 10,543,163 B |
+| `flate2` 1.1.11 + `zlib-rs` 0.6.8 | 1.031 s | 0.952 s | `c4c32469…` | 254 files, 10,541,160 B |
+
+`zlib-rs` is 1.08× faster by wall and 1.08× by CPU, below the 1.3× bar of
+D-97, and it changes the carved output digest (reproduced twice). It is
+rejected: `Cargo.toml` and `Cargo.lock` keep `flate2`'s default
+`miniz_oxide` back-end.
