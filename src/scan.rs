@@ -2449,6 +2449,79 @@ struct BatchScan {
     hits: Vec<Candidate>,
 }
 
+/// H-50: the maximal runs of non-zero 4 KiB pages of one task buffer. The page
+/// scan is shared by every enabled type, so the three header passes do not
+/// re-read the same zero-page layout.
+struct HeaderWalker {
+    runs: Vec<(usize, usize)>,
+}
+
+impl HeaderWalker {
+    fn new(buf: &[u8]) -> Self {
+        const PAGE: usize = 4096;
+        const ZERO_PAGE: [u8; PAGE] = [0; PAGE];
+        let is_zero = |start: usize, end: usize| {
+            buf.get(start..end)
+                .is_some_and(|p| ZERO_PAGE.get(..p.len()) == Some(p))
+        };
+        let mut runs = Vec::new();
+        let mut page = 0usize;
+        while page.saturating_mul(PAGE) < buf.len() {
+            let start = page * PAGE;
+            let end = (start + PAGE).min(buf.len());
+            if is_zero(start, end) {
+                page += 1;
+                continue;
+            }
+            let run_start = start;
+            let mut run_end = end;
+            page += 1;
+            while page.saturating_mul(PAGE) < buf.len() {
+                let s = page * PAGE;
+                let e = (s + PAGE).min(buf.len());
+                if is_zero(s, e) {
+                    break;
+                }
+                run_end = e;
+                page += 1;
+            }
+            runs.push((run_start, run_end));
+        }
+        Self { runs }
+    }
+
+    /// Visit header matches in ascending offset order. None of the enabled
+    /// headers contains a zero byte, so a match cannot start in, cross or
+    /// touch an all-zero page; the offsets are the same as a whole-buffer
+    /// search. The callback returns false to stop.
+    fn for_each(&self, buf: &[u8], needle: &[u8], mut visit: impl FnMut(usize) -> bool) {
+        let finder = memchr::memmem::Finder::new(needle);
+        // Keep the walker correct for a future needle that does contain zero:
+        // then a zero page cannot be skipped and the whole buffer is searched.
+        if needle.contains(&0) {
+            for rel in finder.find_iter(buf) {
+                if !visit(rel) {
+                    return;
+                }
+            }
+            return;
+        }
+        for &(run_start, run_end) in &self.runs {
+            let run = buf.get(run_start..run_end).unwrap_or_default();
+            for rel in finder.find_iter(run) {
+                if !visit(run_start + rel) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn for_each_header(buf: &[u8], needle: &[u8], visit: impl FnMut(usize) -> bool) {
+    HeaderWalker::new(buf).for_each(buf, needle, visit);
+}
+
 // H-22: the counting worker keeps chunk accounting identical; scratch reuse
 // is a per-worker allocation optimization (R2-02, ADR-H15).
 fn count_scan_task(
@@ -2467,13 +2540,16 @@ fn count_scan_task(
         .with_context(|| format!("cannot read scan chunk at offset {}", task.start))?;
     let mut count = 0usize;
     let mut hits = Vec::new();
+    let mut stopped = false;
+    let walker = HeaderWalker::new(scratch.as_slice());
     for &kind in ctx.types {
-        for rel in memchr::memmem::find_iter(scratch.as_slice(), kind.header()) {
+        walker.for_each(scratch.as_slice(), kind.header(), |rel| {
             if ctx.stop.check() {
-                return Ok(BatchScan { count, hits });
+                stopped = true;
+                return false;
             }
             if rel as u64 >= task.scan_len || !plausible_header(kind, scratch.as_slice(), rel) {
-                continue;
+                return true;
             }
             let offset = task.start + rel as u64;
             if aligned(offset, ctx.opts.align, ctx.volumes) {
@@ -2487,6 +2563,10 @@ fn count_scan_task(
                     });
                 }
             }
+            true
+        });
+        if stopped {
+            return Ok(BatchScan { count, hits });
         }
     }
     Ok(BatchScan { count, hits })
@@ -2506,21 +2586,26 @@ fn scan_task(
         .with_context(|| format!("cannot read scan chunk at offset {}", task.start))?;
     let mut out = Vec::with_capacity(quota);
     let mut examined = task.scan_len;
+    let mut stopped = false;
+    let mut full = false;
+    let walker = HeaderWalker::new(scratch.as_slice());
     'types: for &kind in ctx.types {
-        for rel in memchr::memmem::find_iter(scratch.as_slice(), kind.header()) {
+        walker.for_each(scratch.as_slice(), kind.header(), |rel| {
             if ctx.stop.check() {
                 examined = (rel as u64).min(task.scan_len);
-                break 'types;
+                stopped = true;
+                return false;
             }
             if rel as u64 >= task.scan_len || !plausible_header(kind, scratch.as_slice(), rel) {
-                continue;
+                return true;
             }
             let offset = task.start + rel as u64;
             if !aligned(offset, ctx.opts.align, ctx.volumes) {
-                continue;
+                return true;
             }
             if out.len() >= quota {
-                break 'types;
+                full = true;
+                return false;
             }
             out.push(Candidate {
                 offset,
@@ -2528,6 +2613,10 @@ fn scan_task(
                 extent_id: task.extent_id,
                 kind,
             });
+            true
+        });
+        if stopped || full {
+            break 'types;
         }
     }
     progress.done.fetch_add(examined, Ordering::Relaxed);
@@ -8011,5 +8100,141 @@ mod h42_tests {
         big.join().unwrap();
         small.join().unwrap();
         assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod h50_tests {
+    use super::*;
+
+    fn collect(buf: &[u8], needle: &[u8]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for_each_header(buf, needle, |rel| {
+            out.push(rel);
+            true
+        });
+        out
+    }
+
+    fn expected(buf: &[u8], needle: &[u8]) -> Vec<usize> {
+        memchr::memmem::find_iter(buf, needle).collect()
+    }
+
+    /// H-50: zero-page tiling must return exactly the whole-slice offsets,
+    /// including needles at 4 KiB boundaries, inside zero pages and at the end.
+    #[test]
+    fn zero_page_walk_matches_the_whole_slice_walk() {
+        let mut data = vec![0u8; 6 * 4096 + 37];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(31).wrapping_add(7) % 251 + 1) as u8;
+        }
+        // Keep pages 1 and 4 fully zero; headers are placed only where they do
+        // not turn those pages non-zero.
+        data[4096..8192].fill(0);
+        data[4 * 4096..5 * 4096].fill(0);
+        for needle in [
+            FileType::Jpeg.header(),
+            FileType::Png.header(),
+            FileType::Pdf.header(),
+        ] {
+            for &at in &[
+                0usize,
+                1,
+                4088,
+                4093,
+                4095,
+                8192,
+                12280,
+                16376,
+                16381,
+                20480,
+                24568,
+                24573,
+                data.len() - needle.len(),
+            ] {
+                if let Some(slot) = data.get_mut(at..at + needle.len()) {
+                    slot.copy_from_slice(needle);
+                }
+            }
+            assert_eq!(
+                collect(&data, needle),
+                expected(&data, needle),
+                "{needle:?}"
+            );
+        }
+        // One shared walker serves all types without changing any list.
+        let walker = HeaderWalker::new(&data);
+        for needle in [
+            FileType::Jpeg.header(),
+            FileType::Png.header(),
+            FileType::Pdf.header(),
+        ] {
+            let mut shared = Vec::new();
+            walker.for_each(&data, needle, |rel| {
+                shared.push(rel);
+                true
+            });
+            assert_eq!(shared, expected(&data, needle), "shared {needle:?}");
+        }
+
+        // Boundary-straddling placements turn the touched page non-zero; the
+        // walk must still agree with the whole-slice search.
+        let mut straddle = vec![0u8; 4 * 4096 + 9];
+        for (i, b) in straddle.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(17).wrapping_add(3) % 250 + 1) as u8;
+        }
+        straddle[3 * 4096..4 * 4096].fill(0);
+        for needle in [
+            FileType::Jpeg.header(),
+            FileType::Png.header(),
+            FileType::Pdf.header(),
+        ] {
+            for &at in &[4090usize, 4093, 4095, 8190, 8191, 12285] {
+                if let Some(slot) = straddle.get_mut(at..at + needle.len()) {
+                    slot.copy_from_slice(needle);
+                }
+            }
+            assert_eq!(
+                collect(&straddle, needle),
+                expected(&straddle, needle),
+                "straddle {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_page_walk_stops_when_the_visitor_returns_false() {
+        let mut data = vec![0u8; 3 * 4096];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(13).wrapping_add(5) % 249 + 2) as u8;
+        }
+        data[4096..8192].fill(0);
+        let needle = FileType::Jpeg.header();
+        for &at in &[0usize, 100, 4093, 8192, 12000] {
+            data[at..at + needle.len()].copy_from_slice(needle);
+        }
+        let all = expected(&data, needle);
+        assert!(all.len() >= 3);
+        let mut first_two = Vec::new();
+        for_each_header(&data, needle, |rel| {
+            first_two.push(rel);
+            first_two.len() < 2
+        });
+        assert_eq!(first_two, all[..2]);
+    }
+
+    #[test]
+    fn zero_containing_needle_uses_the_whole_slice() {
+        let needle = b"\x00AB";
+        let mut data = vec![0u8; 2 * 4096 + 5];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 7 + 1) as u8;
+        }
+        data[4096..8192].fill(0);
+        for &at in &[0usize, 4094, 8190, 8191] {
+            data[at..at + needle.len()].copy_from_slice(needle);
+        }
+        assert_eq!(collect(&data, needle), expected(&data, needle));
     }
 }

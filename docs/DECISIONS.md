@@ -2558,3 +2558,42 @@ decision, and the consequences.
   modified; the new `tests/read_amplification_small.rs` and the
   `try_reserve`/`absorb` unit test are additions. Wall time stays advisory
   under D-96 rule 11.
+
+## D-101. H-50 zero-page discovery walk kept below the proposed 1.10x (2026-12-10)
+
+- **Context:** discovery used one `memchr::memmem` pass per enabled type over
+  each 4 MiB task. 49.6% of the `DeletedImage` pages are all-zero; the
+  harness profiles the phase before changing it and requires the candidate
+  list, candidate order and `--max-candidates` quota to stay identical. The
+  H-50 proposal is a raw full-scan wall ratio of ≥ 1.10x against the H-47
+  build, with S9/S10 flood timings inside 10%.
+- **Decision:** keep the zero-page walk. `HeaderWalker` records the maximal
+  runs of non-zero 4 KiB pages once per task and shares them across the
+  types; each type still runs `memmem` in type-major order, so the candidate
+  list and quota are unchanged. A needle containing a zero byte falls back to
+  a whole-buffer search. A single `memchr`/`memchr3` multi-type pass and
+  `aho-corasick` are rejected: they would interleave the type-major order or
+  add a dependency, and the profile shows the discovery read, not matching,
+  dominates (`--types png` discovery 0.120 s for 261.6 MiB).
+- **Evidence:** raw `DeletedImage`, `bench/perf/bench_o.py`, interleaved with
+  the H-48 parent: full 0.244 → 0.237 s = **1.030x**; `--max-output 1`
+  0.185 → 0.174 s = **1.063x**; discovery with one candidate 0.152 →
+  0.131 s = **1.160x**; E01 full 1.099 → 1.051 s = **1.046x**. VmHWM
+  14.3 / 12.5 / 8.2 / 27.1 MiB, unchanged. S9 4 MiB 0.159 → 0.164 s
+  (1.033x slower) and S10 64 MiB 0.300 → 0.313 s (1.046x slower), inside the
+  10% guard. Differential (raw and E01 at threads 1/2, S9, S10, all 30
+  corpus files as images): candidate/carved/file counts identical; the full
+  runs keep the 254-file digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`.
+- **Missed bar:** the proposed full-scan ≥ 1.10x is not met. H-48 and H-51
+  landed before H-50 in this tree, so the default wall is now dominated by
+  the carve windows and the 64-file durable write stage, not by the header
+  passes. The item is closed with the measured 1.030x/1.063x/1.160x rather
+  than by weakening the proposal; the walk stays because it moves the
+  discovery counter with an exact candidate list and no flood regression.
+- **Non-decisions:** no change to the match order, quota assignment,
+  `count_scan_task`/`scan_task` agreement, warning/exit codes, output bytes,
+  `--max-memory` protocol or durability. No new dependency, no frozen
+  threshold/baseline edit, and no existing test modified; the three
+  `h50_tests` unit tests are additions. Wall time remains advisory under
+  D-96 rule 11.
