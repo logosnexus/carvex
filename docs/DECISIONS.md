@@ -2461,3 +2461,41 @@ decision, and the consequences.
   `zlib-rs` is not added; the cached bytes are charged through the existing
   `--max-memory` budget, not outside it. The 1.2× proposal stays the H-48
   target rather than being declared met now.
+
+## D-99. H-51 durable-write cadence: 64-file batches on ext4; concurrency and fdatasync rejected (2026-12-10)
+
+- **Context:** the H-47/H-49 tree leaves a raw one-thread scan at
+  `--sync batch` 0.290 s against 0.216 s for `--sync none` (1.343×), above
+  the H-51 proposal of ≤ 1.25×. The durable guarantee (D-90) requires every
+  staged file to be fsynced before its rename and the touched directories to
+  be flushed after the batch. The harness arms are `sync_data`, the batch
+  size 64/256/1024, per-worker staging, and the existing directory flush.
+- **Decision:** `SYNC_BATCH` becomes 64 (was 256). The policy and its order
+  are unchanged; only the cadence at which a batch is flushed and published
+  changes. Two candidate arms are rejected: (1) **concurrent data flushes**
+  on scoped threads sized by the available cores were measured at 1/2/4/8/16
+  workers and never improved the ratio (1.32–1.36×; ext4 serialises the
+  journal commits), and they make the frozen
+  `tests/write_durability.rs::strace_order::data_flush_precedes_rename`
+  flaky because the rename is traced on the writer thread while the fsync
+  runs on a flush thread (reproduced once in five runs). The arm is reverted.
+  (2) **`File::sync_data`** (fdatasync) cannot be committed under the Part O
+  no-test-edit rule: the frozen strace test traces only `fsync(` and asserts
+  `flushes > outputs`, so the arm cannot be adopted without editing a test.
+  It is not used, and the durability semantics are not weakened.
+- **Evidence:** ext4 on `/dev/sda1` (VMware, 4 vCPUs), raw twin of
+  `DeletedImage`, `bench/perf/bench_o.py --reps 5`, interleaved rounds.
+  One thread: 64-file default 0.247 s vs none 0.220 s = **1.123×**; the
+  256-file binary measured 0.282 / 0.225 s = 1.253× in the same session.
+  Four threads: 0.145 / 0.127 s = 1.142×. All runs wrote 254 files and
+  digest `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (10,543,163 bytes). The sweep measured 32/48 files at 1.00×, 64/96 at
+  1.09×, 128 at 1.18× and 256 at 1.27×. E01 default/none is 1.007×.
+  Thread-scaling medians and the 4-vCPU written reason are in
+  `docs/PERFORMANCE.md` §9 and the H-51 PROGRESS entry.
+- **Non-decisions:** no change to `SyncMode`, `publish_file`,
+  `sync_directory`, the manifest write, the `each`/`none` paths or any
+  warning/exit code; no test, frozen benchmark file, golden digest or
+  output byte changes. `Cargo.toml`/`Cargo.lock` stay unchanged. Wall time
+  remains advisory under D-96 rule 11 and session-local; the ratio is the
+  recorded result.
