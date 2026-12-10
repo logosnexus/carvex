@@ -3196,3 +3196,74 @@ Residual risk / next: the 4-thread efficiency is below the proposed 0.6 on
         measured: xfs is not installed, NTFS-3g needs root and a loop mount,
         and tmpfs is explicitly non-representative for a durability cost.
 ```
+
+### Part O H-48 — delta window growth and a 16 KiB PNG first window (2026-12-10)
+
+```text
+Task: H-48 — after H-47/H-51 a raw one-thread scan read 1.191x the image
+        (311,627,443 bytes for 261,628,416): 39.5 MiB of carve-phase reads
+        for 319 candidates on top of the discovery pass, because every growth
+        step dropped the buffer and re-read the whole prefix. The 1,500-PNG
+        fixture read 0.74x of the image in the carve phase. H-48 keeps the
+        prefix and reads only the new suffix, and starts PNG at 16 KiB.
+Change: src/scan.rs — MemoryBudget::try_reserve is a non-blocking delta
+        reservation; BudgetGuard::absorb extends a guard after it succeeds.
+        grow_carve_buffer keeps the buffer and permit when the delta fits and
+        reads only [buf_len, next); on contention it drops the buffer, releases
+        the permit and falls back to the old blocking reserve, so a waiter
+        never holds a permit (ADR-H15). initial_carve_len starts PNG at
+        16 KiB and keeps JPEG/PDF at 64 KiB. tests/read_amplification_small.rs
+        counts a 64 MiB / 1,500-PNG fixture and requires the carve phase at or
+        below 0.5x the image; a unit test pins try_reserve/absorb accounting.
+        No Need/API change (D-97); no exact-need jump and no discovery-chunk
+        reuse (D-100).
+Measurement: 1,500-PNG fixture (64 MiB, 1,500 x 15,049-byte PNG, slot
+        44,739 B): carve reads 24,592,368 bytes = 0.366x of 67,108,864
+        (proposed <= 0.5x; was 0.74x), total 114,274,732 = discovery
+        67,108,864 + written 22,573,500 + carve; 0.28 s for the test.
+        Raw DeletedImage, strace: 311,627,443 -> 292,802,227 bytes
+        (1.191x -> 1.119x); with --max-output 1 (no write stage)
+        301,084,280 -> 282,259,064, i.e. carve 39.5 -> 20.7 MiB (-47.6%)
+        while the write stage still re-reads 10,543,163 bytes. Pread calls
+        rose 815 -> 833 because delta growth issues more, smaller reads; the
+        gated metric is bytes. E01: 89,516,138 bytes / 8,880 preads ->
+        89,233,584 / 8,855 (1.329x -> 1.325x); with --max-output 1
+        79,295,445 / 8,469. Delta growth saved only 0.28 MiB on E01 because
+        the prefix chunks were cache hits; the residual is 484 carve
+        initial-window loads plus 386 write-stage loads, not growth.
+        Wall, interleaved with the H-51 binary: raw 5 reps 0.247 -> 0.235 s
+        = 1.051x (proposed >= 1.05x); E01 3 reps 1.042 -> 1.052 s = 0.99x
+        (advisory). The focused Part O run measured raw 0.701 vs 0.709 s and
+        E01 1.515 vs 1.512 s; wall is advisory. VmHWM 14.2 MiB raw /
+        26.4 MiB E01 (limit 32). Every run wrote 254 files, digest
+        6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64,
+        10,543,163 bytes.
+Thresholds: bench/perf/thresholds_o.toml — O-SYNTH 1.25x -> 1.10x (measured
+        1.04x) and O-RAW-T1 1.25x -> 1.15x (measured 1.119x). O-E01-T1 stays
+        1.35x: 1.20x is not reachable without cross-phase reuse or writing
+        from the carve buffer, both outside H-48; the measured 1.325x is
+        recorded in D-100 and the limit still binds the H-49 result.
+Deferred: (a) the exact-need jump would need a private analyzer channel
+        (D-97) and the over-read beyond the carved end is 8.37 MiB, mostly
+        power-of-two JPEG/PDF windows; it alone cannot close the remaining
+        5.0 MiB gap to 1.10x. (b) Reusing the discovery chunk is the 4 MiB
+        per-worker scratch; retaining prefixes or interleaving carve with
+        discovery couples the phases and the --max-candidates quota (H-38)
+        and would raise the 32 MiB VmHWM. Skipped per the harness. (c) Smaller
+        PNG/JPEG first windows (4 KiB / 32 KiB) simulate about 3 MiB more but
+        over-fit the benchmark and add growth rounds on the corpus, so the
+        measured 16 KiB / 64 KiB split is kept.
+Gate: GATE GREEN (scripts/gate.sh G0-G9, 2026-12-10; /home/kali/gate-logs/h48.log:
+        exit 0). The in-gate Part O run carried the synthetic row only
+        (O-SYNTH 1.04x / 8.5 MiB / 0.132 s) because the image scenarios are
+        image-optional; the focused raw/E01 rows and thresholds are in
+        PERFORMANCE.md §10 and D-100. check_dist reports the expected stale
+        dist at this commit; CI rebuilds it from a clean source commit.
+Residual risk / next: E01 container reads stay at 1.325x, 0.025 below the
+        1.35x limit, and the 484 initial-window loads remain; the write-stage
+        re-read (10.54 MiB raw, 386 E01 loads) belongs to the H-38 two-phase
+        write design. The 1.051x raw wall is session-local and advisory (the
+        focused gate run saw 0.98x). The 1,500-PNG test subtracts discovery
+        and written bytes, so it measures the analysis windows, not total
+        I/O.
+```
