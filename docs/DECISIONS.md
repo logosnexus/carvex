@@ -2499,3 +2499,62 @@ decision, and the consequences.
   output byte changes. `Cargo.toml`/`Cargo.lock` stay unchanged. Wall time
   remains advisory under D-96 rule 11 and session-local; the ratio is the
   recorded result.
+
+## D-100. H-48 carve windows: delta reads and a 16 KiB PNG first window; E01 1.20x deferred (2026-12-10)
+
+- **Context:** after H-47/H-51 a raw one-thread scan of the `DeletedImage`
+  twin read 311,627,443 bytes for 261,628,416 (1.191x): the 128 MiB discovery
+  pass plus 39.5 MiB of carve-phase reads for 319 candidates. Every growth
+  step dropped the buffer and its `MemoryBudget` permit and re-read the whole
+  prefix. On E01 the carve phase caused about 1,100 container chunk loads
+  beyond one per chunk (9,085 reads for 7,985 chunks, 14%). The 1,500-PNG
+  fixture read 0.74x of the image in the carve phase. The harness arms are a
+  delta/growing window, an exact-need jump, discovery-chunk reuse, initial
+  windows by type, and a ≤ 1.20x E01 target.
+- **Decision:** growth keeps the already-read prefix and reserves only the
+  additional bytes. `MemoryBudget::try_reserve` is a non-blocking delta probe
+  and `BudgetGuard::absorb` extends the guard after it succeeds; when the
+  delta does not fit, the old path drops the buffer, releases the permit and
+  performs the blocking reserve, so a waiter never holds a permit
+  (ADR-H15). The first window is 16 KiB for PNG (134 of 149 benchmark PNGs
+  are ≤ 16 KiB, median 1.7 KB) and stays 64 KiB for JPEG and PDF. Measured
+  limits: O-SYNTH 1.25x → **1.10x** (measured 1.04x) and O-RAW-T1 1.25x →
+  **1.15x** (measured 1.119x). O-E01-T1 stays **1.35x**.
+- **Evidence:** 1,500-PNG fixture (64 MiB, 15,049-byte PNGs, 44,739-byte
+  slots): carve reads 24,592,368 bytes = **0.366x** (was 0.74x; proposed
+  ≤ 0.5x), total 114,274,732 = discovery 67,108,864 + written 22,573,500 +
+  carve. Raw DeletedImage strace: **292,802,227 bytes = 1.119x** (was
+  1.191x); with `--max-output 1`, 301,084,280 → 282,259,064, so carve reads
+  fell **39.5 → 20.7 MiB** (-47.6%) while the write stage still re-reads
+  10,543,163 bytes. Preads rose 815 → 833 because delta growth issues more,
+  smaller reads; the gated metric is bytes. E01: 89,516,138 / 8,880 preads →
+  **89,233,584 / 8,855 = 1.325x**; with `--max-output 1`, 79,295,445 /
+  8,469. Delta growth saved only 0.28 MiB on E01 because prefix chunks were
+  cache hits: the residual is **484 carve initial-window loads + 386
+  write-stage loads**, not growth. Wall, interleaved with the H-51 binary:
+  raw 5 reps 0.247 → 0.235 s = **1.051x**; E01 3 reps 1.042 → 1.052 s =
+  0.99x (advisory). VmHWM 14.2 MiB raw / 26.4 MiB E01 (limit 32). Every run
+  wrote 254 files, digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`,
+  10,543,163 bytes. Focused Part O: O-SYNTH 1.04x / 8.5 MiB, O-RAW 1.12x /
+  1.15x / 14.2 MiB, O-E01 1.33x / 1.35x / 26.4 MiB; `PERF GATE: PASS`.
+- **Deferred:** the E01 ≤ 1.20x target is not reachable with this change.
+  The over-read beyond each carved end is 8.37 MiB, mostly power-of-two
+  JPEG/PDF windows, and closing the remaining ≈ 5.0 MiB needs cross-phase
+  discovery-chunk reuse, retaining prefixes across phases, or writing from
+  the carve buffer; those couple discovery with carve and the
+  `--max-candidates` quota (H-38) or raise the 32 MiB VmHWM. The exact-need
+  jump needs a private analyzer channel (D-97) and cannot close it alone.
+  Smaller PNG/JPEG first windows (4 KiB / 32 KiB) simulate about 3 MiB more
+  but over-fit the benchmark and add growth rounds on the corpus. All are
+  recorded and skipped; the 1.35x limit still binds the H-49 result and is
+  not weakened.
+- **Non-decisions:** no public `Need` API change, no `MoreAtLeast`, no
+  `flate2`/`zlib-rs`, no `Cargo.toml`/`Cargo.lock` change. No change to
+  candidate/quota determinism, warning/exit codes, the `--max-memory`
+  protocol, D-90 durability, golden output or semantics. No frozen file
+  (`scripts/perf_gate.py`, `bench/perf/thresholds.toml`,
+  `bench/perf/baseline-0.2.0.json`) was edited, and no existing test was
+  modified; the new `tests/read_amplification_small.rs` and the
+  `try_reserve`/`absorb` unit test are additions. Wall time stays advisory
+  under D-96 rule 11.

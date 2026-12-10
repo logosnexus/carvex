@@ -359,6 +359,27 @@ impl MemoryBudget {
         }
     }
 
+    /// H-48: non-blocking sibling of [`Self::reserve`]. `Ok(false)` means the
+    /// bytes do not fit now; the caller falls back to the drop-and-block path.
+    fn try_reserve(&self, bytes: u64, what: &str) -> Result<bool> {
+        if bytes == 0 {
+            return Ok(true);
+        }
+        let mut used = self
+            .used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(next) = used.checked_add(bytes) else {
+            bail!("{what} would overflow the --max-memory accounting");
+        };
+        if next <= self.limit {
+            *used = next;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     fn release(&self, bytes: u64) {
         if bytes == 0 {
             return;
@@ -411,6 +432,13 @@ impl<'a> BudgetGuard<'a> {
             self.budget.release(self.bytes);
             self.bytes = 0;
         }
+    }
+
+    /// H-48: extend this guard after a successful [`MemoryBudget::try_reserve`].
+    /// The delta was already charged to the budget by that call.
+    fn absorb(&mut self, bytes: u64) {
+        debug_assert!(self.bytes.checked_add(bytes).is_some());
+        self.bytes = self.bytes.saturating_add(bytes);
     }
 }
 
@@ -2996,10 +3024,23 @@ fn cap_carve_scratch(scratch: &mut Vec<u8>) {
     }
 }
 
+/// H-48: the first window by kind. The benchmark and corpus histogram puts
+/// 134 of 149 carved PNGs at or below 16 KiB (median 1.7 KiB); JPEG and PDF
+/// keep the historical 64 KiB, which the measured 128/256 KiB JPEG windows
+/// only step past with a delta read.
+fn initial_carve_len(kind: FileType, hard_limit: u64) -> u64 {
+    let preferred = match kind {
+        FileType::Png => 16 * 1024,
+        FileType::Jpeg | FileType::Pdf => 64 * 1024,
+    };
+    hard_limit.min(preferred)
+}
+
 fn grow_carve_buffer<'a>(
     scratch: &mut Vec<u8>,
     guard: &mut BudgetGuard<'a>,
     buf_len: &mut u64,
+    read_from: &mut u64,
     hard_limit: u64,
     budget: &'a MemoryBudget,
     cand: &Candidate,
@@ -3022,10 +3063,20 @@ fn grow_carve_buffer<'a>(
             needed: next,
         }));
     }
-    // Drop old buffer and permit before reserving the next one so waiting
-    // threads hold no permit and cannot deadlock (ADR-H15/R2-02).
+    // H-48: first try to reserve only the additional bytes and keep the
+    // already-read prefix. This is a non-blocking probe; on contention fall
+    // back to dropping the buffer and its permit before the blocking reserve,
+    // so a waiter never holds a permit (ADR-H15/R2-02).
+    let delta = next - *buf_len;
+    if !scratch.is_empty() && budget.try_reserve(delta, "growing a carve buffer")? {
+        guard.absorb(delta);
+        scratch.resize(next as usize, 0);
+        *buf_len = next;
+        return Ok(None);
+    }
     *scratch = Vec::new();
     guard.release();
+    *read_from = 0;
     // A reserve failure here is an authoritative --max-memory error and is
     // propagated to the caller exactly as before the refactor. L4 (review)
     // observed that, after the `next > budget.limit()` pre-check above, the
@@ -3187,7 +3238,7 @@ fn carve_one_with_scratch(
             "file candidate too close to extent end".into(),
         ));
     }
-    let initial_len = hard_limit.min(64 * 1024);
+    let initial_len = initial_carve_len(cand.kind, hard_limit);
     let Ok(mut guard) = BudgetGuard::reserve(budget, initial_len, "allocating a carve buffer")
     else {
         return Ok(CarveOutcome::SkippedBudget {
@@ -3199,6 +3250,7 @@ fn carve_one_with_scratch(
     scratch.clear();
     scratch.resize(initial_len as usize, 0);
     let mut buf_len = initial_len;
+    let mut read_from = 0u64;
     let work_limit = effective_max_work(opts);
     let mut work = WorkCounter::new(work_limit);
     // H-25: structural truncation detection may inflate a bounded IDAT/Flate
@@ -3209,15 +3261,18 @@ fn carve_one_with_scratch(
         if stop.check() {
             return Ok(CarveOutcome::TimeLimit);
         }
-        // Every growth step re-reads the full prefix after dropping the old
-        // buffer and its permit. Waiting threads therefore hold no permit and
-        // cannot deadlock each other.
+        // H-48: a growth that kept its permit reads only the new suffix;
+        // the fallback path resets `read_from` after dropping the prefix.
         let read_len = buf_len as usize;
-        let Some(dst) = scratch.get_mut(..read_len) else {
-            return Ok(CarveOutcome::Rejected("invalid carve buffer length".into()));
-        };
-        if let Err(e) = read_exact_at(source, dst, cand.offset) {
-            return Ok(CarveOutcome::Rejected(format!("read error: {e}")));
+        if read_from < buf_len {
+            let start = read_from as usize;
+            let Some(dst) = scratch.get_mut(start..read_len) else {
+                return Ok(CarveOutcome::Rejected("invalid carve buffer length".into()));
+            };
+            if let Err(e) = read_exact_at(source, dst, cand.offset + start as u64) {
+                return Ok(CarveOutcome::Rejected(format!("read error: {e}")));
+            }
+            read_from = buf_len;
         }
         let at_limit = buf_len >= hard_limit;
         if !work.add(read_len as u64) {
@@ -3266,9 +3321,15 @@ fn carve_one_with_scratch(
                 });
             }
             Need::More => {
-                if let Some(outcome) =
-                    grow_carve_buffer(scratch, &mut guard, &mut buf_len, hard_limit, budget, cand)?
-                {
+                if let Some(outcome) = grow_carve_buffer(
+                    scratch,
+                    &mut guard,
+                    &mut buf_len,
+                    &mut read_from,
+                    hard_limit,
+                    budget,
+                    cand,
+                )? {
                     return Ok(outcome);
                 }
             }
@@ -7885,6 +7946,23 @@ mod h42_tests {
         }
         assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
         assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// H-48: the growth probe never waits, leaves the accounting unchanged
+    /// when the delta does not fit, and a later fit is charged exactly once
+    /// through `absorb`.
+    #[test]
+    fn try_reserve_is_non_blocking_and_absorb_extends_the_guard() {
+        let budget = MemoryBudget::new(100);
+        let mut guard = BudgetGuard::reserve(&budget, 60, "initial").unwrap();
+        assert!(!budget.try_reserve(50, "growth").unwrap());
+        assert_eq!(*budget.used.lock().unwrap(), 60);
+        assert!(budget.try_reserve(40, "growth").unwrap());
+        guard.absorb(40);
+        assert_eq!(guard.bytes, 100);
+        assert_eq!(*budget.used.lock().unwrap(), 100);
+        drop(guard);
+        assert_eq!(*budget.used.lock().unwrap(), 0);
     }
 
     /// H-42/P8 guard: `notify_one` is unsafe with unequal waiters. A 100-byte

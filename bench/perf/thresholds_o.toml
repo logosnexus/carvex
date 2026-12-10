@@ -27,8 +27,9 @@ fixture_sha256 = "0f9e0de56b2ad9d0ccdb71ca2479888fd7e90bc7401506eae20e1c67050d9a
 run_fixture_sha256 = "a98712942c7043326c93ec51917c2bf3e0dd34b0eb884b22be8440c14d7a2deb"
 expected_files = 40
 expected_digest = "8c9d5607ae9abcba9d988730f398ebc695204dd236634f217fe545cc8b8a160a"
-# H-47 acceptance: reads <= 1.25 x image + K x 256 KiB (K = candidates).
-max_read_ratio = 1.25
+# H-47 acceptance was 1.25x + K x 256 KiB. H-48 delta reads and the 16 KiB
+# PNG window measured 1.04x; tighten to 1.10x with the same allowance (D-100).
+max_read_ratio = 1.10
 read_allowance_per_candidate = 262144
 max_vmhwm_mib = 32
 
@@ -38,7 +39,8 @@ image_sha256 = "9a416974637b00dc0163b868a83b4651eb07f0f083e4584a325cb9c5ae84199b
 logical_bytes = 261628416
 expected_files = 254
 expected_digest = "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
-max_read_ratio = 1.25
+# H-48 measured 1.119x (was 1.191x after H-51); tighten to 1.15x (D-100).
+max_read_ratio = 1.15
 max_vmhwm_mib_t1 = 32
 max_vmhwm_mib_t2 = 96
 
@@ -51,8 +53,11 @@ expected_files = 254
 expected_digest = "6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64"
 # H-49 acceptance: exact stored extents plus one reused inflater read 1.33x of
 # the container on DeletedImage.e01 (89,516,138 / 67,343,534 bytes, 8,880
-# preads at 1 thread). The remainder is carve-window growth re-reading prefixes;
-# H-48's delta read removes it and tightens this to <= 1.2x (D-98).
+# preads at 1 thread). H-48's delta read measured 89,233,584 bytes / 8,855
+# preads (1.325x): the prefix chunks were cache hits, so the residual is the
+# 484 carve initial-window loads and 386 write-stage loads, not growth.
+# Tightening to 1.2x needs cross-phase reuse and is deferred (D-100); 1.35x
+# still binds the H-49 result and is not weakened.
 max_container_read_ratio = 1.35
 max_vmhwm_mib_t1 = 32
 

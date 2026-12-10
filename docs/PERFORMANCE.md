@@ -226,3 +226,53 @@ journal commits) and made the frozen strace order test flaky, and
 `File::sync_data` is blocked by that test's `fsync(`-only trace under the
 Part O no-test-edit rule. No durability, warning, exit-code or output byte
 changes.
+
+## 10. H-48 delta windows and the 16 KiB PNG first window (2026-12-10)
+
+Carve growth now keeps the prefix and reads only the added suffix. The
+first window is 16 KiB for PNG and 64 KiB for JPEG/PDF (`src/scan.rs`,
+`initial_carve_len`). `MemoryBudget::try_reserve` probes the delta without
+waiting and `BudgetGuard::absorb` charges it; a missed probe falls back to
+the old drop-and-reread path so no waiter holds a permit (ADR-H15).
+
+The 1,500-PNG fixture (64 MiB image, 15,049-byte PNGs at 44,739-byte slots)
+measured by `tests/read_amplification_small.rs`:
+
+| metric | before H-48 | after H-48 | limit |
+|---|---:|---:|---:|
+| carve-phase reads | 0.74x image | **0.366x** (24,592,368 B) | 0.5x |
+| total reads | — | 114,274,732 B | — |
+
+Raw `DeletedImage` twin (261,628,416 bytes), strace bytes on the image fd,
+one thread:
+
+| run | before (H-51) | after (H-48) | ratio |
+|---|---:|---:|---:|
+| full scan | 311,627,443 B | 292,802,227 B | **1.191x → 1.119x** |
+| `--max-output 1` | 301,084,280 B | 282,259,064 B | carve 39.5 → 20.7 MiB |
+| preads | 815 | 833 | more, smaller reads |
+
+The write stage still re-reads 10,543,163 bytes; that belongs to the H-38
+two-phase write design. E01 container bytes:
+
+| run | before (H-51) | after (H-48) | ratio |
+|---|---:|---:|---:|
+| full scan | 89,516,138 B / 8,880 | 89,233,584 B / 8,855 | **1.329x → 1.325x** |
+| `--max-output 1` | — | 79,295,445 B / 8,469 | — |
+
+Delta growth saved only 0.28 MiB on E01 because prefix chunks were cache
+hits. The residual is 484 carve initial-window loads plus 386 write-stage
+loads; the 1.20x target is deferred (D-100) and the limit stays 1.35x.
+
+Wall time, interleaved with the H-51 binary, `bench/perf/bench_o.py`:
+raw 5 reps 0.247 → 0.235 s = **1.051x**; E01 3 reps 1.042 → 1.052 s =
+0.99x. Wall is advisory under D-96 rule 11. VmHWM is 14.2 MiB raw and
+26.4 MiB E01 (limit 32). Every run wrote 254 files with digest
+`6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+(10,543,163 bytes).
+
+`bench/perf/thresholds_o.toml` tightens O-SYNTH 1.25x → 1.10x and
+O-RAW-T1 1.25x → 1.15x, both with the H-47 candidate allowance. The focused
+run measured 1.04x / 1.12x / 1.33x against 1.10 / 1.15 / 1.35, `PERF GATE:
+PASS`. Exact-need jumps, discovery-chunk reuse and smaller first windows are
+deferred with measured reasons in D-100.
