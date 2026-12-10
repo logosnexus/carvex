@@ -181,3 +181,48 @@ Both binaries were built from the H-49 tree and run with
 D-97, and it changes the carved output digest (reproduced twice). It is
 rejected: `Cargo.toml` and `Cargo.lock` keep `flate2`'s default
 `miniz_oxide` back-end.
+
+## 9. H-51 write cadence and thread scaling (2026-12-10)
+
+The write stage now publishes 64 staged files per batch instead of 256
+(`src/scan.rs`, `SYNC_BATCH`). Each file is still fsynced before its rename
+and the touched directory is flushed once per batch (D-90); `each` stays
+serial and `batch` stays the default.
+
+Measured on ext4 (`/dev/sda1`, VMware, 4 vCPUs) with the raw twin of
+`DeletedImage` (261,628,416 bytes), `bench/perf/bench_o.py --reps 5`,
+interleaved default/`--sync none` rounds:
+
+| threads | default | `--sync none` | ratio | files / digest |
+|---|---|---|---|---|
+| 1 | 0.247 s | 0.220 s | **1.123×** | 254 / `6b40d716…` |
+| 4 | 0.145 s | 0.127 s | **1.142×** | 254 / `6b40d716…` |
+
+The same session measured the previous 256-file binary at 0.282 s against
+0.225 s (1.253×); an earlier session measured 1.343× (0.290 / 0.216 s). The
+batch sweep gave 1.00× at 32/48, 1.09× at 64/96, 1.18× at 128 and 1.27× at
+256. E01 is 1.007× (1.046 / 1.039 s), inside the noise as run C predicted.
+
+Thread scaling, default mode, medians of five repetitions:
+
+| image | 1 | 2 | 4 | 8 | efficiency at 4 (T1 / (4 × T4)) |
+|---|---|---|---|---|---|
+| raw, full scan | 0.258 s | 0.173 s | 0.152 s | 0.160 s | 0.424 |
+| raw, `--max-output 1` | 0.184 s | 0.132 s | 0.093 s | — | 0.495 |
+| E01, full scan | 1.025 s | 0.655 s | 0.431 s | 0.463 s | 0.595 |
+| E01, `--max-output 1` | 0.961 s | 0.590 s | 0.387 s | — | 0.621 |
+
+This host has 4 vCPUs, not the ≥ 8-core machine of the H-51 protocol, so the
+8-thread row is oversubscribed. The E01 path is CPU-bound and reaches 0.621
+scan-only at four threads, near the proposed 0.6; the raw path is
+pread/syscall-bound after H-47 and the serial write stage (~0.06 s) caps the
+end-to-end number at 0.424. xfs, NTFS-3g and tmpfs were not measured: xfs is
+not installed, NTFS-3g needs root and a loop mount, and tmpfs is explicitly
+non-representative for a durability cost.
+
+Two arms were measured and rejected (D-99): concurrent data flushes at
+1/2/4/8/16 workers did not move the ratio (1.32–1.36×; ext4 serialises the
+journal commits) and made the frozen strace order test flaky, and
+`File::sync_data` is blocked by that test's `fsync(`-only trace under the
+Part O no-test-edit rule. No durability, warning, exit-code or output byte
+changes.
