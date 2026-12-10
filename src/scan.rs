@@ -380,6 +380,19 @@ impl MemoryBudget {
     }
 }
 
+/// H-49/Q21: decoded-chunk cache size charged to `--max-memory`.
+///
+/// Two 4 MiB discovery windows per worker (the amount a sequential task can
+/// reuse), capped at a quarter of the budget with a 256 KiB floor so small
+/// budgets keep the historical working set. The scanner subtracts the applied
+/// size from the budget before any worker reserves memory.
+fn container_cache_bytes(threads: usize, max_memory: u64) -> u64 {
+    const WINDOW: u64 = 4 * 1024 * 1024;
+    const FLOOR: u64 = 256 * 1024;
+    let per_thread = (threads.max(1) as u64).saturating_mul(2 * WINDOW);
+    per_thread.min(max_memory / 4).max(FLOOR)
+}
+
 /// RAII reservation against a [`MemoryBudget`].
 #[derive(Debug)]
 struct BudgetGuard<'a> {
@@ -2063,7 +2076,14 @@ pub fn run_scan(
     prepare_output_dir(out_dir, opts.force)?;
     let plan = prepare_scan_plan(opts, volumes, extra_extents, image_len)?;
     let (thread_count, pool) = worker_pool(opts.threads)?;
-    let budget = Arc::new(MemoryBudget::new(opts.max_memory));
+    // H-49/Q21: container readers may retain decoded chunks; size that cache
+    // from the worker count and charge the applied bytes to `--max-memory`
+    // before the working-memory pool exists.
+    source.set_cache_bytes(container_cache_bytes(thread_count, opts.max_memory));
+    let cache_charge = source.cache_bytes().min(opts.max_memory);
+    let budget = Arc::new(MemoryBudget::new(
+        opts.max_memory.saturating_sub(cache_charge),
+    ));
     let (candidates, scan_progress, candidate_limit_hit) =
         find_scan_candidates(source, &plan, opts, volumes, &pool, &stop, &budget)?;
     if candidate_limit_hit {
