@@ -3267,3 +3267,50 @@ Residual risk / next: E01 container reads stay at 1.325x, 0.025 below the
         and written bytes, so it measures the analysis windows, not total
         I/O.
 ```
+
+### Part O H-50 — zero-page header walk (2026-12-10)
+
+```text
+Task: H-50 — discovery runs one memmem pass per enabled type over every 4 MiB
+        task; 49.6% of the DeletedImage pages are all-zero. The harness asks
+        for a profile first, then only the parts it justifies, with the
+        candidate list, order and --max-candidates quota unchanged.
+Change: src/scan.rs — HeaderWalker records the maximal runs of non-zero 4 KiB
+        pages once per task; count_scan_task and scan_task share that walker
+        across the enabled types, and each type still searches in type-major
+        order with memmem. The page test compares against a static zero page
+        (memcmp); a needle containing zero falls back to a whole-buffer search
+        so the helper stays exact if a future header has zero bytes. Three
+        unit tests in h50_tests compare the walk with a whole-slice memmem on
+        page-edge and straddling needles, check the stop callback, and check
+        the zero-containing fallback. No aho-corasick/memchr3 arm: the
+        profile shows I/O dominates (png-only discovery 0.120 s for 261.6
+        MiB), and a single multi-type pass would interleave the type-major
+        order that the quota selection depends on.
+Measurement: raw DeletedImage, bench/perf/bench_o.py, interleaved with the
+        H-48 parent, medians. Full scan 0.244 -> 0.237 s = 1.030x; no write
+        (--max-output 1) 0.185 -> 0.174 s = 1.063x; discovery with one
+        candidate (--max-candidates 1 --max-output 1) 0.152 -> 0.131 s =
+        1.160x; E01 full 1.099 -> 1.051 s = 1.046x. VmHWM unchanged at
+        14.3 / 12.5 / 8.2 / 27.1 MiB. Every full run wrote 254 files with
+        digest 6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64.
+        Differential on raw threads 1/2, E01 threads 1/2, S9 4 MiB, S10
+        64 MiB and all 30 corpus files as images: candidate, carved and file
+        counts identical (raw/E01 319/254/254; S9 8,192; S10 16,384). S9
+        flood 0.159 -> 0.164 s (1.033x slower) and S10 0.300 -> 0.313 s
+        (1.046x slower), both inside the 10% guard.
+Outcome: the proposed full-scan ratio of >= 1.10x raw is not met (1.030x
+        default, 1.063x no-write). The profile and the A/B show the remaining
+        default wall is dominated by the H-48 carve windows and the H-51 write
+        stage, not by header matching; H-48/H-51 landed before H-50 in this
+        tree. The walk is kept because it moves the discovery phase 1.160x
+        with an identical candidate list and no flood regression; the missed
+        full-scan bar is recorded rather than hidden. No threshold was edited.
+Gate: GATE GREEN (scripts/gate.sh G0-G9, 2026-12-10; /home/kali/gate-logs/h50b.log:
+      exit 0, G8 within 10%, Part O gate PASS).
+Residual risk / next: the discovery phase still reads every page, so page
+        skipping saves matching time only; a sparse/hole-aware read is not
+        part of H-50. The S9/S10 floods are about 3-5% slower because they
+        contain no zero pages and pay the page scan; that is inside the 10%
+        guard and is the measured cost of the walk.
+```

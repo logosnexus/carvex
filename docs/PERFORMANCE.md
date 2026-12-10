@@ -276,3 +276,36 @@ O-RAW-T1 1.25x → 1.15x, both with the H-47 candidate allowance. The focused
 run measured 1.04x / 1.12x / 1.33x against 1.10 / 1.15 / 1.35, `PERF GATE:
 PASS`. Exact-need jumps, discovery-chunk reuse and smaller first windows are
 deferred with measured reasons in D-100.
+
+## 11. H-50 zero-page discovery walk (2026-12-10)
+
+Discovery previously ran one `memmem` pass per enabled type over every 4 MiB
+task, including the 49.6% all-zero pages of `DeletedImage`. `HeaderWalker`
+now finds the maximal runs of non-zero 4 KiB pages once per task and shares
+them across the types; each type still searches in type-major order, so the
+candidate list and quota are unchanged. The page test is a `memcmp` against a
+static zero page.
+
+Raw `DeletedImage` twin, `bench/perf/bench_o.py`, interleaved with the H-48
+parent, one thread:
+
+| run | H-48 | H-50 | ratio |
+|---|---:|---:|---:|
+| full scan | 0.244 s | 0.237 s | **1.030x** |
+| `--max-output 1` | 0.185 s | 0.174 s | **1.063x** |
+| discovery, `--max-candidates 1` | 0.152 s | 0.131 s | **1.160x** |
+| E01 full scan | 1.099 s | 1.051 s | **1.046x** |
+
+VmHWM is 14.3 / 12.5 / 8.2 / 27.1 MiB, unchanged. S9 4 MiB is 0.159 →
+0.164 s (1.033x slower) and S10 64 MiB 0.300 → 0.313 s (1.046x slower),
+inside the 10% flood guard because those fixtures contain no zero pages and
+pay the page scan.
+
+The differential covers raw and E01 at threads 1/2, S9, S10 and all 30 corpus
+files as images: candidate, carved and file counts are identical, and every
+full run keeps the 254-file digest
+`6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`. The
+proposed ≥ 1.10x full-scan ratio is not met: after H-48 and H-51 the default
+wall is dominated by the carve windows and the durable write stage, not the
+header passes. The walk is kept for the 1.160x discovery gain and the missed
+bar is recorded in D-101; no threshold was edited.
