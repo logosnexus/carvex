@@ -1,16 +1,15 @@
 # CarveX 0.3.1 prebuilt binaries
 
-These binaries were rebuilt from current `main` after Part O (H-46 … H-51),
-build commit `1e5a4a99bef3dbdcb0af29f44dfaf8d1e3dddeb0` (descendant of release
-tag `v0.3.1` at `d5be769b93c5a9989cd53a69d7d662c10eb13996`). Both report
-`carvex 0.3.1` and write `tool_info.commit = 1e5a4a99bef3` in schema-2
+These binaries were rebuilt from current `main` after Part O (H-46 … H-51 and
+H-48), build commit `f903f01088057ba29376c48803ffbe4aa91ea9c7` (descendant of
+release tag `v0.3.1` at `d5be769b93c5a9989cd53a69d7d662c10eb13996`). Both
+report `carvex 0.3.1` and write `tool_info.commit = f903f0108805` in schema-2
 reports.
 
-The product-visible change since the previous dist build is performance only:
-Part O reads exact E01 chunk extents with a reused inflater and a budgeted
-cache (H-49), stops growing the carve window once the parser's verdict is
-decided (H-47), and publishes durable output in 64-file batches instead of
-256 (H-51). `--sync batch` remains the default and `each` / `none` stay
+The product-visible change since the previous dist build (H-51) is performance
+only: H-48 keeps the already-read prefix when a carve window grows, reserves
+only the added bytes, and starts PNG windows at 16 KiB (JPEG/PDF stay at
+64 KiB). `--sync batch` remains the default and `each` / `none` stay
 selectable. Scan output is byte-identical: the 254-file `DeletedImage` digest
 is `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
 (10,543,163 bytes) before and after.
@@ -39,12 +38,12 @@ dependency was added; remedy is the glibc-linked Linux binary (R2-02).
 - Windows linker: `/usr/bin/x86_64-w64-mingw32-gcc`
 - Windows strip: `/usr/bin/x86_64-w64-mingw32-strip`
 - Wine: `/usr/bin/wine` (wine32 missing; the PE32+ binary runs anyway)
-- Source: `main` at `1e5a4a99bef3dbdcb0af29f44dfaf8d1e3dddeb0`
+- Source: `main` at `f903f01088057ba29376c48803ffbe4aa91ea9c7`
 
 ## Build commands
 
 ```bash
-# from repository root at 1e5a4a9 (clean working tree)
+# from repository root at f903f01 (clean working tree)
 cargo build --release --locked --target x86_64-unknown-linux-gnu
 cargo build --release --locked --target x86_64-pc-windows-gnu
 cp target/x86_64-unknown-linux-gnu/release/carvex dist/carvex-linux-x86_64
@@ -58,8 +57,8 @@ CI=true bash scripts/check_dist.sh   # DIST OK version=0.3.1
 ## Checksums
 
 ```text
-127dac3efee0bcb228b84feb3b347b2e8441f193fa7eb90aa79158977b801970  carvex-linux-x86_64
-0ac55b3db5e64c80278f480ee4fbbc8b0fd2b81626ec442e432fc87a568cde89  carvex-windows-x86_64.exe
+cece9adecf6a647742dae2147c17b7965e5e59f59e6c2bad797ad5f4b95d5b9a  carvex-linux-x86_64
+79e68ccb0c3dce6cf0f24a44cb2ee90b4fbaa3b96a1a3d3f3903ba900c34948f  carvex-windows-x86_64.exe
 ```
 
 ## Execution evidence
@@ -70,7 +69,7 @@ The exact files in this directory were executed before commit.
 
 - `--version`: `carvex 0.3.1`
 - `info bench/images/mixed_fat32.img`: identified FAT32 (62.0 MiB), volume CARVEXFAT
-- `scan bench/images/mixed_fat32.img -o <tmp>/out --force --json-report <tmp>/report.json`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=1e5a4a99bef3`
+- `scan bench/images/mixed_fat32.img -o <tmp>/out --force --json-report <tmp>/report.json`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=f903f0108805`
 - Review repro (`scripts/review_repro.py --assert --ntfs-image bench/images/all-deleted_ntfs.img --xfail scripts/repro_xfail.txt`):
   **34 scenarios, 0 failures, 0 XPASS, 4 skipped** (qemu-img and the
   full-FAT32 R8 arm are unavailable in this invocation).
@@ -79,7 +78,7 @@ The exact files in this directory were executed before commit.
 
 - `wine carvex-windows-x86_64.exe --version`: `carvex 0.3.1`
 - `wine carvex-windows-x86_64.exe info Z:/home/kali/carvex/bench/images/mixed_fat32.img`: identified FAT32 (62.0 MiB), volume CARVEXFAT
-- `wine carvex-windows-x86_64.exe scan ... --json-report ...`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=1e5a4a99bef3`
+- `wine carvex-windows-x86_64.exe scan ... --json-report ...`: carved 20 files; report `tool_info.version=0.3.1`, `tool_info.commit=f903f0108805`
 
 ## X23 / R5 / G8 (shipped Linux glibc binary)
 
@@ -88,21 +87,21 @@ runs each); G8 uses `scripts/perf_gate.py`.
 
 | Metric | Result | Target | Status |
 |---|---:|---:|---|
-| X23 `--threads 1` | 0.531s | - | measured |
-| X23 default threads | 0.158s | <= 1.10x threads 1 | PASS (0.298x) |
-| R5 (64 MiB fake JPEG headers) | 0.310s | <= 1.0s | PASS |
+| X23 `--threads 1` | 0.549s | - | measured |
+| X23 default threads | 0.156s | <= 1.10x threads 1 | PASS (0.284x) |
+| R5 (64 MiB fake JPEG headers) | 0.295s | <= 1.0s | PASS |
 
 ### G8 perf gate (`scripts/perf_gate.py --carvex dist/carvex-linux-x86_64`)
 
 | Scenario | Median | Baseline ratio | Status |
 |---|---:|---:|---|
-| `s9_4m` | 0.155s | 0.396x committed baseline 0.392s | PASS |
-| `rand64m` | 0.033s | 1.087x committed baseline 0.030s | PASS |
+| `s9_4m` | 0.138s | 0.351x committed baseline 0.392s | PASS |
+| `rand64m` | 0.031s | 1.040x committed baseline 0.030s | PASS |
 
 `PERF GREEN`. The `rand64m` ratio is wall-time sensitive on this host
-(observed 1.08x – 1.20x over repeated runs); the frozen gate only fails it
-above the absolute scenario limit unless it is run with `--strict`, which CI
-does not use.
+(observed 1.04x – 1.55x over repeated runs, including desktop-session
+activity); the frozen gate only fails it above the absolute scenario limit
+unless it is run with `--strict`, which CI does not use.
 
 ## Not shipped
 
