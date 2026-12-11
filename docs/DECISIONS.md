@@ -2933,3 +2933,52 @@ decision, and the consequences.
   already-published evidence is never removed; `--manifest` remains opt-in;
   a report that cannot be written still exits 1. The warning code and the
   test variables are additive, and the success-path bytes are unchanged.
+
+## D-109. H-60 finishes cleanup and the report after a second SIGINT (2026-12-11)
+
+- **Context:** the second SIGINT called `std::process::exit(130)` from the
+  `ctrlc` handler. That path runs no destructors, removes no temporary output
+  and writes no report: the frozen A probe exits 130 with 171 `*.tmp` files and
+  no report. The interrupt state was a process-global `OnceLock` reset on each
+  install, so a signal could stop a later library scan. Separately,
+  `count_scan_task` returned `read: true` for a header walker aborted by the
+  stop, and H-34 credited that chunk as scanned although it was not completely
+  searched.
+- **Decision:**
+  1. `Interrupt` gains `force: AtomicBool`. The first signal sets `requested`;
+     a later signal sets `force` and returns from the handler. It never calls
+     `exit`. `forced()` is read only on the main thread.
+  2. `finish_scan_report` writes the report first, then returns 130 when
+     `forced` is set (Q24), before the single-SIGINT exit-4 branch. If the
+     report itself cannot be written the existing error path still exits 1.
+     `--free-stream` and `--metadata` are skipped after the second signal so
+     the report is not delayed.
+  3. The handler forwards through `INTERRUPT_TARGET`, a `Mutex<Option<Weak<_>>>`
+     holding the newest scan. `install_interrupt_handler` always creates a
+     fresh state and retargets it; the `ctrlc` handler is registered once. A
+     finished scan's weak target no longer upgrades, so it stops nothing.
+  4. `count_scan_task` returns `read: !stopped`, where `stopped` is a walker
+     aborted by the stop controller. Only completely header-searched chunks
+     are credited to `bytes_scanned`.
+  5. No temporary registry is needed: staged outputs are either published or
+     removed by the H-57 write path, the report is written with its own
+     temp+rename, and the second signal no longer bypasses that path.
+- **Evidence:** the walker unit test failed before the fix and passes now; the
+  handler-target unit test proves one dispatch stops only the newest scan and a
+  second dispatch sets `force` without exiting. The 24-file CLI test holds the
+  fsyncs with `strace -e inject=fsync:delay_enter=...`, sends two SIGINTs to
+  the process group, and asserts exit 130, `interrupted: true`, an
+  `INTERRUPTED` warning, no temp files and a report listing exactly the
+  published files. `scripts/sigint_probe2.py` on the raw twin: frozen A exits
+  130 with 171 temp files and no report; the fixed build exits 130 with 0 temp
+  files and a report listing exactly the 64 files on disk. The raw twin and
+  `DeletedImage.e01` keep digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (254 files, 10,543,163 B, rc 3). `cargo test --all-features --locked`:
+  297 registered; fmt and clippy clean.
+- **Non-decisions:** one SIGINT still exits 4; the second signal does not
+  preempt an in-flight `fsync` or interrupt a batch midway, so a slow flush is
+  finished before 130. No signal-handler filesystem work is attempted (the
+  handler only sets atomics). Exit 130 is reported only after the report is on
+  disk; a failed report write remains exit 1. No output byte, report field or
+  default changed.

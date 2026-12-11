@@ -819,23 +819,33 @@ adds `options.max_regions`, the two region fields and the `mixed` kind.
 
 ### 3.13. Cooperative interruption (H-28)
 
-`ctrlc` installs a process-wide handler for `scan`. The first SIGINT/Ctrl-C
-latches a shared interrupt state instead of terminating the process. A stop
+`ctrlc` installs one process-wide handler for `scan`. The first SIGINT/Ctrl-C
+latches this scan's interrupt state instead of terminating the process. A stop
 controller combines that state with the existing wall-clock budget at the
 candidate-count, candidate-carve, fragment-recovery and write stages; work-unit
-limits are unchanged, so unaffected runs remain deterministic. A second signal
-exits immediately with status 130.
+limits are unchanged, so unaffected runs remain deterministic. The handler is
+bound to the newest scan only: installing another scan retargets it, and a
+finished scan drops its state, so a signal aimed at one scan cannot stop a
+later one (H-60).
 
-Coverage accounting never claims work that did not finish (H-34). When SIGINT
-or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the sum
-of completed scan tasks (bounded by the planned bytes) and
+A second signal latches `force` and returns from the handler; it does not call
+`exit` from the signal path (H-60, Q24). The normal unwind still finishes the
+current output batch, removes its temporary files, writes the partial report
+and manifest, and only then exits 130. Optional post-passes (`--free-stream`,
+`--metadata`) are skipped after the second signal so the report is not delayed.
+
+Coverage accounting never claims work that did not finish (H-34, H-60). When
+SIGINT or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the
+sum of completely header-searched scan tasks (bounded by the planned bytes) and
 `throughput_mib_s` is `bytes_scanned / duration`, so a report carrying
-`TIME_LIMIT` cannot also state that the whole image was read. A run that
-completed the scan pass keeps `bytes_scanned == Σ planned bytes` even if a
-later stage (candidate carving, fragment recovery or writing) is stopped,
-because every planned byte was read. No report key was added or renamed: the
-existing `bytes_scanned`, `duration_ms`, `throughput_mib_s`,
-`nondeterministic_stop` and `TIME_LIMIT` fields carry the distinction.
+`TIME_LIMIT` cannot also state that the whole image was read. A task whose
+header walker was aborted by the stop is not credited, even though its chunk
+was already read. A run that completed the scan pass keeps
+`bytes_scanned == Σ planned bytes` even if a later stage (candidate carving,
+fragment recovery or writing) is stopped, because every planned byte was read.
+No report key was added or renamed: the existing `bytes_scanned`,
+`duration_ms`, `throughput_mib_s`, `nondeterministic_stop` and `TIME_LIMIT`
+fields carry the distinction.
 
 When the scan finishes after an interruption it writes a schema-2 report with
 `interrupted: true` and an `INTERRUPTED` warning, then returns exit 4. The
@@ -848,10 +858,12 @@ CSV column or default path changed.
 
 The red X21 control killed the unmodified release binary with `rc -2` and no
 report. After the fix, X21 observes exit 4, schema 2, `interrupted: true`, an
-`INTERRUPTED` warning and no `.tmp` files. A direct two-signal control exited
-130 without a report. No Windows executable was available for execution; the
-handler uses `ctrlc`'s Windows Ctrl-C event support but this is a source-level
-claim only.
+`INTERRUPTED` warning and no `.tmp` files. The frozen A double-SIGINT control
+exits 130 with 171 leftover `.tmp` files and no report; the fixed build exits
+130 with zero temp files and a report that lists exactly the 64 files published
+before the stop. No Windows executable was available for execution; the handler
+uses `ctrlc`'s Windows Ctrl-C event support but this is a source-level claim
+only.
 
 ### 3.14. CLI and reporting
 

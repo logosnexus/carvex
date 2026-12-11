@@ -955,6 +955,7 @@ fn finish_scan_report(
     volume_rows: Vec<VolumeSummary>,
     regions: Vec<crate::fs::Region>,
     warnings: Vec<Warning>,
+    forced: bool,
 ) -> Result<i32> {
     // A-07: every detected volume and region, with whether this run read it.
     report.volumes = volume_rows;
@@ -967,6 +968,12 @@ fn finish_scan_report(
         eprintln!("warning[{}]: {}", warning.code, warning.message);
     }
     write_reports(&report, args)?;
+    // Q24/H-60: a second SIGINT asks for the fastest possible stop. The
+    // output temps and the report are already settled here, so exit 130 now
+    // instead of running another stage.
+    if forced {
+        return Ok(130);
+    }
     // H-28 takes precedence over the generic incomplete exit: SIGINT always
     // reports as interrupted, even when other warnings are also present.
     if report.interrupted {
@@ -1434,7 +1441,10 @@ fn scan(args: ScanArgs) -> Result<i32> {
         }
     };
     let mut report = report;
-    if args.free_stream {
+    // H-60/Q24: after a second SIGINT the main thread only finishes the
+    // report and cleanup. Optional post-passes would delay that exit.
+    let forced = interrupt.forced();
+    if args.free_stream && !forced {
         apply_free_stream_pass(
             &mut report,
             FreeStreamRunSpec {
@@ -1448,7 +1458,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
             interrupt,
         )?;
     }
-    if args.metadata {
+    if args.metadata && !forced {
         apply_metadata_pass(
             &mut report,
             source,
@@ -1466,5 +1476,6 @@ fn scan(args: ScanArgs) -> Result<i32> {
         selection.volume_rows,
         selection.regions,
         warnings,
+        forced,
     )
 }

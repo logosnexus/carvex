@@ -3607,3 +3607,39 @@ Residual risk / next: a failed carved output is not retried and is not in
         report itself cannot be written the run still exits 1 (Q24). The
         manifest stays opt-in and the test seam changes no default path.
 ```
+
+### Part Q H-60 — the second SIGINT keeps the report and removes temporaries (2026-12-11)
+
+```text
+Task: H-60 — the second SIGINT called exit(130) from the ctrlc handler, which
+        skipped destructors, left temporary outputs and wrote no report (the
+        frozen A probe: 171 *.tmp files, no report). The interrupt state was
+        a process-global OnceLock shared by successive scans, and
+        count_scan_task credited an aborted header walker as read.
+Change: src/scan.rs — Interrupt gains force. A later signal latches force and
+        returns; only the main thread acts on it. finish_scan_report writes
+        the report and then returns 130 (Q24); --free-stream/--metadata are
+        skipped after a forced stop. The ctrlc handler targets the newest scan
+        through a weak registry, so installing another scan retargets it and a
+        finished scan is unreachable. count_scan_task returns read: !stopped,
+        so bytes_scanned counts only completely header-searched chunks.
+New test: src/scan.rs unit tests — a walker tripped mid-read is not credited;
+        one handler dispatch stops only the latest scan and two dispatches
+        latch force without exiting. tests/write_durability.rs — 24 JPEGs on
+        strace with fsync delay injection, two SIGINTs to the process group:
+        exit 130, report lists exactly the published files, INTERRUPTED
+        warning, interrupted true, no temp files. scripts/sigint_probe2.py
+        reproduces the A/B.
+Evidence: the walker test was red before the fix. Frozen A on the raw twin:
+        rc 130, 171 temp leftovers, no report. Fixed build: rc 130, 0 temps,
+        report present and 64/64 files match disk. Single SIGINT stays exit 4
+        (existing test). Raw twin and DeletedImage.e01 keep digest 6b40d716...
+        (254 files, 10,543,163 B, rc 3). cargo test --all-features --locked:
+        297 registered; fmt and clippy clean.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h60.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the second signal does not abort an in-flight batch
+        flush, so the durable fsyncs of that batch still finish before 130;
+        a report that cannot be written still exits 1. The handler never does
+        file-system work. No output, manifest or report byte changed.
+```

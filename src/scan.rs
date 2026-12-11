@@ -32,7 +32,7 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 type WorkLimit = (u64, FileType, u64, u64);
@@ -72,13 +72,16 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 struct InterruptInner {
     requested: AtomicBool,
     signals: AtomicU8,
+    force: AtomicBool,
 }
 
-/// Cooperative SIGINT/Ctrl-C state for one scan (H-28).
+/// Cooperative SIGINT/Ctrl-C state for one scan (H-28, H-60).
 ///
 /// The first signal latches `requested`; every scanner stage polls it and
-/// stops taking new work. A second signal exits immediately with status 130,
-/// so an operator can still force termination if a stage cannot stop quickly.
+/// stops taking new work. A second signal latches `force` and returns from the
+/// handler without exiting, so the normal unwind still finishes the current
+/// output, removes its temporary files and writes the partial report; the CLI
+/// then exits 130 (Q24). No process-wide state is shared between scans.
 #[derive(Debug, Clone, Default)]
 pub struct Interrupt {
     inner: Arc<InterruptInner>,
@@ -93,7 +96,7 @@ impl Interrupt {
         let previous = self.inner.signals.fetch_add(1, Ordering::SeqCst);
         self.inner.requested.store(true, Ordering::SeqCst);
         if previous >= 1 {
-            std::process::exit(130);
+            self.inner.force.store(true, Ordering::SeqCst);
         }
     }
 
@@ -102,30 +105,46 @@ impl Interrupt {
         self.inner.requested.load(Ordering::SeqCst)
     }
 
-    fn reset(&self) {
-        self.inner.requested.store(false, Ordering::SeqCst);
-        self.inner.signals.store(0, Ordering::SeqCst);
+    /// H-60: the operator sent a second SIGINT and asked to stop now. The main
+    /// thread finishes the report and cleanup, then exits 130.
+    pub fn forced(&self) -> bool {
+        self.inner.force.load(Ordering::SeqCst)
     }
 }
 
-static INTERRUPT_STATE: OnceLock<Interrupt> = OnceLock::new();
+/// H-60: the handler forwards to the latest scan only. A completed scan drops
+/// its `Interrupt`, the weak target stops upgrading and a later signal is
+/// ignored instead of stopping the next scan.
+static INTERRUPT_TARGET: Mutex<Option<Weak<InterruptInner>>> = Mutex::new(None);
 static HANDLER_INSTALLED: Mutex<bool> = Mutex::new(false);
+
+fn dispatch_interrupt() {
+    let target = INTERRUPT_TARGET
+        .lock()
+        .ok()
+        .and_then(|target| target.as_ref().and_then(Weak::upgrade));
+    if let Some(inner) = target {
+        Interrupt { inner }.request();
+    }
+}
 
 /// Install the process-wide interrupt handler and return this run's state.
 ///
-/// Repeated calls reuse the same state, which keeps library and integration
-/// tests from attempting to register a second OS handler. The state is reset
-/// for each call because each CLI invocation is a fresh scan.
+/// The OS handler is registered once; every call installs a fresh state and
+/// makes it the handler's only target. Library users therefore never share a
+/// flag, and a signal aimed at one scan cannot stop a later one (H-60).
 pub fn install_interrupt_handler() -> Result<Interrupt> {
-    let interrupt = INTERRUPT_STATE.get_or_init(Interrupt::new).clone();
-    interrupt.reset();
+    let interrupt = Interrupt::new();
+    let Ok(mut target) = INTERRUPT_TARGET.lock() else {
+        bail!("cannot install interrupt handler: target state is poisoned")
+    };
+    *target = Some(Arc::downgrade(&interrupt.inner));
+    drop(target);
     let Ok(mut installed) = HANDLER_INSTALLED.lock() else {
         bail!("cannot install interrupt handler: handler state is poisoned")
     };
     if !*installed {
-        let handler = interrupt.clone();
-        ctrlc::set_handler(move || handler.request())
-            .context("cannot install SIGINT/Ctrl-C handler")?;
+        ctrlc::set_handler(dispatch_interrupt).context("cannot install SIGINT/Ctrl-C handler")?;
         *installed = true;
     }
     Ok(interrupt)
@@ -2608,8 +2627,8 @@ const SCAN_HITS_PER_TASK: usize = 4096;
 struct BatchScan {
     count: usize,
     hits: Vec<Candidate>,
-    /// H-34: the chunk read finished. The stop path credits these bytes even
-    /// when the candidate walk or the quota loop did not run to completion.
+    /// H-34/H-60: the whole chunk was header-searched. The stop path credits
+    /// only these bytes; an aborted walker credits nothing.
     read: bool,
 }
 
@@ -2734,7 +2753,7 @@ fn count_scan_task(
             return Ok(BatchScan {
                 count,
                 hits,
-                read: true,
+                read: false,
             });
         }
     }
@@ -8382,6 +8401,77 @@ mod h38_tests {
         let combined = count_scan_task(&ctx, &task, &mut Vec::new()).unwrap();
         assert_eq!(combined.count, SCAN_HITS_PER_TASK + 8);
         assert_eq!(combined.hits.len(), SCAN_HITS_PER_TASK);
+    }
+
+    /// H-60: a source that trips the interrupt during its first read makes
+    /// the walker abort. Such a chunk was not completely header-searched and
+    /// must not be credited as read.
+    struct TripSource {
+        data: Vec<u8>,
+        interrupt: Interrupt,
+    }
+
+    impl ImageSource for TripSource {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.interrupt.request();
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(self.data.len());
+            let take = buf.len().min(self.data.len() - start);
+            buf[..take].copy_from_slice(&self.data[start..start + take]);
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn interrupted_walker_does_not_claim_the_chunk_as_read() {
+        let mut data = vec![0u8; 4096];
+        data[0..4].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        let interrupt = Interrupt::new();
+        let source = TripSource {
+            data,
+            interrupt: interrupt.clone(),
+        };
+        let opts = ScanOptions::default();
+        let stop = Stop::new(Instant::now(), Duration::ZERO, Some(interrupt));
+        let ctx = CandidateScanCtx {
+            source: &source,
+            types: &[FileType::Jpeg],
+            opts: &opts,
+            volumes: &[],
+            stop: &stop,
+        };
+        let task = Task {
+            start: 0,
+            scan_len: source.len(),
+            read_len: source.len(),
+            extent_end: source.len(),
+            extent_id: 0,
+        };
+        let batch = count_scan_task(&ctx, &task, &mut Vec::new()).unwrap();
+        assert!(
+            !batch.read,
+            "an aborted walker was credited as a fully read chunk"
+        );
+    }
+
+    /// H-60: installing a scan replaces the handler target. A signal must not
+    /// keep stopping the previous scan, and the second dispatch only asks the
+    /// current scan to force, never exits from the handler.
+    #[test]
+    fn interrupt_handler_targets_only_the_latest_scan() {
+        let first = install_interrupt_handler().unwrap();
+        let second = install_interrupt_handler().unwrap();
+        dispatch_interrupt();
+        assert!(!first.requested(), "the replaced scan was interrupted");
+        assert!(second.requested(), "the current scan was not interrupted");
+        assert!(!second.forced(), "one signal must only request a stop");
+        dispatch_interrupt();
+        assert!(second.forced(), "the second signal must force the exit");
     }
 
     /// H-38: a failed temporary-file cleanup is visible as a warning instead
