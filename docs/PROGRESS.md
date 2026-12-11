@@ -3365,3 +3365,42 @@ Residual risk / next: strict Ok files still need a full pixel decode for the
         stay authoritative.
 ```
 
+### Part R H-34 — finished chunk reads after a budget stop (2026-12-10)
+
+```text
+Task: H-34 remaining work (N-1) — the 8 GiB sparse probe with
+        --time-budget 1 still reported bytes_scanned = 0 and throughput 0
+        after a second of discovery. Only whole candidate-quota branches
+        credited scan_progress.done, and the batch cut by the stop was
+        dropped. A lower bound is acceptable; a zero is not.
+Change: src/scan.rs — BatchScan records whether read_exact_at finished.
+        find_candidates credits task.scan_len for every finished read in the
+        quota == 0 branch, in the post-parallel-pass stop break, and in the
+        per-task stop break (current plus later joined reads). scan_task
+        keeps its examined credit, so no task is counted twice; the
+        parallel pass is joined before any credit, so no in-flight chunk is
+        counted. bytes_scanned stays min(done, planned) and the report
+        schema is unchanged. A completed scan pass now reaches done == total,
+        so a later-stage expiry keeps full coverage (D-84).
+New test: tests/time_budget_cli.rs — plain 8 GiB sparse run with
+        --threads 1 --time-budget 1: exit 3, TIME_LIMIT,
+        nondeterministic_stop true, interrupted false,
+        0 < bytes_scanned < image_size, throughput inside the interval
+        implied by the truncated duration_ms for bytes_scanned / duration.
+        The existing SlowSource and
+        completed-scan controls in tests/work_budgets.rs are unchanged.
+Evidence: plain 8 GiB sparse image on the workspace ext4 filesystem, three
+        runs: exit 3, TIME_LIMIT, nondeterministic_stop true,
+        interrupted false, bytes_scanned 595,591,168 / 704,643,072 /
+        796,917,760 B of 8,589,934,592; duration 1012 / 1009 / 1069 ms;
+        throughput 560.7 / 665.4 / 710.4 MiB/s against bytes/duration
+        561.3 / 666.0 / 710.9. The same scan finishes in 0.93 s on tmpfs
+        (H-50 zero-page walk), where the run correctly completes with exit 0
+        and full coverage; the stop evidence therefore comes from ext4.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-10; /home/kali/gate-logs/h34.log:
+      exit 0).
+Residual risk / next: coverage is a lower bound at chunk granularity; a
+        task whose read finished but whose walk was cut is credited in full,
+        which the acceptance allows. No report key, label, score or note
+        changed; completed runs and the golden digest stay byte-identical.
+```

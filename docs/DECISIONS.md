@@ -2650,3 +2650,46 @@ decision, and the consequences.
   (`h52_trailer_eoi_skip_keeps_the_strict_note`) pins the note and the
   absolute trailer position. Wall time remains advisory under D-96 rule 11.
 
+## D-103. H-34 credits every finished chunk read after a budget stop (2026-12-10)
+
+- **Context:** D-84 stopped claiming full coverage after an expired
+  `--time-budget`, but the 8 GiB sparse probe (`rv_misc.py l2`, `--threads 1
+  --time-budget 1`) still reported `bytes_scanned = 0` and throughput 0 after
+  a second of discovery. `scan_progress.done` was credited only for tasks
+  that reached a candidate-quota branch or the fallback `scan_task`; a batch
+  of zero-candidate chunks credited nothing, and a batch cut by the stop was
+  dropped as a whole. D-84's rule is finished tasks only, never in flight;
+  the lower bound must not round to zero.
+- **Decision:** `BatchScan` records whether its `read_exact_at` finished.
+  `find_candidates` credits `task.scan_len` for every finished read in three
+  places: (1) the `quota == 0` branch, where the combined pass has already
+  read and counted the chunk; (2) the stop check after the parallel pass,
+  where every joined entry with `read = true` is credited before leaving;
+  (3) the per-task stop check in the quota loop, where the current and all
+  later joined reads are credited before the break. `scan_task` keeps its
+  own `examined` credit, so a task is counted exactly once. In-flight chunks
+  are never credited because the parallel pass is joined before any of
+  these credits. `bytes_scanned` stays `min(done, planned bytes)` and the
+  schema is unchanged. A completed scan pass now always reaches
+  `done == total`, so a later-stage expiry keeps full coverage, as D-84
+  already required.
+- **Evidence:** plain 8 GiB sparse image on the workspace ext4 filesystem
+  (the probe's workdir class), `--mode raw --no-fs --threads 1
+  --time-budget 1`: three runs exit 3 with `TIME_LIMIT`,
+  `nondeterministic_stop = true`, `interrupted = false`, and
+  `bytes_scanned` 595,591,168 / 704,643,072 / 796,917,760 B
+  (0.55-0.74 GiB) of 8,589,934,592 B; `duration_ms` 1012 / 1009 / 1069 and
+  `throughput_mib_s` 560.7 / 665.4 / 710.4 against
+  `bytes_scanned / duration` 561.3 / 666.0 / 710.9. The same scan finishes
+  in 0.93 s on a tmpfs workdir (H-50 skips matching over zero pages), where
+  the probe correctly reports exit 0 and full coverage; the stop evidence
+  therefore comes from ext4, the filesystem of the probe workdir. The new
+  `tests/time_budget_cli.rs` case runs the plain 8 GiB probe in a tempdir
+  and checks exit 3, `TIME_LIMIT`, `interrupted = false`,
+  `0 < bytes_scanned < image_size`, and throughput inside the interval
+  implied by the truncated `duration_ms` for `bytes_scanned / duration`.
+  The existing `SlowSource` and
+  completed-scan controls in `tests/work_budgets.rs` still pass.
+- **Non-decisions:** no report key, label, score or note changed; no frozen
+  threshold, baseline, metric or `scripts/repro_xfail.txt` edit; completed
+  runs and the golden digest are unchanged. No new dependency.
