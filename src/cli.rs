@@ -2,8 +2,9 @@
 
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::io::{
-    open_image_with_options, sha256_source, FreeStreamSource, InputFormat, OnReadError,
-    OpenOptions, OpenedImage, RegionLog, UnreadableRegion, VhdSectorBitmap,
+    open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, InputFormat,
+    OnReadError, OpenOptions, OpenedImage, RegionLog, UnreadableRegion, VhdSectorBitmap,
+    DEFAULT_MAX_CONTAINER_SECTIONS,
 };
 use crate::report;
 use crate::scan::{
@@ -81,6 +82,12 @@ struct InfoArgs {
     /// Directory for the stdin spool file
     #[arg(long)]
     spool_dir: Option<PathBuf>,
+    /// Maximum container metadata memory (default: 1G)
+    #[arg(long, value_parser = parse_size, default_value = "1G")]
+    max_memory: u64,
+    /// Maximum sections in one container segment (0 = unlimited)
+    #[arg(long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
+    max_container_sections: usize,
     /// Select a 1-based MBR slot / GPT partition number
     #[arg(long, conflicts_with = "offset")]
     partition: Option<usize>,
@@ -145,6 +152,9 @@ struct ScanArgs {
     /// carved output is streamed from the source, not retained in RAM
     #[arg(long, value_parser = parse_size, default_value = "1G")]
     max_memory: u64,
+    /// Maximum sections in one container segment (0 = unlimited)
+    #[arg(long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
+    max_container_sections: usize,
     /// Maximum working memory for one decode validator (0 = default)
     #[arg(long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
     max_validator_memory: u64,
@@ -390,6 +400,11 @@ fn info(args: InfoArgs) -> Result<i32> {
         max_stdin_bytes: args.max_stdin_bytes,
         spool_dir: args.spool_dir.clone(),
         vhd_sector_bitmap: args.vhd_sector_bitmap,
+        container: ContainerLimits {
+            max_sections: args.max_container_sections,
+            max_bytes: args.max_memory,
+            stop: None,
+        },
     };
     let image = open_image_with_options(&args.image, args.input_format, &options)?;
     for notice in &image.warnings {
@@ -1295,16 +1310,38 @@ fn apply_metadata_pass(
     Ok(())
 }
 
-fn scan(args: ScanArgs) -> Result<i32> {
-    validate_scan_args(&args)?;
-    let interrupt = scan::install_interrupt_handler()?;
+/// H-55: container limits plus SIGINT / `--time-budget` polling for the open
+/// phase. Returns the options and the instant the budget started.
+fn scan_open_options(
+    args: &ScanArgs,
+    interrupt: &scan::Interrupt,
+) -> (OpenOptions, std::time::Instant) {
+    let open_started = std::time::Instant::now();
+    let open_deadline = (args.time_budget > 0)
+        .then(|| open_started + std::time::Duration::from_secs(args.time_budget));
+    let open_interrupt = interrupt.clone();
     let options = OpenOptions {
         allow_external_extents: args.allow_external_extents,
         on_read_error: args.on_read_error,
         max_stdin_bytes: args.max_stdin_bytes,
         spool_dir: args.spool_dir.clone(),
         vhd_sector_bitmap: args.vhd_sector_bitmap,
+        container: ContainerLimits {
+            max_sections: args.max_container_sections,
+            max_bytes: args.max_memory,
+            stop: Some(Box::new(move || {
+                open_interrupt.requested()
+                    || open_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            })),
+        },
     };
+    (options, open_started)
+}
+
+fn scan(args: ScanArgs) -> Result<i32> {
+    validate_scan_args(&args)?;
+    let interrupt = scan::install_interrupt_handler()?;
+    let (options, open_started) = scan_open_options(&args, &interrupt);
     let image: OpenedImage = open_image_with_options(&args.image, args.input_format, &options)?;
     let len = image.len;
     let source = image.source.as_ref();
@@ -1328,7 +1365,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .identity
         .as_ref()
         .map_or(len, crate::io::SourceIdentity::initial_size);
-    let (opts, ctx) = build_scan_options(
+    let (mut opts, ctx) = build_scan_options(
         &args,
         args.include_gaps || !args.no_gaps,
         image_sha256,
@@ -1336,6 +1373,16 @@ fn scan(args: ScanArgs) -> Result<i32> {
         input_format,
         input_physical_size,
     );
+    // H-55: opening counts against --time-budget; a scan that starts after the
+    // deadline stops on its first check instead of inheriting a fresh budget.
+    if args.time_budget > 0 {
+        let remaining = opts.time_budget.saturating_sub(open_started.elapsed());
+        opts.time_budget = if remaining.is_zero() {
+            std::time::Duration::from_nanos(1)
+        } else {
+            remaining
+        };
+    }
     print_scan_banner(&args, len);
 
     let input = scan::ScanInput {

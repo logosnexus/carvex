@@ -645,8 +645,8 @@ pub fn primary_path(dir: &Path, files: &FuzzFiles) -> PathBuf {
 mod tests {
     use super::*;
     use crate::image::{
-        open_image_with_options, E01Image, InputFormat, OnReadError, OpenOptions, RegionLog,
-        SplitRaw, VhdImage, VmdkImage,
+        open_image_with_options, ContainerLimits, E01Image, InputFormat, OnReadError, OpenOptions,
+        RegionLog, SplitRaw, VhdImage, VmdkImage,
     };
     use proptest::prelude::*;
     use std::sync::Mutex;
@@ -658,6 +658,7 @@ mod tests {
             max_stdin_bytes: 0,
             spool_dir: None,
             vhd_sector_bitmap: crate::image::VhdSectorBitmap::Ignore,
+            container: ContainerLimits::default(),
         }
     }
 

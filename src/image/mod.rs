@@ -454,6 +454,32 @@ pub fn open_image(path: &Path, format: InputFormat) -> Result<OpenedImage> {
     open_image_with_options(path, format, &OpenOptions::default())
 }
 
+/// Default `--max-container-sections`: one million section descriptors per
+/// segment is far above a real acquisition and bounds a hostile open (H-55).
+pub const DEFAULT_MAX_CONTAINER_SECTIONS: usize = 1 << 20;
+
+/// H-55: hard limits for container metadata parsing. A hostile table can
+/// otherwise declare millions of chunks and reserve more memory than the user
+/// allowed with `--max-memory`.
+pub struct ContainerLimits {
+    /// Maximum section descriptors in one container segment (0 = unlimited).
+    pub max_sections: usize,
+    /// Maximum bytes of chunk-table metadata (0 = unlimited).
+    pub max_bytes: u64,
+    /// Cooperative stop check polled while opening (SIGINT / time budget).
+    pub stop: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl Default for ContainerLimits {
+    fn default() -> Self {
+        Self {
+            max_sections: DEFAULT_MAX_CONTAINER_SECTIONS,
+            max_bytes: 0,
+            stop: None,
+        }
+    }
+}
+
 /// Options controlling how an image is opened (H-11, H-13, H-22).
 pub struct OpenOptions {
     /// Allow container extents that reference external files.
@@ -466,6 +492,8 @@ pub struct OpenOptions {
     pub spool_dir: Option<PathBuf>,
     /// Dynamic VHD sector-bitmap policy (default: ignore until Q15).
     pub vhd_sector_bitmap: VhdSectorBitmap,
+    /// Container metadata limits (H-55).
+    pub container: ContainerLimits,
 }
 
 impl Default for OpenOptions {
@@ -476,6 +504,7 @@ impl Default for OpenOptions {
             max_stdin_bytes: 0,
             spool_dir: None,
             vhd_sector_bitmap: VhdSectorBitmap::Ignore,
+            container: ContainerLimits::default(),
         }
     }
 }
@@ -584,7 +613,12 @@ fn open_image_inner(
         InputFormat::E01 => {
             // E01 applies `--on-read-error` itself at chunk granularity; a
             // second wrapper would record the same failure twice (H-36).
-            let image = E01Image::open_with(path, options.on_read_error, Arc::clone(&regions))?;
+            let image = E01Image::open_with_limits(
+                path,
+                options.on_read_error,
+                Arc::clone(&regions),
+                &options.container,
+            )?;
             let len = image.len();
             let paths = image.source_paths();
             (Box::new(image), len, paths)
