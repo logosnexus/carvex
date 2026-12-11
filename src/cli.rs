@@ -1305,7 +1305,14 @@ fn apply_metadata_pass(
     })?;
     merge_metadata_report(report, results, stats, metadata_warnings);
     if opts.manifest {
-        scan::write_manifest_with_sync(out_dir, &report.files, opts.sync)?;
+        // H-57: the metadata pass can add files after the scan's manifest; a
+        // manifest failure must not discard the report index.
+        if let Err(error) = scan::write_manifest_with_sync(out_dir, &report.files, opts.sync) {
+            report.warnings.push(Warning::new(
+                "OUTPUT_WRITE_FAILED",
+                format!("cannot write SHA256SUMS: {error:#}"),
+            ));
+        }
     }
     Ok(())
 }
