@@ -11,7 +11,7 @@ use crate::signatures::png::{
 use crate::signatures::{
     analyze_with_limits, analyze_with_limits_meter, base_validity_checks, build_plan,
     validate_deep_detail, validate_deep_detail_meter, validate_repair, Analysis, FileType, Need,
-    PdfEofMode, RepairError, Status, ValidatedRepair, Validation, ValidationCheck,
+    PdfEofMode, RepairError, RepairPlan, Status, ValidatedRepair, Validation, ValidationCheck,
     ValidationDetail, ValidationLimits, ValidationMode, Validity, WorkMeter,
 };
 use crate::util::{
@@ -309,6 +309,32 @@ struct MemoryBudget {
     changed: Condvar,
 }
 
+/// How often a blocked budget waiter re-checks `Stop` (H-53). 50 ms keeps a
+/// SIGINT/time-budget response prompt without burning CPU on a small host.
+const BUDGET_WAIT_POLL: Duration = Duration::from_millis(50);
+
+/// Why an interruptible budget wait returned without a permit (H-53).
+#[derive(Debug)]
+enum BudgetWaitError {
+    /// The request can never fit; deterministic caller-side skip.
+    TooLarge(String),
+    /// The caller's time budget or SIGINT fired while waiting.
+    Interrupted,
+    /// The `u64` accounting addition overflowed.
+    Overflow(String),
+}
+
+impl std::fmt::Display for BudgetWaitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge(message) | Self::Overflow(message) => f.write_str(message),
+            Self::Interrupted => f.write_str("budget wait interrupted"),
+        }
+    }
+}
+
+impl std::error::Error for BudgetWaitError {}
+
 impl MemoryBudget {
     fn new(limit: u64) -> Self {
         Self {
@@ -324,12 +350,33 @@ impl MemoryBudget {
     }
 
     fn reserve(&self, bytes: u64, what: &str) -> Result<()> {
+        self.reserve_impl(bytes, what, None)
+            .map_err(anyhow::Error::new)
+    }
+
+    /// H-53: a waiter that honours `Stop`. The 50 ms poll makes a SIGINT or
+    /// an expired `--time-budget` end a blocked scan instead of hanging it.
+    fn reserve_interruptible(
+        &self,
+        bytes: u64,
+        what: &str,
+        stop: &Stop,
+    ) -> std::result::Result<(), BudgetWaitError> {
+        self.reserve_impl(bytes, what, Some(stop))
+    }
+
+    fn reserve_impl(
+        &self,
+        bytes: u64,
+        what: &str,
+        stop: Option<&Stop>,
+    ) -> std::result::Result<(), BudgetWaitError> {
         if bytes > self.limit {
-            bail!(
+            return Err(BudgetWaitError::TooLarge(format!(
                 "{what} requires {} which exceeds --max-memory {}",
                 human_size(bytes),
                 human_size(self.limit)
-            );
+            )));
         }
         if bytes == 0 {
             return Ok(());
@@ -340,7 +387,9 @@ impl MemoryBudget {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             let Some(next) = used.checked_add(bytes) else {
-                bail!("{what} would overflow the --max-memory accounting");
+                return Err(BudgetWaitError::Overflow(format!(
+                    "{what} would overflow the --max-memory accounting"
+                )));
             };
             if next <= self.limit {
                 *used = next;
@@ -348,13 +397,70 @@ impl MemoryBudget {
                 // waiters here would only make them re-check and sleep again.
                 return Ok(());
             }
+            if stop.is_some_and(Stop::check) {
+                return Err(BudgetWaitError::Interrupted);
+            }
             // Register while holding the mutex so a release cannot slip in
             // between the waiters increment and the actual wait.
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            used = self
+            let (guard, _) = self
                 .changed
-                .wait(used)
+                .wait_timeout(used, BUDGET_WAIT_POLL)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            used = guard;
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// H-53: give back `held` and acquire `want` without ever sleeping while
+    /// holding a permit (no hold-and-wait). The old permit is consumed whether
+    /// this succeeds or fails, so the caller must `disarm` its guard first.
+    /// A release may unblock other workers before this waiter sleeps.
+    fn exchange(
+        &self,
+        held: u64,
+        want: u64,
+        what: &str,
+        stop: &Stop,
+    ) -> std::result::Result<(), BudgetWaitError> {
+        if want > self.limit {
+            return Err(BudgetWaitError::TooLarge(format!(
+                "{what} requires {} which exceeds --max-memory {}",
+                human_size(want),
+                human_size(self.limit)
+            )));
+        }
+        let mut used = self
+            .used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *used = used.saturating_sub(held);
+        if self.waiters.load(Ordering::SeqCst) > 0 {
+            // Our release can be the event another worker is waiting for.
+            self.changed.notify_all();
+        }
+        if want == 0 {
+            return Ok(());
+        }
+        loop {
+            let Some(next) = used.checked_add(want) else {
+                return Err(BudgetWaitError::Overflow(format!(
+                    "{what} would overflow the --max-memory accounting"
+                )));
+            };
+            if next <= self.limit {
+                *used = next;
+                return Ok(());
+            }
+            if stop.check() {
+                return Err(BudgetWaitError::Interrupted);
+            }
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            let (guard, _) = self
+                .changed
+                .wait_timeout(used, BUDGET_WAIT_POLL)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            used = guard;
             self.waiters.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -425,6 +531,32 @@ impl<'a> BudgetGuard<'a> {
     fn reserve(budget: &'a MemoryBudget, bytes: u64, what: &str) -> Result<Self> {
         budget.reserve(bytes, what)?;
         Ok(Self { budget, bytes })
+    }
+
+    /// H-53: blocking reserve that wakes on `Stop`.
+    fn reserve_interruptible(
+        budget: &'a MemoryBudget,
+        bytes: u64,
+        what: &str,
+        stop: &Stop,
+    ) -> std::result::Result<Self, BudgetWaitError> {
+        budget.reserve_interruptible(bytes, what, stop)?;
+        Ok(Self { budget, bytes })
+    }
+
+    /// H-53: adopt a permit that [`MemoryBudget::exchange`] already charged.
+    fn assume(budget: &'a MemoryBudget, bytes: u64) -> Self {
+        Self { budget, bytes }
+    }
+
+    fn held(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Drop the guard without releasing: the permit was transferred to a
+    /// `MemoryBudget::exchange` call (H-53).
+    fn disarm(&mut self) {
+        self.bytes = 0;
     }
 
     fn release(&mut self) {
@@ -724,7 +856,7 @@ pub fn fuzz_fragment_join(data: &[u8]) {
                 gap_matches: 0,
                 png_oracle: (fuzz_u64_at(&data, base + 28) & 1) == 1,
             };
-            let _ = try_fragment_join(&source, &candidate, &join, &opts, &budget);
+            let _ = try_fragment_join(&source, &candidate, &join, &opts, &budget, None);
         }
     }
 }
@@ -2823,20 +2955,94 @@ impl RepairState {
 
 /// Inputs to one repair attempt, grouped for H-22 without changing validation
 /// order or budget accounting.
-struct RepairAttempt<'a> {
+struct RepairAttempt<'a, 'b, 'g> {
     cand: &'a Candidate,
     analysis: &'a mut Analysis,
     prefix: &'a [u8],
     end: usize,
     opts: &'a ScanOptions,
     limits: ValidationLimits,
-    budget: &'a MemoryBudget,
+    budget: &'b MemoryBudget,
+    /// H-53: the carve buffer permit. The repair stage exchanges it for the
+    /// rebuilt-file permit instead of waiting while holding it.
+    carve_guard: &'g mut BudgetGuard<'b>,
+    stop: &'a Stop,
     work: &'a mut WorkCounter,
     work_limit: u64,
     attempted: bool,
 }
 
-fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
+/// One successfully validated rebuilt file, recorded on the analysis and the
+/// repair state. Grouped to keep `attempt_repair` below the A-10 line limit.
+struct RecordedRepair<'a> {
+    analysis: &'a mut Analysis,
+    state: &'a mut RepairState,
+    prefix: &'a [u8],
+    suffix: Vec<u8>,
+    rebuilt: Vec<u8>,
+    has_replacement: bool,
+    rows: Option<(u32, u32)>,
+    validated: ValidatedRepair,
+}
+
+fn record_validated_repair(ctx: RecordedRepair<'_>) {
+    let RecordedRepair {
+        analysis,
+        state,
+        prefix,
+        suffix,
+        rebuilt,
+        has_replacement,
+        rows,
+        validated,
+    } = ctx;
+    let ValidatedRepair {
+        analysis: rebuilt_analysis,
+        detail,
+        note,
+    } = validated;
+    state.post_repair_score = Some(rebuilt_analysis.score);
+    state.sha256_output = Some(sha256_hex(&rebuilt));
+    state.repaired = true;
+    state.suffix = suffix;
+    state.replacement = if has_replacement { Some(rebuilt) } else { None };
+    state.recovered_rows = rows.map(|(kept, _)| kept);
+    state.total_rows = rows.map(|(_, total)| total);
+    state.detail = Some(detail);
+    state.note = Some(note.clone());
+    state.sha256_original = Some(sha256_hex(prefix));
+    // Keep the original score and provenance notes; only the footer status
+    // becomes complete after revalidation. §9 Q13: the rebuilt score is kept
+    // separately so an opt-in rescore can use it later.
+    analysis.complete = true;
+    analysis.notes.extend(rebuilt_analysis.notes);
+    analysis.notes.push(note);
+}
+
+/// H-21/H-04: build the repair plan and meter it. A rejected plan is recorded
+/// on the state, not raised.
+fn plan_repair(
+    cand: &Candidate,
+    prefix: &[u8],
+    limits: ValidationLimits,
+    work: &mut WorkCounter,
+    work_limit: u64,
+    state: &mut RepairState,
+) -> Result<Option<RepairPlan>, CarveOutcome> {
+    let meter = work.meter();
+    let plan_result = build_plan(cand.kind, prefix, limits, Some(&meter));
+    work.absorb(&meter);
+    match plan_result {
+        Ok(plan) => Ok(Some(plan)),
+        Err(RepairError::WorkExhausted) => Err(work_limit_outcome(cand, work.used(), work_limit)),
+        Err(RepairError::Rejected(reason)) => {
+            state.reason = Some(reason);
+            Ok(None)
+        }
+    }
+}
+
+fn attempt_repair(ctx: RepairAttempt<'_, '_, '_>) -> Result<RepairState, CarveOutcome> {
     let RepairAttempt {
         cand,
         analysis,
@@ -2845,6 +3051,8 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
         opts,
         limits,
         budget,
+        carve_guard,
+        stop,
         work,
         work_limit,
         attempted,
@@ -2858,19 +3066,7 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
     }
     // H-21/H-04: build, revalidate, and only then expose the changed bytes.
     // A crop repair is a complete replacement; a PDF repair is still a suffix.
-    let meter = work.meter();
-    let plan_result = build_plan(cand.kind, prefix, limits, Some(&meter));
-    work.absorb(&meter);
-    let plan = match plan_result {
-        Ok(plan) => Some(plan),
-        Err(RepairError::WorkExhausted) => {
-            return Err(work_limit_outcome(cand, work.used(), work_limit));
-        }
-        Err(RepairError::Rejected(reason)) => {
-            state.reason = Some(reason);
-            None
-        }
-    };
+    let plan = plan_repair(cand, prefix, limits, work, work_limit, &mut state)?;
     if let Some(plan) = plan {
         let suffix = plan.suffix;
         let rows = plan.recovered_rows.zip(plan.total_rows);
@@ -2883,9 +3079,16 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
         };
         match usize::try_from(rebuilt_len) {
             Ok(rebuilt_len) => {
-                match BudgetGuard::reserve(budget, rebuilt_len as u64, "validating a repaired file")
+                // H-53: the carve buffer is no longer needed as working
+                // memory once the rebuilt length is known. Exchange its permit
+                // atomically and wait holding nothing; the prefix stays valid
+                // in `scratch` for the rebuild.
+                let want = rebuilt_len as u64;
+                match budget.exchange(carve_guard.held(), want, "validating a repaired file", stop)
                 {
-                    Ok(mut guard) => {
+                    Ok(()) => {
+                        carve_guard.disarm();
+                        let mut guard = BudgetGuard::assume(budget, want);
                         let mut rebuilt = Vec::new();
                         if rebuilt.try_reserve_exact(rebuilt_len).is_err() {
                             state.reason = Some("cannot reserve repair validation memory".into());
@@ -2915,31 +3118,16 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                             );
                             work.absorb(&meter);
                             match repair_result {
-                                Ok(ValidatedRepair {
-                                    analysis: rebuilt_analysis,
-                                    detail,
-                                    note,
-                                }) => {
-                                    state.post_repair_score = Some(rebuilt_analysis.score);
-                                    state.sha256_output = Some(sha256_hex(&rebuilt));
-                                    state.repaired = true;
-                                    state.suffix = suffix;
-                                    state.replacement =
-                                        if has_replacement { Some(rebuilt) } else { None };
-                                    state.recovered_rows = rows.map(|(kept, _)| kept);
-                                    state.total_rows = rows.map(|(_, total)| total);
-                                    state.detail = Some(detail);
-                                    state.note = Some(note.clone());
-                                    state.sha256_original = Some(sha256_hex(prefix));
-                                    // Keep the original score and provenance
-                                    // notes; only the footer status becomes
-                                    // complete after revalidation. §9 Q13:
-                                    // the rebuilt score is kept separately so
-                                    // an opt-in rescore can use it later.
-                                    analysis.complete = true;
-                                    analysis.notes.extend(rebuilt_analysis.notes);
-                                    analysis.notes.push(note);
-                                }
+                                Ok(validated) => record_validated_repair(RecordedRepair {
+                                    analysis,
+                                    state: &mut state,
+                                    prefix,
+                                    suffix,
+                                    rebuilt,
+                                    has_replacement,
+                                    rows,
+                                    validated,
+                                }),
                                 Err(RepairError::WorkExhausted) => {
                                     return Err(work_limit_outcome(cand, work.used(), work_limit));
                                 }
@@ -2948,7 +3136,22 @@ fn attempt_repair(ctx: RepairAttempt<'_>) -> Result<RepairState, CarveOutcome> {
                         }
                         guard.release();
                     }
-                    Err(e) => state.reason = Some(e.to_string()),
+                    Err(BudgetWaitError::Interrupted) => {
+                        carve_guard.disarm();
+                        return Err(CarveOutcome::TimeLimit);
+                    }
+                    Err(BudgetWaitError::TooLarge(_)) => {
+                        carve_guard.disarm();
+                        return Err(CarveOutcome::SkippedBudget {
+                            offset: cand.offset,
+                            kind: cand.kind,
+                            needed: want,
+                        });
+                    }
+                    Err(error) => {
+                        carve_guard.disarm();
+                        state.reason = Some(error.to_string());
+                    }
                 }
             }
             Err(_) => state.reason = Some("repaired length is not addressable".into()),
@@ -3162,15 +3365,28 @@ fn initial_carve_len(kind: FileType, hard_limit: u64) -> u64 {
     hard_limit.min(preferred)
 }
 
+/// H-53: immutable inputs for one carve-buffer growth step. Grouped to keep
+/// the helper below the A-10 argument limit without an `allow`.
+struct CarveGrowth<'a, 'b> {
+    hard_limit: u64,
+    budget: &'a MemoryBudget,
+    cand: &'b Candidate,
+    stop: &'b Stop,
+}
+
 fn grow_carve_buffer<'a>(
     scratch: &mut Vec<u8>,
     guard: &mut BudgetGuard<'a>,
     buf_len: &mut u64,
     read_from: &mut u64,
-    hard_limit: u64,
-    budget: &'a MemoryBudget,
-    cand: &Candidate,
+    growth: CarveGrowth<'a, '_>,
 ) -> Result<Option<CarveOutcome>> {
+    let CarveGrowth {
+        hard_limit,
+        budget,
+        cand,
+        stop,
+    } = growth;
     if *buf_len >= hard_limit {
         return Ok(Some(CarveOutcome::Rejected(
             "parser requested more data at the carve limit".into(),
@@ -3209,7 +3425,14 @@ fn grow_carve_buffer<'a>(
     // remaining failure paths are unreachable unless the u64 accounting
     // addition overflows (which requires an absurd --max-memory). Do not map
     // that error to a skip: it is still a real, reportable budget failure.
-    *guard = BudgetGuard::reserve(budget, next, "growing a carve buffer")?;
+    // H-53: the wait honours `Stop`; the old buffer and its permit are already
+    // gone, so the waiter holds nothing while it sleeps.
+    *guard = match BudgetGuard::reserve_interruptible(budget, next, "growing a carve buffer", stop)
+    {
+        Ok(guard) => guard,
+        Err(BudgetWaitError::Interrupted) => return Ok(Some(CarveOutcome::TimeLimit)),
+        Err(error) => return Err(error.into()),
+    };
     scratch.resize(next as usize, 0);
     *buf_len = next;
     Ok(None)
@@ -3218,19 +3441,23 @@ fn grow_carve_buffer<'a>(
 /// Inputs to the repair/validate/finalize stage after a candidate has been
 /// fully analyzed. Kept separate so `carve_one_with_scratch` stays within the
 /// A-10 line limit without changing the order of work accounting or probes.
-struct AnalyzedCandidateCtx<'a> {
+struct AnalyzedCandidateCtx<'a, 'b> {
     cand: &'a Candidate,
     analysis: Analysis,
     prefix: &'a [u8],
     tail_trimmed_bytes: u64,
     opts: &'a ScanOptions,
     limits: ValidationLimits,
-    budget: &'a MemoryBudget,
+    budget: &'b MemoryBudget,
+    stop: &'a Stop,
     work: &'a mut WorkCounter,
     work_limit: u64,
 }
 
-fn finalize_analyzed_candidate(ctx: AnalyzedCandidateCtx<'_>) -> Result<CarveOutcome> {
+fn finalize_analyzed_candidate<'a, 'b>(
+    ctx: AnalyzedCandidateCtx<'a, 'b>,
+    carve_guard: &mut BudgetGuard<'b>,
+) -> Result<CarveOutcome> {
     let AnalyzedCandidateCtx {
         cand,
         mut analysis,
@@ -3239,6 +3466,7 @@ fn finalize_analyzed_candidate(ctx: AnalyzedCandidateCtx<'_>) -> Result<CarveOut
         opts,
         limits,
         budget,
+        stop,
         work,
         work_limit,
     } = ctx;
@@ -3254,6 +3482,8 @@ fn finalize_analyzed_candidate(ctx: AnalyzedCandidateCtx<'_>) -> Result<CarveOut
         opts,
         limits,
         budget,
+        carve_guard,
+        stop,
         work: &mut *work,
         work_limit,
         attempted: repair_attempted,
@@ -3346,6 +3576,26 @@ fn carve_one(
     result
 }
 
+/// H-53: reserve the first carve window or return the caller's outcome. Kept
+/// separate so `carve_one_with_scratch` stays below the A-10 line limit.
+fn reserve_carve_buffer<'a>(
+    budget: &'a MemoryBudget,
+    bytes: u64,
+    cand: &Candidate,
+    stop: &Stop,
+) -> std::result::Result<BudgetGuard<'a>, CarveOutcome> {
+    match BudgetGuard::reserve_interruptible(budget, bytes, "allocating a carve buffer", stop) {
+        Ok(guard) => Ok(guard),
+        Err(BudgetWaitError::Interrupted) => Err(CarveOutcome::TimeLimit),
+        Err(BudgetWaitError::TooLarge(_)) => Err(CarveOutcome::SkippedBudget {
+            offset: cand.offset,
+            kind: cand.kind,
+            needed: bytes,
+        }),
+        Err(error) => Err(CarveOutcome::Rejected(error.to_string())),
+    }
+}
+
 fn carve_one_with_scratch(
     source: &dyn ImageSource,
     cand: &Candidate,
@@ -3365,13 +3615,9 @@ fn carve_one_with_scratch(
         ));
     }
     let initial_len = initial_carve_len(cand.kind, hard_limit);
-    let Ok(mut guard) = BudgetGuard::reserve(budget, initial_len, "allocating a carve buffer")
-    else {
-        return Ok(CarveOutcome::SkippedBudget {
-            offset: cand.offset,
-            kind: cand.kind,
-            needed: initial_len,
-        });
+    let mut guard = match reserve_carve_buffer(budget, initial_len, cand, stop) {
+        Ok(guard) => guard,
+        Err(outcome) => return Ok(outcome),
     };
     scratch.clear();
     scratch.resize(initial_len as usize, 0);
@@ -3434,17 +3680,21 @@ fn carve_one_with_scratch(
                         Ok(trimmed) => trimmed,
                         Err(outcome) => return Ok(outcome),
                     };
-                return finalize_analyzed_candidate(AnalyzedCandidateCtx {
-                    cand,
-                    analysis,
-                    prefix: read_prefix,
-                    tail_trimmed_bytes,
-                    opts,
-                    limits,
-                    budget,
-                    work: &mut work,
-                    work_limit,
-                });
+                return finalize_analyzed_candidate(
+                    AnalyzedCandidateCtx {
+                        cand,
+                        analysis,
+                        prefix: read_prefix,
+                        tail_trimmed_bytes,
+                        opts,
+                        limits,
+                        budget,
+                        stop,
+                        work: &mut work,
+                        work_limit,
+                    },
+                    &mut guard,
+                );
             }
             Need::More => {
                 if let Some(outcome) = grow_carve_buffer(
@@ -3452,9 +3702,12 @@ fn carve_one_with_scratch(
                     &mut guard,
                     &mut buf_len,
                     &mut read_from,
-                    hard_limit,
-                    budget,
-                    cand,
+                    CarveGrowth {
+                        hard_limit,
+                        budget,
+                        cand,
+                        stop,
+                    },
                 )? {
                     return Ok(outcome);
                 }
@@ -4022,7 +4275,12 @@ impl GapFlagCache {
         }
         let flags = gap_cluster_flags(source, key.0, key.1, key.2, stop, deadline);
         let bytes = (flags.0.len() + flags.1.len() + flags.2.len()) as u64;
-        if budget.reserve(bytes, "caching B-06 gap flags").is_ok() {
+        // H-53: a cache insert is optional; a non-blocking probe cannot make
+        // the fragment stage wait while it holds other buffers.
+        if budget
+            .try_reserve(bytes, "caching B-06 gap flags")
+            .unwrap_or(false)
+        {
             self.bytes = self.bytes.saturating_add(bytes);
             self.entries.insert(key, flags.clone());
         }
@@ -4614,6 +4872,71 @@ fn png_head_needs_crc_join(source: &dyn ImageSource, cand: &Candidate, opts: &Sc
     )
 }
 
+/// Successful B-06 head analysis: quality gate, cache lookup and deep
+/// validation. Grouped to keep `deep_validate_head` below the A-10 limit.
+struct HeadValidationCtx<'a, 'b> {
+    cand: &'a Candidate,
+    opts: &'a ScanOptions,
+    budget: &'b MemoryBudget,
+    work: &'a mut WorkCounter,
+    work_limit: u64,
+    validated_heads: &'a mut HashMap<String, bool>,
+    known_hash: Option<&'a str>,
+    bytes: &'a [u8],
+    analysis: &'a Analysis,
+}
+
+fn finish_head_validation(ctx: HeadValidationCtx<'_, '_>) -> Result<HeadProbe> {
+    let HeadValidationCtx {
+        cand,
+        opts,
+        budget,
+        work,
+        work_limit,
+        validated_heads,
+        known_hash,
+        bytes,
+        analysis,
+    } = ctx;
+    if !head_quality_ok(analysis, bytes.len(), opts) {
+        return Ok(head_probe_miss());
+    }
+    let Some(carved) = bytes.get(..analysis.end) else {
+        return Ok(head_probe_miss());
+    };
+    let validated = analysis.end as u64;
+    let digest = known_hash.map_or_else(|| sha256_hex(carved), str::to_string);
+    if let Some(&deep_valid) = validated_heads.get(&digest) {
+        return Ok(HeadProbe {
+            deep_valid,
+            skipped_budget: None,
+            work_limit: None,
+        });
+    }
+    if !work.add(validated) {
+        return Ok(head_probe_work_limit(
+            cand,
+            work.used().saturating_add(validated),
+            work_limit,
+        ));
+    }
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
+    test_panic_probe(cand.offset, "bgc_head_validate");
+    let meter = work.meter();
+    let detail = validate_deep_detail_meter(cand.kind, carved, analysis, limits, Some(&meter));
+    work.absorb(&meter);
+    let Ok(detail) = detail else {
+        return Ok(head_probe_work_limit(cand, work.used(), work_limit));
+    };
+    let deep_valid = head_deep_valid(&detail, analysis);
+    validated_heads.insert(digest, deep_valid);
+    Ok(HeadProbe {
+        deep_valid,
+        skipped_budget: None,
+        work_limit: None,
+    })
+}
+
 fn deep_validate_head(
     source: &dyn ImageSource,
     cand: &Candidate,
@@ -4632,8 +4955,18 @@ fn deep_validate_head(
     let mut work = WorkCounter::new(work_limit);
     let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
     let mut buf_len = hard_limit.min(64 * 1024);
-    let Ok(mut guard) = BudgetGuard::reserve(budget, buf_len, "deep-validating a B-06 head") else {
-        return Ok(head_probe_skipped_budget(cand.offset, buf_len));
+    let mut guard = match BudgetGuard::reserve_interruptible(
+        budget,
+        buf_len,
+        "deep-validating a B-06 head",
+        stop,
+    ) {
+        Ok(guard) => guard,
+        Err(BudgetWaitError::Interrupted) => return Ok(head_probe_miss()),
+        Err(BudgetWaitError::TooLarge(_)) => {
+            return Ok(head_probe_skipped_budget(cand.offset, buf_len));
+        }
+        Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
     let len = usize::try_from(buf_len).unwrap_or(usize::MAX);
@@ -4692,7 +5025,19 @@ fn deep_validate_head(
                 }
                 drop(bytes);
                 guard.release();
-                guard = BudgetGuard::reserve(budget, next, "growing a B-06 head buffer")?;
+                guard = match BudgetGuard::reserve_interruptible(
+                    budget,
+                    next,
+                    "growing a B-06 head buffer",
+                    stop,
+                ) {
+                    Ok(guard) => guard,
+                    Err(BudgetWaitError::Interrupted) => return Ok(head_probe_miss()),
+                    Err(BudgetWaitError::TooLarge(_)) => {
+                        return Ok(head_probe_skipped_budget(cand.offset, next));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 bytes = Vec::new();
                 let next_len = usize::try_from(next).unwrap_or(usize::MAX);
                 if bytes.try_reserve_exact(next_len).is_err() {
@@ -4702,43 +5047,16 @@ fn deep_validate_head(
                 buf_len = next;
             }
             Need::Analyzed(analysis) => {
-                if !head_quality_ok(&analysis, bytes.len(), opts) {
-                    return Ok(head_probe_miss());
-                }
-                let Some(carved) = bytes.get(..analysis.end) else {
-                    return Ok(head_probe_miss());
-                };
-                let validated = analysis.end as u64;
-                let digest = known_hash.map_or_else(|| sha256_hex(carved), str::to_string);
-                if let Some(&deep_valid) = validated_heads.get(&digest) {
-                    return Ok(HeadProbe {
-                        deep_valid,
-                        skipped_budget: None,
-                        work_limit: None,
-                    });
-                }
-                if !work.add(validated) {
-                    return Ok(head_probe_work_limit(
-                        cand,
-                        work.used().saturating_add(validated),
-                        work_limit,
-                    ));
-                }
-                let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
-                test_panic_probe(cand.offset, "bgc_head_validate");
-                let meter = work.meter();
-                let detail =
-                    validate_deep_detail_meter(cand.kind, carved, &analysis, limits, Some(&meter));
-                work.absorb(&meter);
-                let Ok(detail) = detail else {
-                    return Ok(head_probe_work_limit(cand, work.used(), work_limit));
-                };
-                let deep_valid = head_deep_valid(&detail, &analysis);
-                validated_heads.insert(digest, deep_valid);
-                return Ok(HeadProbe {
-                    deep_valid,
-                    skipped_budget: None,
-                    work_limit: None,
+                return finish_head_validation(HeadValidationCtx {
+                    cand,
+                    opts,
+                    budget,
+                    work: &mut work,
+                    work_limit,
+                    validated_heads,
+                    known_hash,
+                    bytes: &bytes,
+                    analysis: &analysis,
                 });
             }
         }
@@ -4880,6 +5198,7 @@ fn try_fragment_join(
     join: &FragmentJoin,
     opts: &ScanOptions,
     budget: &MemoryBudget,
+    stop: Option<&Stop>,
 ) -> Result<JoinAttempt> {
     let head_len = join.cut.saturating_sub(cand.offset);
     let tail_len = join.footer_end.saturating_sub(join.tail_start);
@@ -4890,8 +5209,24 @@ fn try_fragment_join(
         Some(v) if v <= opts.max_size => v,
         _ => return Ok(join_none()),
     };
-    let Ok(_guard) = BudgetGuard::reserve(budget, total, "allocating a B-06 stitch buffer") else {
-        return Ok(join_skipped_budget(cand.offset, total));
+    let _guard = match stop {
+        Some(stop) => match BudgetGuard::reserve_interruptible(
+            budget,
+            total,
+            "allocating a B-06 stitch buffer",
+            stop,
+        ) {
+            Ok(guard) => guard,
+            Err(BudgetWaitError::Interrupted) => return Ok(join_none()),
+            Err(BudgetWaitError::TooLarge(_)) => {
+                return Ok(join_skipped_budget(cand.offset, total));
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => match BudgetGuard::reserve(budget, total, "allocating a B-06 stitch buffer") {
+            Ok(guard) => guard,
+            Err(_) => return Ok(join_skipped_budget(cand.offset, total)),
+        },
     };
     let work_limit = effective_max_work(opts);
     let mut work = WorkCounter::new(work_limit);
@@ -5400,12 +5735,13 @@ fn run_join_attempt(
         cand,
         opts,
         budget,
+        stop,
         ..
     } = *ctx;
     state.work_units += 1;
     attempt.head_attempts += 1;
     let outcome = match catch_unwind(AssertUnwindSafe(|| {
-        try_fragment_join(source, cand, join, opts, budget)
+        try_fragment_join(source, cand, join, opts, budget, Some(stop))
     })) {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -8136,6 +8472,87 @@ mod h42_tests {
         assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)), Ok("big"));
         big.join().unwrap();
         small.join().unwrap();
+        assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// H-53: two workers each hold 40 of 100 and each need 90. Both holders
+    /// fit initially (80 <= 100), but 40 + 90 does not. A blocking `reserve`
+    /// waits while still holding, so neither can proceed; `exchange` releases
+    /// first and both finish.
+    #[test]
+    fn exchange_breaks_the_hold_and_wait_cycle() {
+        use std::sync::mpsc;
+        use std::sync::Barrier;
+
+        let budget = Arc::new(MemoryBudget::new(100));
+        let barrier = Arc::new(Barrier::new(2));
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        let (done_tx, done_rx) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let budget = Arc::clone(&budget);
+                let barrier = Arc::clone(&barrier);
+                let stop = stop.clone();
+                let done = done_tx.clone();
+                scope.spawn(move || {
+                    let mut held = BudgetGuard::reserve(&budget, 40, "held").unwrap();
+                    barrier.wait();
+                    budget
+                        .exchange(held.held(), 90, "exchange", &stop)
+                        .expect("both fitting exchanges must succeed");
+                    held.disarm();
+                    drop(BudgetGuard::assume(&budget, 90));
+                    done.send(()).unwrap();
+                });
+            }
+        });
+        for _ in 0..2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            done_rx
+                .recv_timeout(left)
+                .expect("exchange must not deadlock");
+        }
+        assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
+        assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// H-53: a waiter parked for memory must wake on the stop controller
+    /// instead of waiting forever. The 50 ms poll bounds the response.
+    #[test]
+    fn interruptible_reserve_returns_within_one_poll_after_stop() {
+        use std::sync::mpsc;
+
+        let budget = Arc::new(MemoryBudget::new(100));
+        let held = BudgetGuard::reserve(&budget, 100, "held").unwrap();
+        let interrupt = Interrupt::new();
+        let stop = Stop::new(Instant::now(), Duration::ZERO, Some(interrupt.clone()));
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker_budget = Arc::clone(&budget);
+            let done = done_tx.clone();
+            scope.spawn(move || {
+                let result = worker_budget.reserve_interruptible(50, "blocked", &stop);
+                done.send(result).unwrap();
+            });
+            wait_for_waiters(&budget, 1);
+            let signalled = Instant::now();
+            interrupt.request();
+            let result = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("stop must wake the waiter");
+            assert!(
+                matches!(result, Err(BudgetWaitError::Interrupted)),
+                "unexpected result: {result:?}"
+            );
+            assert!(
+                signalled.elapsed() < Duration::from_millis(200),
+                "waiter took {:?} to honour stop",
+                signalled.elapsed()
+            );
+        });
+        drop(held);
+        assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
         assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
     }
 }

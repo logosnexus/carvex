@@ -3404,3 +3404,53 @@ Residual risk / next: coverage is a lower bound at chunk granularity; a
         which the acceptance allows. No report key, label, score or note
         changed; completed runs and the golden digest stay byte-identical.
 ```
+
+### Part Q H-53 — a tight --max-memory no longer deadlocks repair (2026-12-11)
+
+```text
+Task: H-53 — two 7.3 MB truncated JPEGs with --threads 2 --repair hung
+        forever at --max-memory 16M / 20M / 28M (6/6 runs); the first SIGINT
+        and --time-budget 3 were ignored because a worker waited on an
+        untimed condvar while still holding its carve-buffer permit.
+Change: src/scan.rs — MemoryBudget::reserve_impl takes an optional Stop and
+        parks with wait_timeout(50 ms), returning a typed BudgetWaitError;
+        reserve_interruptible exposes it. MemoryBudget::exchange(held, want,
+        what, stop) returns the old permit, wakes waiters, then waits for the
+        new one holding nothing; BudgetGuard gains reserve_interruptible,
+        assume, held and disarm. attempt_repair exchanges the carve permit
+        for the rebuilt-file permit; the initial carve reserve, carve
+        growth, B-06 head initial/growth and B-06 stitch use interruptible
+        waits; a request above the budget is CANDIDATE_SKIPPED_BUDGET and an
+        interrupted wait is CarveOutcome::TimeLimit. The optional B-06
+        gap-flag cache insert uses try_reserve. Helper extractions
+        (RecordedRepair, plan_repair, reserve_carve_buffer, CarveGrowth,
+        HeadValidationCtx) keep the A-10 line/argument limits.
+New test: tests/memory_budget.rs repair_with_tight_budget_does_not_deadlock —
+        two 7 MB truncated PDFs, threads 2, repair on, 16 MiB budget, scan
+        in a spawned thread with recv_timeout(20 s): times out on unfixed
+        HEAD and passes in 2.81 s after the fix with both files repaired.
+        Unit tests exchange_breaks_the_hold_and_wait_cycle (two holders of
+        40/100 each ask for 90) and
+        interruptible_reserve_returns_within_one_poll_after_stop.
+Evidence: mk_big_trunc.py big_trunc2.img 2 2000 0.9 (17,850,731 B, two
+        7,295,339 B truncated JPEGs). Before: HEAD hangs at 16M/20M/28M and
+        completes at 24M/32M. After: 5 runs at each of 16M/20M/24M/28M/32M
+        exit 0 with files = 2 and repaired = 2, no warnings (25/25).
+        --time-budget 3 at 16M exits 3 in 3.4 s with a TIME_LIMIT report
+        (nondeterministic_stop true); one SIGINT at 16M exits 4 with an
+        INTERRUPTED report. bench_o.py on the raw DeletedImage twin still
+        writes 254 files with digest
+        6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64,
+        10,543,163 B. cargo test --all-features --locked: 283 registered,
+        275 passed, 8 ignored, 0 failed; fmt and clippy clean.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h53.log:
+      exit 0).
+Residual risk / next: the 50 ms poll is the interrupt latency bound; the
+        untimed reserve remains for phases with a single holder (discovery
+        hit lists, footer lists, the write buffer). A rebuilt length above
+        --max-memory now skips the candidate with the existing
+        CANDIDATE_SKIPPED_BUDGET warning (exit 3) instead of hanging; every
+        request that fits still completes, so repaired does not depend on
+        scheduling. No report key, label, score, note or exit code changed
+        for completed runs; digest and counters unchanged.
+```

@@ -15,7 +15,9 @@ pub mod png;
 mod repair;
 mod repair_image;
 
-pub(crate) use repair::{build_plan, validate as validate_repair, RepairError, ValidatedRepair};
+pub(crate) use repair::{
+    build_plan, validate as validate_repair, RepairError, RepairPlan, ValidatedRepair,
+};
 
 use clap::ValueEnum;
 use flate2::{Decompress, FlushDecompress, Status as InflateStatus};
