@@ -744,3 +744,130 @@ mod write_failure {
         assert!(!manifest.contains(&names[1]), "manifest: {manifest}");
     }
 }
+
+/// H-60: two SIGINTs must still leave the index of evidence. The handler only
+/// records `force`; the write stage finishes the current batch, removes its
+/// temps and the report is written before the process exits 130 (Q24).
+#[cfg(target_os = "linux")]
+mod double_sigint {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    fn strace_available() -> bool {
+        Command::new("strace")
+            .arg("-V")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn signal_group(pgid: u32, name: &str) {
+        let status = Command::new("kill")
+            .args(["-s", name, "--", &format!("-{pgid}")])
+            .status()
+            .unwrap_or_else(|e| panic!("cannot run kill -s {name} -- -{pgid}: {e}"));
+        assert!(status.success(), "kill -s {name} -- -{pgid} failed");
+    }
+
+    fn wait_with_deadline(child: &mut Child, limit: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                signal_group(child.id(), "KILL");
+                let _ = child.wait();
+                panic!("carvex did not exit after two SIGINTs");
+            }
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn two_sigints_write_a_report_and_leave_no_temps() {
+        if !strace_available() {
+            eprintln!("SKIP double SIGINT: strace is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("image.img");
+        fs::write(&image, jpeg_grid(24, 16_384)).unwrap();
+        let out = dir.path().join("out");
+        let report_path = dir.path().join("report.json");
+        // Hold the data fsyncs long enough to land both signals inside the
+        // batch flush, as sigint_probe2.py does.
+        let mut cmd = Command::new("strace");
+        cmd.args([
+            "-f",
+            "-o",
+            "/dev/null",
+            "-e",
+            "trace=fsync",
+            "-e",
+            "inject=fsync:delay_enter=100000",
+            env!("CARGO_BIN_EXE_carvex"),
+            "scan",
+            image.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--types",
+            "jpeg",
+            "--threads",
+            "1",
+            "--sync",
+            "batch",
+            "--quiet",
+            "--json-report",
+            report_path.to_str().unwrap(),
+        ]);
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("spawn carvex under strace");
+        sleep(Duration::from_millis(800));
+        signal_group(child.id(), "INT");
+        sleep(Duration::from_millis(250));
+        signal_group(child.id(), "INT");
+        let status = wait_with_deadline(&mut child, Duration::from_secs(30));
+        assert_eq!(
+            status.code(),
+            Some(130),
+            "a second SIGINT must exit 130 after the report"
+        );
+
+        let disk = collect_files(&out);
+        assert_no_temps(&disk);
+        assert!(!disk.is_empty(), "no output was published");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+        assert_eq!(report["interrupted"], true, "report: {report}");
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["code"] == "INTERRUPTED"),
+            "report: {report}"
+        );
+        let mut listed: Vec<String> = report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect();
+        listed.sort();
+        let mut published: Vec<String> = disk.into_keys().collect();
+        published.sort();
+        assert_eq!(
+            listed, published,
+            "the report must index exactly the published files"
+        );
+    }
+}
