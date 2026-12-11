@@ -15,8 +15,8 @@ use crate::signatures::{
     ValidationDetail, ValidationLimits, ValidationMode, Validity, WorkMeter,
 };
 use crate::util::{
-    complement_extents, hex, human_size, merge_extents, sha256_hex, sha256_hex_with_suffix,
-    unix_timestamp, Extent,
+    complement_extents, create_private_temp, hex, human_size, merge_extents, sha256_hex,
+    sha256_hex_with_suffix, unix_timestamp, Extent,
 };
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
@@ -2234,6 +2234,9 @@ pub fn run_scan(
     let mut internal_errors = Vec::new();
     apply_test_panic_offset();
     prepare_output_dir(out_dir, opts.force)?;
+    if let Some(warning) = insecure_output_dir_warning(out_dir) {
+        warnings.push(warning);
+    }
     let plan = prepare_scan_plan(opts, volumes, extra_extents, image_len)?;
     let (thread_count, pool) = worker_pool(opts.threads)?;
     // H-49/Q21: container readers may retain decoded chunks; size that cache
@@ -6350,7 +6353,7 @@ fn postfilter(
 /// Stream one source range into a file and a live SHA-256 context.
 fn stream_range(
     source: &dyn ImageSource,
-    file: &mut File,
+    writer: &mut dyn Write,
     hasher: &mut sha2::Sha256,
     offset: u64,
     len: u64,
@@ -6369,7 +6372,8 @@ fn stream_range(
         read_exact_at(source, scratch_chunk, at)
             .with_context(|| format!("cannot re-read carved bytes at offset {at}"))?;
         let written: &[u8] = scratch_chunk;
-        file.write_all(written)
+        writer
+            .write_all(written)
             .with_context(|| "cannot stream carved bytes to a temporary file")?;
         hasher.update(written);
         at = at.saturating_add(chunk as u64);
@@ -6418,28 +6422,22 @@ fn output_paths(
         filename.clone()
     };
     let path = out_dir.join(&rel_path);
-    let tmp = path.with_extension(format!(
-        "{}.tmp{}-{}",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("bin"),
-        std::process::id(),
-        seq
-    ));
+    // H-58: the temporary name is created by `create_private_temp` after the
+    // parent exists; nothing predictable is reserved here.
     OutputPaths {
         seq,
         rel_path,
         path,
-        tmp,
+        tmp: PathBuf::new(),
     }
 }
 
 fn stream_file_digest(
     source: &dyn ImageSource,
-    tmp: &Path,
+    mut file: File,
     data: &CarvedData,
     scratch: &mut [u8],
 ) -> Result<(String, File)> {
-    let mut file = File::create(tmp)
-        .with_context(|| format!("cannot create temporary file '{}'", tmp.display()))?;
     let mut hasher = sha2::Sha256::new();
     if let Some(bytes) = data.repair_replacement.as_deref() {
         file.write_all(bytes)
@@ -7633,7 +7631,10 @@ fn stage_output(
 ) -> Result<Option<PendingOutput>> {
     let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
     ensure_output_parent(&paths, created_dirs)?;
-    let (digest, file) = match stream_file_digest(source, &paths.tmp, data, scratch) {
+    let (tmp, file) = create_private_temp(&paths.path)?;
+    let mut paths = paths;
+    paths.tmp = tmp;
+    let (digest, file) = match stream_file_digest(source, file, data, scratch) {
         Ok(result) => result,
         Err(e) => {
             discard_output_tmp(&paths.tmp, warnings, stats);
@@ -7840,21 +7841,25 @@ fn allocation_metadata(
 }
 
 fn write_file_atomic(path: &Path, data: &[u8], sync: SyncMode) -> Result<()> {
-    let tmp = path.with_extension(format!(
-        "{}.tmp{}",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("bin"),
-        std::process::id()
-    ));
-    let mut file = File::create(&tmp)
-        .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
-    file.write_all(data)
-        .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
-    if sync != SyncMode::None {
-        file.sync_all()
-            .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
-    }
+    let (tmp, mut file) = create_private_temp(path)?;
+    let written = (|| -> Result<()> {
+        file.write_all(data)
+            .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
+        if sync != SyncMode::None {
+            file.sync_all()
+                .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
+        }
+        Ok(())
+    })();
     drop(file);
-    publish_file(&tmp, path)?;
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = publish_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     if sync == SyncMode::Batch {
         if let Some(parent) = path.parent() {
             sync_directory(parent)?;
@@ -7927,6 +7932,36 @@ fn start_progress(
             let _ = std::io::stderr().flush();
         }
     }))
+}
+
+/// H-58/Q23: an output directory another user can create entries in is
+/// reported, not refused; the temporary-name fix still prevents a plant from
+/// being followed.
+#[cfg(unix)]
+fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::metadata(out_dir).ok()?;
+    if !metadata.is_dir() {
+        return None;
+    }
+    let mode = metadata.permissions().mode();
+    if mode & 0o022 == 0 {
+        return None;
+    }
+    Some(Warning::new(
+        "OUTPUT_DIR_INSECURE",
+        format!(
+            "output directory '{}' is group/world-writable (mode {:04o}); \
+             another user can create entries there",
+            out_dir.display(),
+            mode & 0o7777
+        ),
+    ))
+}
+
+#[cfg(not(unix))]
+fn insecure_output_dir_warning(_out_dir: &Path) -> Option<Warning> {
+    None
 }
 
 fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {

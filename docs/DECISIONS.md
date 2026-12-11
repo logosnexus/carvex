@@ -2843,3 +2843,48 @@ decision, and the consequences.
   needs a larger `--max-memory`; that is the §3.1 rule, and the error names
   both the need and the limit. No label, score, note, carved byte, frozen
   threshold or dependency changed.
+
+## D-107. H-58 creates private temporary names with `O_EXCL` and warns on writable output directories (2026-12-11)
+
+- **Context:** carved outputs, the `SHA256SUMS` manifest and the JSON report
+  built `<final>.tmp<pid>-<n>` and opened it with `File::create`
+  (`O_CREAT|O_TRUNC`), which follows a symlink planted between the
+  output-directory emptiness check and the first write. The frozen A POC
+  overwrote the victim file and published the final output as a symlink to it;
+  `--force` was not needed.
+- **Decision:** one shared `util::create_private_temp` is used by carved
+  outputs (`stage_output`), `write_file_atomic` (manifest) and
+  `write_json_atomic` (JSON report):
+  1. The name keeps the historical `.tmp` infix:
+     `<ext>.tmp<pid>-<16 hex>`, where the suffix comes from
+     `std::hash::RandomState::new().build_hasher().finish()` (OS-seeded, no
+     new dependency). It is unpredictable, not a cryptographic secret.
+  2. The file is opened with `OpenOptions::write(true).create_new(true)`
+     (`O_CREAT|O_EXCL`) and mode `0o644` on Unix, so any existing entry,
+     including a symlink, is refused instead of followed or truncated.
+  3. `ErrorKind::AlreadyExists` retries a fresh random name up to 8 times, so
+     a stale temporary from a crashed run or a planted name cannot block the
+     output path. Other errors keep their path context.
+  4. The final POSIX `rename` already replaces a destination symlink rather
+     than following it and is unchanged.
+  5. Q23: an output directory whose mode has any group/world write bit
+     (`0o022`) emits a non-incomplete `OUTPUT_DIR_INSECURE` warning naming
+     the mode, but the run continues. There is no refusal for a writable
+     directory and no symlinked-output-directory check.
+- **Evidence:** before the fix, the two new `tests/write_durability.rs` tests
+  failed (the victim held the PNG bytes; the warning was absent). After it,
+  all 8 write-durability tests pass. `scripts/symlink_poc.py` on frozen A
+  reports the victim starting with `\x89PNG\r\n\x1a\n`, `final_is_symlink:
+  true` and exits 1; on the fixed build it reports `PRECIOUS`,
+  `final_is_regular: true` and exits 0. The raw twin and `DeletedImage.e01`
+  both keep digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  with 254 files, 10,543,163 B and rc 3. `cargo test --all-features --locked`:
+  292 registered, all non-ignored pass; fmt and clippy clean; G9 reports 56
+  scan options.
+- **Non-decisions:** the temporary suffix, cleanup glob (`*.tmp*`), output
+  bytes, manifest bytes and report bytes are unchanged; no new dependency or
+  format field was added. Randomness prevents name prediction, it does not
+  make a shared directory a trusted store. Refusing writable output
+  directories, refusing symlinked outputs and using a cryptographic RNG are
+  deliberately not adopted (Q23).
