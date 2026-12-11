@@ -182,7 +182,11 @@ fn time_budget_reports_only_finished_scan_bytes() {
     };
     let mut opts = scan_options(vec![FileType::Jpeg], ScanMode::Raw);
     opts.chunk_size = 64 * 1024;
-    opts.time_budget = Duration::from_millis(1);
+    // 50 ms leaves ample room for test startup after the stop clock starts,
+    // so at least one 2 ms read finishes; 128 chunks need 256 ms, so the
+    // scan still stops well short of full coverage. A 1 ms budget could
+    // expire during setup under full-suite load and credit nothing.
+    opts.time_budget = Duration::from_millis(50);
     opts.threads = 1;
     let report = run_scan(&input, &opts, &ScanContext::default()).unwrap();
     assert_code(&report, "TIME_LIMIT");
@@ -194,14 +198,17 @@ fn time_budget_reports_only_finished_scan_bytes() {
         report.bytes_scanned,
         source.len()
     );
-    let duration_s = report.duration_ms as f64 / 1000.0;
-    let expected = if duration_s > 0.0 {
-        report.bytes_scanned as f64 / duration_s / (1024.0 * 1024.0)
-    } else {
-        0.0
-    };
     assert!(
-        (report.throughput_mib_s - expected).abs() < 1.0,
+        report.bytes_scanned > 0,
+        "time-budget stop reported no scanned bytes"
+    );
+    // duration_ms truncates the elapsed time to whole milliseconds, so the
+    // exact rate lies between scanned/(duration+1) and scanned/duration.
+    let ms = report.duration_ms.max(1) as f64 / 1000.0;
+    let lo = report.bytes_scanned as f64 / (ms + 0.001) / (1024.0 * 1024.0);
+    let hi = report.bytes_scanned as f64 / ms / (1024.0 * 1024.0);
+    assert!(
+        report.throughput_mib_s >= lo - 1.0 && report.throughput_mib_s <= hi + 1.0,
         "throughput {} does not match {} bytes / {} ms",
         report.throughput_mib_s,
         report.bytes_scanned,

@@ -338,3 +338,29 @@ The measured decode budget stays under the proposed 2x wall. VmHWM is
 build and identical counters. The splice guard reports 3/4,000 = 0.0008
 (limit 0.001), and both PNG decode-bomb guards still pass.
 
+## 13. H-34 budget coverage after a time-limit stop (2026-12-10)
+
+After D-84 a stopped scan no longer claimed the whole image, but the 8 GiB
+sparse probe reported `bytes_scanned = 0` because discovery credited only
+tasks that reached a candidate-quota branch and dropped the batch cut by the
+stop. Every chunk whose read finished now credits its `scan_len`, including
+zero-candidate tasks and the joined reads of the interrupted batch; in-flight
+chunks are still never counted. Completed scan passes reach
+`done == total`, so a later-stage expiry keeps the full coverage D-84
+requires.
+
+Plain 8 GiB sparse image on ext4, `--mode raw --no-fs --threads 1
+--time-budget 1`:
+
+| run | exit | bytes_scanned | duration | throughput | bytes / duration |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3 | 595,591,168 (568 MiB) | 1012 ms | 560.7 MiB/s | 561.3 MiB/s |
+| 2 | 3 | 704,643,072 (672 MiB) | 1009 ms | 665.4 MiB/s | 666.0 MiB/s |
+| 3 | 3 | 796,917,760 (760 MiB) | 1069 ms | 710.4 MiB/s | 710.9 MiB/s |
+
+All three carry `TIME_LIMIT`, `nondeterministic_stop = true` and
+`interrupted = false`; `bytes_scanned` is strictly between zero and
+8,589,934,592. The same file on a tmpfs workdir scans in 0.93 s under H-50's
+zero-page walk, so that run completes (exit 0, full coverage); the stop
+evidence is taken on ext4. Completed runs keep
+`bytes_scanned == image_size` and the golden digest.

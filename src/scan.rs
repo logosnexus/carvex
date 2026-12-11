@@ -2401,6 +2401,14 @@ fn find_candidates(
                 .collect::<Result<Vec<_>>>()
         })?;
         if ctx.stop.check() {
+            // H-34: the parallel pass joined, so every `read` entry is a
+            // finished chunk. Credit those bytes before the partial stop
+            // instead of dropping the whole in-flight batch.
+            for (task, batch) in batch.iter().zip(&combined) {
+                if batch.read {
+                    progress.done.fetch_add(task.scan_len, Ordering::Relaxed);
+                }
+            }
             break;
         }
         let counts: Vec<usize> = combined.iter().map(|batch| batch.count).collect();
@@ -2420,15 +2428,32 @@ fn find_candidates(
             .collect();
 
         let mut fallback_scratch: Vec<u8> = Vec::new();
-        for ((task, quota), batch) in batch.iter().zip(quotas).zip(combined.iter_mut()) {
+        for (index, ((task, quota), entry)) in batch
+            .iter()
+            .zip(quotas)
+            .zip(combined.iter_mut())
+            .enumerate()
+        {
             if quota == 0 {
+                // H-34: no quota remained, but the chunk read finished in the
+                // combined pass, so its bytes count as scanned.
+                if entry.read {
+                    progress.done.fetch_add(task.scan_len, Ordering::Relaxed);
+                }
                 continue;
             }
-            if batch.hits.len() >= quota {
-                batch.hits.truncate(quota);
+            if entry.hits.len() >= quota {
+                entry.hits.truncate(quota);
                 progress.done.fetch_add(task.scan_len, Ordering::Relaxed);
-                out.append(&mut batch.hits);
+                out.append(&mut entry.hits);
             } else if ctx.stop.check() {
+                // H-34: the stop arrived after the batch joined. Credit every
+                // finished read from here on; none of them is in flight.
+                for (task, entry) in batch.iter().zip(combined.iter()).skip(index) {
+                    if entry.read {
+                        progress.done.fetch_add(task.scan_len, Ordering::Relaxed);
+                    }
+                }
                 break;
             } else {
                 let candidates = scan_task(ctx, task, progress, quota, &mut fallback_scratch)?;
@@ -2447,6 +2472,9 @@ const SCAN_HITS_PER_TASK: usize = 4096;
 struct BatchScan {
     count: usize,
     hits: Vec<Candidate>,
+    /// H-34: the chunk read finished. The stop path credits these bytes even
+    /// when the candidate walk or the quota loop did not run to completion.
+    read: bool,
 }
 
 /// H-50: the maximal runs of non-zero 4 KiB pages of one task buffer. The page
@@ -2533,6 +2561,7 @@ fn count_scan_task(
         return Ok(BatchScan {
             count: 0,
             hits: Vec::new(),
+            read: false,
         });
     }
     scratch.resize(task.read_len as usize, 0);
@@ -2566,10 +2595,18 @@ fn count_scan_task(
             true
         });
         if stopped {
-            return Ok(BatchScan { count, hits });
+            return Ok(BatchScan {
+                count,
+                hits,
+                read: true,
+            });
         }
     }
-    Ok(BatchScan { count, hits })
+    Ok(BatchScan {
+        count,
+        hits,
+        read: true,
+    })
 }
 
 // H-22: the scanning worker keeps chunk order and panic containment
