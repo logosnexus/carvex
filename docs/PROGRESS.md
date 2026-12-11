@@ -3454,3 +3454,43 @@ Residual risk / next: the 50 ms poll is the interrupt latency bound; the
         scheduling. No report key, label, score, note or exit code changed
         for completed runs; digest and counters unchanged.
 ```
+
+### Part Q H-54 — one junk byte before EOI no longer becomes verified (2026-12-11)
+
+```text
+Task: H-54 — after H-52 a JPEG whose entropy data ends on a byte boundary
+        (44 of 300 generated files) was labelled suspect/partial/80 by the
+        H-48 build but verified/decoded/100 by the H-52 build when exactly
+        one junk byte preceded FF D9.
+Change: src/signatures/jpeg.rs — BitReader records unit_start beside
+        unit_end; take_marker restarts at the start of a wholly unread unit
+        (window_bits % 8 == 0) and at the end of a partially consumed one.
+        The committed-window reader and every label/score/note stay as they
+        were; the H-52 skip path is unaffected because it scans forward from
+        the reported junk position.
+New test: three unit tests in src/signatures/jpeg.rs — deterministic
+        [0x12,0x41,FF,D9] fast-reader case, 2,000 seeded streams against a
+        byte-wise reference reader, and the committed jpeg_02 corpus JPEG
+        with one 00 or 41 byte before EOI. All three fail on the pre-fix
+        build. scripts/jpeg_trailer_diff.py is committed as the A/B
+        validation-field differential.
+Evidence: scripts/jpeg_trailer_diff.py, seed 7, frozen A = 8d98a3c versus
+        H-53 B: 88/600 one-junk-byte variants differed before the fix
+        (44 junk1_00 + 44 junk1_41; clean, two-byte and cut: 0). After:
+        0/1,500 variants for seed 7 and 0/1,500 for seed 11 (300 files x
+        clean/junk1_00/junk1_41/junk2/cut60). Splice property 4,000 pairs:
+        3 accepted = 0.0008 (limit 0.001). Decode/default wall on the raw
+        DeletedImage twin, five interleaved rounds: tmpfs default 0.252 s /
+        decode 0.444 s = 1.762x (limit 1.8x); ext4 0.754 / 0.926 s =
+        1.228x. Both modes keep digest
+        6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64
+        (254 files, 10,543,163 B). cargo test --all-features --locked:
+        286 registered, 278 passed, 8 ignored, 0 failed; fmt and clippy
+        clean.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h54.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the junk-byte class now has a committed differential
+        plus a corpus-based unit test; other validation fields remain covered
+        by the H-52 identity differential. No report key, label, score, note,
+        exit code or frozen threshold changed; no dependency change.
+```

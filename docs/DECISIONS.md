@@ -2751,3 +2751,43 @@ decision, and the consequences.
   released before carving) and are off the H-53 blocked path. No frozen
   threshold, baseline, metric or `scripts/repro_xfail.txt` edit; no
   dependency change.
+
+## D-105. H-54 restarts the JPEG trailer scan at a wholly unread byte's start (2026-12-11)
+
+- **Context:** H-52's committed-window reader speculatively fills up to four
+  input bytes and records each unit's end offset. `take_marker` restarted the
+  byte-wise marker scan at the end of the oldest unconsumed unit. When the
+  window length was a multiple of eight that unit was **wholly unread**: the
+  byte-at-a-time reference reader would not have advanced past it, so the
+  restart at its end skipped one junk byte that preceded `FF D9`. The H-52
+  differential compared output files on a corpus with no junk-before-EOI
+  case, so the regression was invisible.
+- **Decision:** record `unit_start` next to `unit_end` in the same ring.
+  `take_marker` chooses the table by `window_bits % 8`: a wholly unread unit
+  (`0`) restarts at its start, a partially consumed unit restarts at its end
+  because the remaining padding bits belong to that byte. The
+  pending-marker/end-of-data paths are unchanged. Nothing else in the
+  validator changed: one junk byte still produces
+  `suspect` / `partial` / score 80 with the existing
+  "extra entropy data after the last MCU" note.
+- **Evidence:** the regression reproduces with
+  `scripts/jpeg_trailer_diff.py --n 300 --seed 7` against the frozen parent
+  `8d98a3c`: 88 of 600 one-junk-byte variants differed (44 each for `00` and
+  `41`; clean, two-byte and cut variants were identical). Three red tests
+  fail on the pre-fix build: the deterministic
+  `[0x12, 0x41, 0xFF, 0xD9]` stream, a 2,000-case seeded comparison against
+  a byte-wise reference reader, and the committed `jpeg_02` corpus JPEG with
+  one junk byte (`0x00` or `0x41` before EOI). After the fix all three pass
+  and the differential is **0 / 1,500 variants for seed 7 and 0 / 1,500 for
+  seed 11**. `jpeg_splice_property.py --pairs 4000 --assert-max-rate 0.001`
+  reports 3 / 4,000 = 0.0008 (unchanged). Decode/default wall on the raw
+  `DeletedImage` twin, five interleaved single-rep rounds on tmpfs:
+  default 0.252 s, decode 0.444 s, ratio **1.762x** (limit 1.8x); on ext4
+  the same medians are 0.754 s and 0.926 s, ratio 1.228x. Both modes keep
+  digest `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  with 254 files and 10,543,163 B. `cargo test --all-features --locked`:
+  286 registered, 278 passed, 8 ignored, 0 failed.
+- **Non-decisions:** no score, label, note, threshold or golden output
+  changed; the one-byte-junk class keeps its pre-H-52 label. The differential
+  script is committed as a regression guard, but the gate keeps its existing
+  runtime; it can be run manually or in a nightly job. No dependency change.
