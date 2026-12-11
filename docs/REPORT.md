@@ -335,6 +335,18 @@ the non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the run
 continues (Q23): the fix removes the follow race, it does not make a shared
 directory a trusted store.
 
+H-57 keeps the report as the index of evidence when the output media fills.
+Every successful rename is recorded before a later write, rename or directory
+flush fails; only the failed item's temporary and the unpublished remainder of
+that batch are removed. The run then writes the report listing exactly the
+files that exist, adds the incomplete `OUTPUT_WRITE_FAILED` warning and exits
+3. `SHA256SUMS`, when requested, is written best-effort for the same files; if
+the manifest itself cannot be written, a second `OUTPUT_WRITE_FAILED` message
+says why. Already-published evidence is never deleted. Exit 1 remains only for
+a run whose report cannot be written at all. On a 6 MiB tmpfs the fixed build
+publishes 122 files, exits 3, lists those 122 files in the report, writes the
+manifest and leaves no `.tmp` file.
+
 `--validate decode` uses format-specific validators. For PNG, the validator
 checks the expected filtered-scanline size derived from IHDR against
 `--max-decode-bytes` (default 256 MiB) as soon as IHDR is available. If the

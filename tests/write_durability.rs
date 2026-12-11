@@ -600,3 +600,147 @@ fn group_writable_output_directory_warns_but_runs() {
     );
     drop(out);
 }
+
+/// H-57: a write failure must not discard the index of files already
+/// published. The seam fails the named output after the given byte count;
+/// the report still lists exactly the files on disk, warns, and exits 3.
+#[cfg(unix)]
+mod write_failure {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn run_cli(
+        image: &Path,
+        out: &Path,
+        report: &Path,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_carvex"));
+        cmd.args([
+            "scan",
+            image.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--types",
+            "jpeg",
+            "--threads",
+            "1",
+            "--quiet",
+            "--sync",
+            "batch",
+            "--json-report",
+            report.to_str().unwrap(),
+        ]);
+        cmd.args(extra);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        cmd.stdout(Stdio::null()).output().unwrap()
+    }
+
+    fn report_files(path: &Path) -> Vec<String> {
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut files: Vec<String> = report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn probe_names(dir: &Path) -> Vec<String> {
+        let image = dir.join("probe.img");
+        fs::write(&image, jpeg_grid(6, 8192)).unwrap();
+        let out = dir.join("probe-out");
+        let report = dir.join("probe.json");
+        let output = run_cli(&image, &out, &report, &[], &[]);
+        assert!(output.status.success(), "probe failed");
+        let names: Vec<String> = collect_files(&out).into_keys().collect();
+        assert_eq!(names.len(), 6, "probe: {names:?}");
+        names
+    }
+
+    #[test]
+    fn streaming_failure_writes_a_partial_report_and_cleans_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = probe_names(dir.path());
+        let image = dir.path().join("image.img");
+        fs::write(&image, jpeg_grid(6, 8192)).unwrap();
+        let out = dir.path().join("out");
+        let report = dir.path().join("report.json");
+        let output = run_cli(
+            &image,
+            &out,
+            &report,
+            &[],
+            &[
+                ("CARVEX_TEST_WRITE_FAIL_FILE", &names[3]),
+                ("CARVEX_TEST_WRITE_FAIL_AFTER", "512"),
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        assert!(
+            value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["code"] == "OUTPUT_WRITE_FAILED"),
+            "report: {value}"
+        );
+        let mut expected = names[..3].to_vec();
+        expected.sort();
+        assert_eq!(report_files(&report), expected);
+        let disk = collect_files(&out);
+        assert_no_temps(&disk);
+        assert_eq!(disk.into_keys().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn publish_failure_keeps_earlier_renames_and_writes_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = probe_names(dir.path());
+        let image = dir.path().join("image.img");
+        fs::write(&image, jpeg_grid(6, 8192)).unwrap();
+        let out = dir.path().join("out");
+        fs::create_dir_all(out.join(&names[1])).unwrap();
+        let report = dir.path().join("report.json");
+        let output = run_cli(&image, &out, &report, &["--force", "--manifest"], &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        assert!(
+            value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["code"] == "OUTPUT_WRITE_FAILED"),
+            "report: {value}"
+        );
+        assert_eq!(report_files(&report), vec![names[0].clone()]);
+        let disk = collect_files(&out);
+        assert_no_temps(&disk);
+        assert_eq!(
+            disk.get(&names[0]),
+            Some(&fs::read(out.join(&names[0])).unwrap())
+        );
+        let manifest = String::from_utf8(disk.get("SHA256SUMS").unwrap().clone()).unwrap();
+        assert!(manifest.contains(&names[0]), "manifest: {manifest}");
+        assert!(!manifest.contains(&names[1]), "manifest: {manifest}");
+    }
+}

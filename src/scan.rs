@@ -1198,6 +1198,7 @@ impl Warning {
                 | "TIME_LIMIT"
                 | "FRAGMENT_TIME_LIMIT"
                 | "OUTPUT_LIMIT"
+                | "OUTPUT_WRITE_FAILED"
                 | "TRUNCATED_TOO_LARGE"
                 | "CANDIDATE_PANIC"
                 | "METADATA_TIME_LIMIT"
@@ -6437,8 +6438,31 @@ fn stream_file_digest(
     mut file: File,
     data: &CarvedData,
     scratch: &mut [u8],
+    fail_after: Option<u64>,
 ) -> Result<(String, File)> {
     let mut hasher = sha2::Sha256::new();
+    match fail_after {
+        Some(limit) => {
+            let mut writer = FailingWriter {
+                inner: &mut file,
+                remaining: limit,
+            };
+            stream_payload(source, &mut writer, &mut hasher, data, scratch)?;
+        }
+        None => stream_payload(source, &mut file, &mut hasher, data, scratch)?,
+    }
+    Ok((hex(&hasher.finalize()), file))
+}
+
+/// H-57: the payload writer shared by the normal path and the deterministic
+/// write-failure test seam.
+fn stream_payload(
+    source: &dyn ImageSource,
+    file: &mut dyn Write,
+    hasher: &mut sha2::Sha256,
+    data: &CarvedData,
+    scratch: &mut [u8],
+) -> Result<()> {
     if let Some(bytes) = data.repair_replacement.as_deref() {
         file.write_all(bytes)
             .with_context(|| "cannot write cropped repair output")?;
@@ -6446,18 +6470,11 @@ fn stream_file_digest(
     } else {
         match &data.payload {
             PayloadSpec::Range { offset, len } => {
-                stream_range(source, &mut file, &mut hasher, *offset, *len, scratch)?;
+                stream_range(source, file, hasher, *offset, *len, scratch)?;
             }
             PayloadSpec::Join { fragments } => {
                 for fragment in fragments {
-                    stream_range(
-                        source,
-                        &mut file,
-                        &mut hasher,
-                        fragment.offset,
-                        fragment.len,
-                        scratch,
-                    )?;
+                    stream_range(source, file, hasher, fragment.offset, fragment.len, scratch)?;
                 }
             }
         }
@@ -6467,7 +6484,48 @@ fn stream_file_digest(
             .with_context(|| "cannot append repair suffix")?;
         hasher.update(&data.repair_suffix);
     }
-    Ok((hex(&hasher.finalize()), file))
+    Ok(())
+}
+
+/// H-57: deterministic write-failure injection for the CLI test. It is inert
+/// unless both variables are set and the target matches the output path.
+fn injected_write_limit(rel_path: &str) -> Option<u64> {
+    let target = std::env::var("CARVEX_TEST_WRITE_FAIL_FILE").ok()?;
+    let after = std::env::var("CARVEX_TEST_WRITE_FAIL_AFTER")
+        .ok()?
+        .parse()
+        .ok()?;
+    let name = Path::new(rel_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(rel_path);
+    (target == rel_path || target == name).then_some(after)
+}
+
+struct FailingWriter<'a> {
+    inner: &'a mut dyn Write,
+    remaining: u64,
+}
+
+impl Write for FailingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::other("injected write failure"));
+        }
+        let allowed = usize::try_from(self.remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let Some(head) = buf.get(..allowed) else {
+            return Err(std::io::Error::other(
+                "write buffer is smaller than requested",
+            ));
+        };
+        let written = self.inner.write(head)?;
+        self.remaining = self.remaining.saturating_sub(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// H-38: replace a finished temporary file with its final name. On POSIX
@@ -7566,7 +7624,9 @@ fn flush_output_batch(
     }
     let mut dirs: HashSet<PathBuf> = HashSet::new();
     let mut failure: Option<anyhow::Error> = None;
-    for item in pending.iter() {
+    let mut published: Vec<PendingOutput> = Vec::with_capacity(pending.len());
+    let mut items = std::mem::take(pending).into_iter();
+    while let Some(item) = items.next() {
         match publish_file(&item.paths.tmp, &item.paths.path) {
             Ok(()) => {
                 if sync == SyncMode::Batch {
@@ -7574,9 +7634,16 @@ fn flush_output_batch(
                         dirs.insert(parent.to_path_buf());
                     }
                 }
+                published.push(item);
             }
             Err(e) => {
+                discard_output_tmp(&item.paths.tmp, warnings, stats);
                 failure = Some(e);
+                // H-57: never delete an already renamed output, but remove
+                // every temporary of the rest of this batch.
+                for rest in items {
+                    discard_output_tmp(&rest.paths.tmp, warnings, stats);
+                }
                 break;
             }
         }
@@ -7589,18 +7656,17 @@ fn flush_output_batch(
             }
         }
     }
-    if let Some(e) = failure {
-        for item in pending.drain(..) {
-            discard_output_tmp(&item.paths.tmp, warnings, stats);
-        }
-        return Err(e);
-    }
-    for item in pending.drain(..) {
+    // H-57: the report is the index of the evidence, so every successful
+    // rename is recorded even when a later rename or directory flush fails.
+    for item in published {
         *written = written.saturating_add(item.output_len);
         stats.bytes_written = stats.bytes_written.saturating_add(item.output_len);
         records.push(item.record);
     }
-    Ok(())
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// H-38: create the output parent once per run; later files reuse the cache.
@@ -7634,7 +7700,8 @@ fn stage_output(
     let (tmp, file) = create_private_temp(&paths.path)?;
     let mut paths = paths;
     paths.tmp = tmp;
-    let (digest, file) = match stream_file_digest(source, file, data, scratch) {
+    let fail_after = injected_write_limit(&paths.rel_path);
+    let (digest, file) = match stream_file_digest(source, file, data, scratch, fail_after) {
         Ok(result) => result,
         Err(e) => {
             discard_output_tmp(&paths.tmp, warnings, stats);
@@ -7657,10 +7724,15 @@ fn stage_output(
     }))
 }
 
-fn write_outputs(
-    ctx: WriteCtx<'_>,
-    stats: &mut ScanStats,
-) -> Result<(Vec<CarvedFile>, Vec<Warning>)> {
+/// H-57: the write stage returns the files it managed to publish together
+/// with the first failure, so the caller can still build a report and manifest.
+struct WriteOutcome {
+    files: Vec<CarvedFile>,
+    warnings: Vec<Warning>,
+    error: Option<anyhow::Error>,
+}
+
+fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcome> {
     let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop, pool) = ctx;
     // With more than one scanned volume each file goes into its own
     // `part<N>/` sub-directory so outputs of different partitions cannot be
@@ -7685,34 +7757,36 @@ fn write_outputs(
     };
     let mut pending: Vec<PendingOutput> = Vec::new();
     let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut failure: Option<anyhow::Error> = None;
+    macro_rules! flush_pending {
+        () => {
+            flush_output_batch(
+                &mut pending,
+                opts.sync,
+                pool,
+                &mut records,
+                &mut written,
+                stats,
+                &mut warnings,
+            )
+        };
+    }
 
     for (idx, data) in files.iter().enumerate() {
         if stop.check() {
             // H-28: the current output, if any, is always finished and
             // atomically renamed before the next iteration checks the flag.
             // No partially written file is left behind.
-            flush_output_batch(
-                &mut pending,
-                opts.sync,
-                pool,
-                &mut records,
-                &mut written,
-                stats,
-                &mut warnings,
-            )?;
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+            }
             break;
         }
         if accepted.saturating_add(data.output_len) > output_limit {
             skipped_output = files.len().saturating_sub(idx);
-            flush_output_batch(
-                &mut pending,
-                opts.sync,
-                pool,
-                &mut records,
-                &mut written,
-                stats,
-                &mut warnings,
-            )?;
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+            }
             break;
         }
         let paths = output_paths(idx, data, volumes, multi, out_dir);
@@ -7728,16 +7802,13 @@ fn write_outputs(
         let staged = match staged {
             Ok(staged) => staged,
             Err(e) => {
-                let _ = flush_output_batch(
-                    &mut pending,
-                    opts.sync,
-                    pool,
-                    &mut records,
-                    &mut written,
-                    stats,
-                    &mut warnings,
-                );
-                return Err(e);
+                // H-57: publish the finished files of this batch, then keep
+                // the failure for the report instead of returning early.
+                match flush_pending!() {
+                    Err(flush_error) => failure = Some(flush_error),
+                    Ok(()) => failure = Some(e),
+                }
+                break;
             }
         };
         let Some(item) = staged else {
@@ -7758,26 +7829,17 @@ fn write_outputs(
         accepted = accepted.saturating_add(item.output_len);
         pending.push(item);
         if pending.len() >= batch_size {
-            flush_output_batch(
-                &mut pending,
-                opts.sync,
-                pool,
-                &mut records,
-                &mut written,
-                stats,
-                &mut warnings,
-            )?;
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+                break;
+            }
         }
     }
-    flush_output_batch(
-        &mut pending,
-        opts.sync,
-        pool,
-        &mut records,
-        &mut written,
-        stats,
-        &mut warnings,
-    )?;
+    if failure.is_none() {
+        if let Err(e) = flush_pending!() {
+            failure = Some(e);
+        }
+    }
     if skipped_output > 0 {
         warnings.push(output_limit_warning(skipped_output, written, output_limit));
     }
@@ -7790,7 +7852,11 @@ fn write_outputs(
             eprintln!("[-] {cleanup_failed} temporary output file(s) could not be removed");
         }
     }
-    Ok((records, warnings))
+    Ok(WriteOutcome {
+        files: records,
+        warnings,
+        error: failure,
+    })
 }
 
 /// H-38: write the carved files, fold their warnings into the scan, refresh the
@@ -7801,14 +7867,25 @@ fn publish_scan_outputs(
     stats: &mut ScanStats,
     warnings: &mut Vec<Warning>,
 ) -> Result<Vec<CarvedFile>> {
-    let (files, write_warnings) = write_outputs(ctx, stats)?;
-    warnings.extend(write_warnings);
-    update_output_stats(stats, &files);
+    let outcome = write_outputs(ctx, stats)?;
+    warnings.extend(outcome.warnings);
+    update_output_stats(stats, &outcome.files);
     let WriteCtx(_, out_dir, _, _, _, opts, _, _, _) = ctx;
-    if opts.manifest {
-        write_manifest_with_sync(out_dir, &files, opts.sync)?;
+    if let Some(error) = outcome.error {
+        // H-57: exit 3 with the partial index rather than losing the report.
+        warnings.push(Warning::new("OUTPUT_WRITE_FAILED", format!("{error:#}")));
     }
-    Ok(files)
+    if opts.manifest {
+        // H-57: the manifest indexes the files that exist; a full disk may
+        // prevent it even when the report itself can still be written.
+        if let Err(error) = write_manifest_with_sync(out_dir, &outcome.files, opts.sync) {
+            warnings.push(Warning::new(
+                "OUTPUT_WRITE_FAILED",
+                format!("cannot write SHA256SUMS: {error:#}"),
+            ));
+        }
+    }
+    Ok(outcome.files)
 }
 
 fn allocation_metadata(
