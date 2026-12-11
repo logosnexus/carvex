@@ -1088,6 +1088,9 @@ struct BitReader<'a> {
     window_bits: u8,
     /// Input end offset of each loaded-but-not-fully-consumed byte, as a ring.
     unit_end: [usize; 4],
+    /// H-54: input start offset of the same bytes. A unit that is still
+    /// wholly unconsumed must be re-read from its start by `take_marker`.
+    unit_start: [usize; 4],
     head: u8,
     units: u8,
     pending_start: Option<usize>,
@@ -1128,6 +1131,9 @@ impl BitReader<'_> {
                         return Err("entropy window overflow");
                     };
                     *unit_end = self.pos;
+                    if let Some(unit_start) = self.unit_start.get_mut(slot) {
+                        *unit_start = start;
+                    }
                     self.window = (self.window << 8) | u32::from(byte);
                     self.window_bits = self.window_bits.saturating_add(8);
                     self.units = self.units.saturating_add(1);
@@ -1185,7 +1191,16 @@ impl BitReader<'_> {
         // from that exact byte so the extra-entropy check sees the same byte
         // the original byte-at-a-time reader would have seen.
         let start = if self.units > 0 {
-            self.unit_end
+            // H-54: a whole unconsumed unit was only speculatively filled;
+            // the byte-wise reader has not consumed it, so restart at its
+            // start. A partially consumed unit starts at its end because its
+            // remaining padding bits belong to that byte.
+            let table = if self.window_bits % 8 == 0 {
+                &self.unit_start
+            } else {
+                &self.unit_end
+            };
+            table
                 .get(usize::from(self.head) & 3)
                 .copied()
                 .unwrap_or(self.pos)
@@ -1237,6 +1252,7 @@ fn check_baseline_mcus(
         window: 0,
         window_bits: 0,
         unit_end: [0; 4],
+        unit_start: [0; 4],
         head: 0,
         units: 0,
         pending_start: None,
@@ -1489,5 +1505,194 @@ mod tests {
     fn rejects_bogus_header() {
         let d = [0xFF, 0xD8, 0xFF, 0x00, 0x01, 0x02];
         assert!(matches!(analyze(&d, true), Need::Reject(_)));
+    }
+    /// H-54: byte-wise reference reader. It loads an input byte only when a
+    /// bit is actually consumed, so its position is what the pre-H-52 reader
+    /// would have used after the same number of bits.
+    struct ByteWiseReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        current: u8,
+        left: u8,
+    }
+
+    impl<'a> ByteWiseReader<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self {
+                data,
+                pos: 0,
+                current: 0,
+                left: 0,
+            }
+        }
+
+        fn load(&mut self) -> Option<Loaded> {
+            let byte = *self.data.get(self.pos)?;
+            self.pos += 1;
+            if byte != 0xFF {
+                return Some(Loaded::Byte(byte));
+            }
+            loop {
+                let next = *self.data.get(self.pos)?;
+                self.pos += 1;
+                if next == 0xFF {
+                    continue;
+                }
+                if next == 0x00 {
+                    return Some(Loaded::Byte(0xFF));
+                }
+                return Some(Loaded::Marker);
+            }
+        }
+
+        fn read_bit(&mut self) -> Result<u8, String> {
+            if self.left == 0 {
+                match self.load() {
+                    Some(Loaded::Byte(byte)) => {
+                        self.current = byte;
+                        self.left = 8;
+                    }
+                    Some(Loaded::Marker) => {
+                        return Err("marker before all MCUs were decoded".into())
+                    }
+                    None => return Err("entropy data ended before all MCUs".into()),
+                }
+            }
+            self.left -= 1;
+            Ok((self.current >> self.left) & 1)
+        }
+
+        fn consume(&mut self, bits: usize) -> Result<(), String> {
+            for _ in 0..bits {
+                self.read_bit()?;
+            }
+            Ok(())
+        }
+
+        fn take_marker(&self) -> Result<Marker, String> {
+            let mut pos = self.pos;
+            if *self.data.get(pos).ok_or("missing marker")? != 0xFF {
+                return Err("extra entropy data after the last MCU".into());
+            }
+            pos += 1;
+            loop {
+                let marker = *self.data.get(pos).ok_or("truncated marker")?;
+                pos += 1;
+                if marker == 0xFF {
+                    continue;
+                }
+                return Ok(match marker {
+                    0xD0..=0xD7 => Marker::Restart(marker),
+                    0xD9 => Marker::Eoi,
+                    _ => Marker::Other,
+                });
+            }
+        }
+    }
+
+    /// H-54: `[entropy ending on a byte boundary][0x41][FF D9]`. The
+    /// speculative fill loads the junk byte while a byte-wise reader would
+    /// not; the trailer check must resume at the junk byte's start.
+    #[test]
+    fn h54_fast_reader_rejects_junk_after_byte_aligned_entropy() {
+        let data = [0x12, 0x41, 0xFF, 0xD9];
+        let mut reader = BitReader {
+            data: &data,
+            pos: 0,
+            window: 0,
+            window_bits: 0,
+            unit_end: [0; 4],
+            unit_start: [0; 4],
+            head: 0,
+            units: 0,
+            pending_start: None,
+        };
+        reader.fill_to(16).unwrap();
+        reader.consume(8);
+        let mut extra = None;
+        let Err(error) = reader.take_marker(&mut extra) else {
+            panic!("the junk byte must not be skipped");
+        };
+        assert_eq!(error, "extra entropy data after the last MCU");
+        assert_eq!(extra, Some(1));
+    }
+
+    /// H-54: 2,000 seeded byte-boundary streams compare the fast reader's
+    /// trailer position with the byte-wise reference. The speculative fill
+    /// may look ahead, never move the reported end.
+    #[test]
+    fn h54_trailer_position_matches_byte_wise_reference() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..2_000 {
+            let len = 1 + usize::try_from(next() % 24).unwrap();
+            let mut entropy = Vec::with_capacity(len);
+            for _ in 0..len {
+                // 0xFF is excluded: a stuffed pair changes the marker scan,
+                // which this test does not model.
+                entropy.push(u8::try_from(next() % 255).unwrap());
+            }
+            let mut stream = entropy;
+            stream.extend_from_slice(&[0x41, 0xFF, 0xD9]);
+            let mut reference = ByteWiseReader::new(&stream);
+            reference.consume(8 * len).unwrap();
+            let reference = reference.take_marker();
+            let mut fast = BitReader {
+                data: &stream,
+                pos: 0,
+                window: 0,
+                window_bits: 0,
+                unit_end: [0; 4],
+                unit_start: [0; 4],
+                head: 0,
+                units: 0,
+                pending_start: None,
+            };
+            for _ in 0..len {
+                // A 16-bit speculative fill then one consumed byte: exactly
+                // the read-ahead `decode_symbol` performs.
+                fast.fill_to(16).unwrap();
+                fast.consume(8);
+            }
+            let mut extra = None;
+            let fast = fast.take_marker(&mut extra);
+            assert_eq!(
+                fast.as_ref().err().map(String::as_str),
+                reference.as_ref().err().map(String::as_str),
+                "case {case} diverged"
+            );
+            assert!(fast.is_err(), "case {case} accepted the junk byte");
+            assert_eq!(extra, Some(len), "case {case} wrong junk position");
+        }
+    }
+
+    /// H-54: a committed JPEG whose entropy data ends on a byte boundary
+    /// (`jpeg_02`) was mislabeled verified/decoded when exactly one junk byte
+    /// preceded EOI. Both one-byte variants must stay suspect.
+    #[test]
+    fn h54_byte_aligned_corpus_junk_before_eoi_is_rejected() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/bench/corpus/jpeg/jpeg_02_large_1280x960.jpg"
+        );
+        let original = std::fs::read(path).unwrap();
+        let split = original.len() - EOI.len();
+        for junk in [0x00u8, 0x41] {
+            let mut mutated = original[..split].to_vec();
+            mutated.push(junk);
+            mutated.extend_from_slice(EOI);
+            match strict_baseline_scan(&mutated) {
+                Some(Err(reason)) => assert!(
+                    reason.contains("extra entropy data after the last MCU"),
+                    "junk {junk:#04x}: {reason}"
+                ),
+                other => panic!("junk {junk:#04x} was accepted: {other:?}"),
+            }
+        }
     }
 }
