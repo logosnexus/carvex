@@ -2693,3 +2693,61 @@ decision, and the consequences.
 - **Non-decisions:** no report key, label, score or note changed; no frozen
   threshold, baseline, metric or `scripts/repro_xfail.txt` edit; completed
   runs and the golden digest are unchanged. No new dependency.
+
+## D-104. H-53 removes budget hold-and-wait with interruptible waits and an atomic exchange (2026-12-10)
+
+- **Context:** `--repair` on two 7.3 MB truncated JPEGs hung forever at
+  `--max-memory` 16M, 20M and 28M with `--threads 2` (6/6 runs, all threads
+  in `futex_do_wait`). A worker kept its carve-buffer permit while
+  `attempt_repair` called the blocking `BudgetGuard::reserve` for the rebuilt
+  file; two workers could therefore each hold a permit and each wait for the
+  other's release (classic hold-and-wait). The untimed `Condvar::wait` also
+  ignored `Stop`, so `--time-budget` and the first SIGINT could not end it.
+  H-48's `try_reserve` stop-gap was rejected because it silently drops one of
+  two repairable files and depends on scheduling.
+- **Decision:** (1) `MemoryBudget::reserve_impl` polls with
+  `wait_timeout(50 ms)` when a `Stop` is supplied and returns a typed
+  `BudgetWaitError::Interrupted`; `reserve` keeps the old untimed interface
+  for phases with no stop controller and no competing holders. (2) Added
+  `MemoryBudget::exchange(held, want, what, stop)`: it gives back `held`,
+  wakes any waiters, and then waits for `want` **holding no permit**; the old
+  permit is consumed on success and on failure, signalled by
+  `BudgetGuard::disarm`. `attempt_repair` now exchanges the carve permit for
+  the rebuilt-file permit (`BudgetGuard::assume`) instead of reserving while
+  holding. The prefix stays readable in `scratch`; only its accounting is
+  transferred. (3) A `want` above `--max-memory` is an explicit
+  `CANDIDATE_SKIPPED_BUDGET` outcome with exit 3, never a silent per-file
+  note; `Interrupted` maps to `CarveOutcome::TimeLimit`. (4) The initial carve
+  reserve, carve growth, B-06 head initial/growth and B-06 stitch reserve now
+  use `reserve_interruptible`; the optional B-06 gap-flag cache insert uses
+  `try_reserve`. The carve-growth path already dropped its buffer and permit
+  before blocking (H-48), so it was not converted to `exchange`; doing so
+  would only copy or re-read a buffer the current code legitimately resets.
+- **Evidence:** fixture `mk_big_trunc.py OUT 2 2000 0.9`
+  (17,850,731 B; two 7,295,339 B truncated JPEGs). Before the fix the HEAD
+  binary times out at 16M / 20M / 28M and completes at 24M / 32M. After the
+  fix, 5 runs at each of 16M, 20M, 24M, 28M and 32M all exit 0 with
+  `files = 2` and `stats.repaired = 2`, no warnings (25/25). `--time-budget 3`
+  at 16M exits 3 in 3.4 s with a report (`TIME_LIMIT`,
+  `nondeterministic_stop = true`); one SIGINT at 16M exits 4 with a report
+  (`INTERRUPTED`) in under a second. `tests/memory_budget.rs`
+  `repair_with_tight_budget_does_not_deadlock` times out on unfixed HEAD
+  (20 s `recv_timeout`) and passes after the fix (2.81 s), repairing both
+  files at 16M. Unit tests: `exchange_breaks_the_hold_and_wait_cycle`
+  (two holders of 40/100 each request 90) and
+  `interruptible_reserve_returns_within_one_poll_after_stop` (a parked
+  waiter returns within 200 ms of `Interrupt::request`). The harness's
+  illustrative numbers for the exchange test (two 60-byte holders of a
+  100-byte budget) cannot coexist; the repository test uses the smallest
+  shape that does (40 + 40 fits, 40 + 90 does not). `bench_o.py` on the raw
+  `DeletedImage` twin still writes 254 files with digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  and 10,543,163 B.
+- **Non-decisions:** no report key, label, score, note or exit code changed
+  for runs that complete; repaired lengths that exceed the budget now skip
+  the candidate with the existing `CANDIDATE_SKIPPED_BUDGET` warning.
+  Discovery hit-list, footer-list and write-buffer reservations keep the
+  untimed `reserve`: they run in phases with no second holder (the first is
+  released before carving) and are off the H-53 blocked path. No frozen
+  threshold, baseline, metric or `scripts/repro_xfail.txt` edit; no
+  dependency change.

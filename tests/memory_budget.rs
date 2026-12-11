@@ -209,3 +209,67 @@ fn candidate_count_is_bounded_before_carving() {
 fn default_candidate_limit_is_finite() {
     assert_eq!(DEFAULT_MAX_CANDIDATES, 1_000_000);
 }
+
+/// H-53: a 7 MB PDF whose xref/trailer is missing, so `--repair` must rebuild
+/// it. Two of these under a 16 MiB budget exceed what two carve buffers plus
+/// one repair buffer can hold at once.
+fn big_truncated_pdf() -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    out.extend_from_slice(
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+          2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n\
+          4 0 obj\n<< /Length 7000000 >>\nstream\n",
+    );
+    let line = b"BT /F1 12 Tf 72 720 Td (hello) Tj ET\n";
+    while out.len() < 7_000_000 {
+        out.extend_from_slice(line);
+    }
+    out.truncate(7_000_000);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
+    out
+}
+
+#[test]
+fn repair_with_tight_budget_does_not_deadlock() {
+    // H-53: two workers, each holding its carve buffer while the repair stage
+    // asks for another permit, is hold-and-wait. Before the fix the scan never
+    // returns at 16/20/24 MiB; after the fix every fitting request eventually
+    // succeeds and both files are repaired.
+    let one = big_truncated_pdf();
+    let stride = one.len().div_ceil(1 << 20) * (1 << 20) + (1 << 20);
+    let mut image = vec![0u8; stride * 2];
+    image[..one.len()].copy_from_slice(&one);
+    image[stride..stride + one.len()].copy_from_slice(&one);
+
+    let mut opts = scan_options(vec![FileType::Pdf], ScanMode::Raw);
+    opts.min_size = 1;
+    opts.max_size = 16 * 1024 * 1024;
+    opts.max_truncated_size = 16 * 1024 * 1024;
+    opts.max_memory = 16 * 1024 * 1024;
+    opts.threads = 2;
+    opts.repair = true;
+    opts.min_score = 0;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(run_raw(image, &opts));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(Ok(report)) => {
+            assert_eq!(
+                report.files.len(),
+                2,
+                "both candidates must be carved: {:?}",
+                report.warnings
+            );
+            assert!(
+                report.files.iter().all(|file| file.repaired),
+                "both files must be repaired at a fitting budget"
+            );
+        }
+        Ok(Err(error)) => panic!("scan failed: {error:#}"),
+        Err(error) => panic!("scan did not finish (deadlock): {error}"),
+    }
+    handle.join().unwrap();
+}
