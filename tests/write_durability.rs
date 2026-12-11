@@ -520,3 +520,83 @@ mod strace_order {
         }
     }
 }
+
+/// H-58: the historical temp name was `<final>.tmp<pid>-<seq>`, and
+/// `File::create` follows a symlink planted there. The fix must open with
+/// `create_new` and an unpredictable suffix: the victim stays untouched and
+/// the published output is a regular file.
+#[cfg(unix)]
+#[test]
+fn planted_symlink_at_temp_name_is_never_followed() {
+    use std::os::unix::fs::symlink;
+
+    let image = jpeg_grid(1, 4096);
+    let mut probe_opts = raw_jpeg_options(SyncMode::None);
+    probe_opts.manifest = false;
+    let (probe_dir, probe) = run(image.clone(), &probe_opts, "symlink-probe.img");
+    assert_eq!(probe.files.len(), 1, "fixture must carve one file");
+    let rel = probe.files[0].path.clone();
+    let mut probe_files = collect_files(probe_dir.path());
+    let carved = probe_files
+        .remove(&rel)
+        .unwrap_or_else(|| panic!("probe output {rel} missing"));
+
+    let out = tempfile::tempdir().unwrap();
+    let victim_dir = tempfile::tempdir().unwrap();
+    let victim = victim_dir.path().join("victim.txt");
+    let precious: &[u8] = b"PRECIOUS EXAMINER NOTES\n";
+    fs::write(&victim, precious).unwrap();
+
+    let final_path = out.path().join(&rel);
+    let extension = final_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("bin");
+    let planted = final_path.with_extension(format!("{extension}.tmp{}-1", std::process::id()));
+    symlink(&victim, &planted).unwrap();
+
+    let mut opts = raw_jpeg_options(SyncMode::None);
+    opts.manifest = false;
+    opts.force = true;
+    let (out, report) = run_in_dir(image, &opts, out, "symlink.img");
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(
+        fs::read(&victim).unwrap(),
+        precious,
+        "the planted symlink was followed"
+    );
+    let published = fs::symlink_metadata(&final_path).unwrap();
+    assert!(
+        published.file_type().is_file(),
+        "the final output must be a regular file, not a symlink"
+    );
+    assert_eq!(fs::read(&final_path).unwrap(), carved);
+    fs::remove_file(&planted).unwrap();
+    let files = collect_files(out.path());
+    assert_no_temps(&files);
+}
+
+/// H-58/Q23: a group- or world-writable output directory is reported (the
+/// attacker can plant names there) but the run still writes the evidence.
+#[cfg(unix)]
+#[test]
+fn group_writable_output_directory_warns_but_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let out = tempfile::tempdir().unwrap();
+    fs::set_permissions(out.path(), fs::Permissions::from_mode(0o777)).unwrap();
+    let mut opts = raw_jpeg_options(SyncMode::None);
+    opts.manifest = false;
+    let (out, report) = run_in_dir(jpeg_grid(1, 4096), &opts, out, "insecure.img");
+    assert_eq!(report.files.len(), 1);
+    let warning = report
+        .warnings
+        .iter()
+        .find(|w| w.code == "OUTPUT_DIR_INSECURE")
+        .unwrap_or_else(|| panic!("missing OUTPUT_DIR_INSECURE: {:?}", report.warnings));
+    assert!(
+        !warning.incomplete(),
+        "the insecure-directory warning must not change the exit code"
+    );
+    drop(out);
+}

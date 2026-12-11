@@ -324,6 +324,17 @@ four-worker batch flush takes 2.4 s versus 5.8 s for the serial mechanism. The
 output tree, manifest bytes and report rows are byte-identical across `each`,
 `batch` and `none`, and `--threads 1/2/8` select the same files.
 
+H-58 removed the predictable temporary name from the write path. Every
+temporary file — carved output, `SHA256SUMS` manifest and JSON report — is now
+created as `<name>.tmp<pid>-<16 hex>` with an OS-seeded random suffix and
+opened with `O_CREAT|O_EXCL`, so a symlink or file planted at a guessed name
+is refused rather than followed or truncated; a collision retries a fresh
+name. The final `rename` still replaces the destination atomically. When the
+output directory has group or world write permission bits, the report carries
+the non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the run
+continues (Q23): the fix removes the follow race, it does not make a shared
+directory a trusted store.
+
 `--validate decode` uses format-specific validators. For PNG, the validator
 checks the expected filtered-scanline size derived from IHDR against
 `--max-decode-bytes` (default 256 MiB) as soon as IHDR is available. If the

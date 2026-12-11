@@ -3536,3 +3536,37 @@ Residual risk / next: checksums and acquisition hashes remain unverified
         first. No format, label, score, note, carved byte, frozen threshold
         or dependency changed.
 ```
+
+### Part Q H-58 — temporary output names are private and never follow planted symlinks (2026-12-11)
+
+```text
+Task: H-58 — carved outputs, the SHA256SUMS manifest and the JSON report
+        derived a per-run temp name `<final>.tmp<pid>-<n>` from the pid and a
+        counter and opened it with File::create (O_CREAT|O_TRUNC), which
+        follows a symlink planted after the emptiness check. The frozen A POC
+        overwrote a victim file and published the output as a symlink to it.
+Change: src/util.rs gains create_private_temp: `<ext>.tmp<pid>-<16 hex>` with
+        an OS-seeded RandomState suffix, opened O_CREAT|O_EXCL (create_new,
+        mode 0644) and retried up to 8 times on AlreadyExists. src/scan.rs
+        uses it in stage_output and write_file_atomic (manifest), src/report.rs
+        in write_json_atomic; the final rename is unchanged. Q23: an output
+        directory with group/world write bits emits OUTPUT_DIR_INSECURE
+        (non-incomplete) and the run continues; nothing is refused.
+New test: tests/write_durability.rs — a symlink planted at the old guessed
+        temp name leaves the victim unchanged and the published file regular;
+        a 0o777 output directory warns but still writes. scripts/symlink_poc.py
+        reproduces the plant.
+Evidence: both tests red before the fix and green after; 8/8 write-durability
+        tests. POC frozen A: victim starts \x89PNG, final symlink, script exit
+        1; fixed B: victim PRECIOUS, final regular, exit 0. Raw twin and
+        DeletedImage.e01 keep digest 6b40d716... (254 files, 10,543,163 B,
+        rc 3). cargo test --all-features --locked: 292 registered; fmt and
+        clippy clean; G9 reports 56 scan options.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h58.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the fix removes the plant/follow race; it does not make
+        a group/world-writable directory a trusted evidence store. The
+        warning is advisory by Q23, and an existing output symlink is still
+        replaced by rename rather than refused. No output, manifest or report
+        byte changed; no dependency change.
+```
