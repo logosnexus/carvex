@@ -1,4 +1,5 @@
 use crate::scan::{CarvedFile, ScanReport};
+use crate::util::create_private_temp;
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -152,13 +153,9 @@ pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
 /// previous `to_vec_pretty` kept a second full copy of a potentially very
 /// large report in memory until the write finished (H-42/P16).
 fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
-    let tmp = path.with_extension(format!(
-        "{}.tmp{}",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("json"),
-        std::process::id()
-    ));
-    let file = File::create(&tmp)
-        .with_context(|| format!("cannot write temporary report '{}'", tmp.display()))?;
+    // H-58: the report shares the private temporary-file rule; a planted
+    // symlink at a guessed report temp name is never followed.
+    let (tmp, file) = create_private_temp(path)?;
     let mut writer = BufWriter::new(file);
     let serialized = serde_json::to_writer_pretty(&mut writer, value)
         .with_context(|| format!("cannot serialize JSON report '{}'", path.display()));
@@ -171,11 +168,17 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
         return Err(error);
     }
     if path.exists() {
-        std::fs::remove_file(path)
-            .with_context(|| format!("cannot replace report '{}'", path.display()))?;
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error)
+                .with_context(|| format!("cannot replace report '{}'", path.display()));
+        }
     }
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("cannot rename '{}' to '{}'", tmp.display(), path.display()))?;
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error)
+            .with_context(|| format!("cannot rename '{}' to '{}'", tmp.display(), path.display()));
+    }
     Ok(())
 }
 

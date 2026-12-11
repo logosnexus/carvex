@@ -1,8 +1,10 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Hash a byte slice with SHA-256 and return lowercase hexadecimal.
@@ -19,6 +21,50 @@ pub fn sha256_hex_with_suffix(data: &[u8], suffix: &[u8]) -> String {
     h.update(data);
     h.update(suffix);
     hex(&h.finalize())
+}
+
+/// H-58: create a new private temporary file next to `path`.
+///
+/// `create_new` is `O_CREAT | O_EXCL`, so an existing entry — including a
+/// symlink planted at a guessed name — is never followed or truncated. The
+/// random suffix makes the name unpredictable; on a collision a fresh name is
+/// tried, so a stale file from a crashed run cannot block the same path.
+pub fn create_private_temp(path: &Path) -> Result<(PathBuf, File)> {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("tmp");
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let tmp = path.with_extension(format!("{extension}.tmp{pid}-{:016x}", random_u64()));
+        match open_create_new(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot create temporary file '{}'", tmp.display()))
+            }
+        }
+    }
+    bail!(
+        "cannot create a unique temporary file next to '{}'",
+        path.display()
+    )
+}
+
+fn open_create_new(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644);
+    }
+    options.open(path)
+}
+
+/// H-58: an unpredictable 64-bit suffix for a temporary name. `RandomState`
+/// is seeded from the OS; no new dependency is needed.
+fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish()
 }
 
 /// Encode bytes as lowercase hexadecimal.
