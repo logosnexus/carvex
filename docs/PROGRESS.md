@@ -3643,3 +3643,21 @@ Residual risk / next: the second signal does not abort an in-flight batch
         a report that cannot be written still exits 1. The handler never does
         file-system work. No output, manifest or report byte changed.
 ```
+
+### Part Q follow-up — the H-47 prefix guard now waits for a cut object header (2026-12-11)
+
+```text
+Task: an H-47 sampled-prefix proptest replay (found by the H-56 gate) showed a
+      PDF whose prefix ended at a complete %%EOF followed by the first two
+      bytes of a new object ("8 "). The analyzer declared the earlier revision
+      complete; the full window selected a later revision, violating the H-47
+      final-verdict contract.
+Change: src/signatures/pdf.rs — looks_like_partial_revision() keeps a Smart
+      verdict undecided while the 64-byte tail is a proper prefix of %%EOF,
+      %PDF-, xref, startxref, trailer or of an object header (N, N G, N G o,
+      N G obj). at_limit and the --pdf-eof modes are unchanged.
+New test: tests/regress_h47.proptest-regressions replays the seed (committed);
+      the pdf unit test covers the partial markers and the cut-object case.
+Evidence: the replayed seed passes; eight more 2,000-case runs pass; raw and
+      E01 DeletedImage keep digest 6b40d716... (254 files, 10,543,163 B).
+```
