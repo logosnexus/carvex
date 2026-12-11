@@ -135,7 +135,11 @@ pub(super) fn analyze_with_meter(
         // unbounded read-ahead.
         let whitespace_to_window_end =
             search_end == data.len() && tail.iter().all(u8::is_ascii_whitespace);
-        if at_buffer_end || whitespace_to_window_end || looks_like_more_revision(tail) {
+        if at_buffer_end
+            || whitespace_to_window_end
+            || looks_like_more_revision(tail)
+            || looks_like_partial_revision(tail)
+        {
             return Need::More;
         }
     }
@@ -269,6 +273,89 @@ fn looks_like_more_revision(tail: &[u8]) -> bool {
     [b"xref".as_slice(), b"startxref", b"trailer", b" obj"]
         .iter()
         .any(|needle| memchr::memmem::find(window, needle).is_some())
+}
+
+/// H-47: a footer is not final while the buffer ends inside a marker that can
+/// start the next revision. Without this, a read window cut between the `%`
+/// and the rest of `%%EOF` declared the earlier revision complete, and a
+/// larger window selected a later one (the H-47 prefix property). The same
+/// applies to a cut inside a new object header (`8 `, `8 0`, `8 0 o`), which
+/// is how the sampled corpus mutation reached the hole.
+fn looks_like_partial_revision(tail: &[u8]) -> bool {
+    let window = tail.get(..tail.len().min(64)).unwrap_or(tail);
+    let line = window
+        .rsplit(|b| *b == b'\n' || *b == b'\r')
+        .next()
+        .unwrap_or(window);
+    let mut start = 0usize;
+    while let Some(byte) = line.get(start) {
+        if !byte.is_ascii_whitespace() {
+            break;
+        }
+        start += 1;
+    }
+    let rest = line.get(start..).unwrap_or_default();
+    if rest.is_empty() {
+        return false;
+    }
+    if rest.first().is_some_and(u8::is_ascii_digit) && object_header_prefix(rest) {
+        return true;
+    }
+    [
+        b"%%EOF".as_slice(),
+        b"%PDF-",
+        b"xref",
+        b"startxref",
+        b"trailer",
+    ]
+    .iter()
+    .any(|marker| rest.len() < marker.len() && marker.starts_with(rest))
+}
+
+/// True while `data` can still become `N G obj` when more bytes arrive.
+fn object_header_prefix(data: &[u8]) -> bool {
+    let Some(first) = digit_run(data) else {
+        return false;
+    };
+    let mut at = first;
+    if at == data.len() {
+        return true;
+    }
+    while let Some(byte) = data.get(at) {
+        if !byte.is_ascii_whitespace() {
+            break;
+        }
+        at += 1;
+    }
+    if at == data.len() {
+        return true;
+    }
+    let Some(second) = data.get(at..).and_then(digit_run) else {
+        return false;
+    };
+    at += second;
+    if at == data.len() {
+        return true;
+    }
+    while let Some(byte) = data.get(at) {
+        if !byte.is_ascii_whitespace() {
+            break;
+        }
+        at += 1;
+    }
+    let rest = data.get(at..).unwrap_or_default();
+    rest.is_empty() || b"obj".starts_with(rest) || rest.starts_with(b"obj")
+}
+
+fn digit_run(data: &[u8]) -> Option<usize> {
+    let mut len = 0usize;
+    while let Some(byte) = data.get(len) {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        len += 1;
+    }
+    (len > 0).then_some(len)
 }
 
 fn find_eofs(data: &[u8], work: Option<&WorkMeter>) -> Result<Vec<EofCandidate>, WorkExhausted> {
@@ -728,6 +815,37 @@ mod tests {
                 assert!(a.complete);
                 assert_eq!(a.end, d.len());
             }
+            _ => panic!("expected complete PDF"),
+        }
+    }
+
+    #[test]
+    fn partial_next_revision_marker_requests_more() {
+        assert!(looks_like_partial_revision(b"\n%"));
+        assert!(looks_like_partial_revision(b"\n%%EOF\n%%E"));
+        assert!(looks_like_partial_revision(b"\nstartxre"));
+        assert!(looks_like_partial_revision(b"\n8 "));
+        assert!(looks_like_partial_revision(b"\n8 0"));
+        assert!(looks_like_partial_revision(b"\n8 0 o"));
+        assert!(looks_like_partial_revision(b"\n12 3 obj"));
+        assert!(!looks_like_partial_revision(b"\n8 x"));
+        assert!(!looks_like_partial_revision(b"\n8 0 x"));
+        assert!(!looks_like_partial_revision(b"\n%%EOF\n"));
+        assert!(!looks_like_partial_revision(b"\nnot a marker"));
+        assert!(!looks_like_partial_revision(b"\n%PDF-1.4"));
+        // The H-47 failure: the chosen footer is complete, but the window
+        // ends inside a following %%EOF that a longer window selects.
+        let d = base_pdf();
+        let mut cut = d.clone();
+        cut.extend_from_slice(b"\n%");
+        assert!(matches!(
+            analyze(&cut, false, PdfEofMode::Smart),
+            Need::More
+        ));
+        let mut full = cut.clone();
+        full.extend_from_slice(b"%EOF\n");
+        match analyze(&full, true, PdfEofMode::Smart) {
+            Need::Analyzed(a) => assert!(a.complete),
             _ => panic!("expected complete PDF"),
         }
     }

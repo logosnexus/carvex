@@ -2982,3 +2982,33 @@ decision, and the consequences.
   handler only sets atomics). Exit 130 is reported only after the report is on
   disk; a failed report write remains exit 1. No output byte, report field or
   default changed.
+
+## D-110. H-47 prefix guard: a cut object header keeps a PDF undecided (2026-12-11)
+
+- **Context:** the H-56 gate's sampled H-47 proptest found a PDF mutation whose
+  prefix (5,458 of 5,825 bytes) ended just after a `%%EOF` followed by the
+  first two bytes of a new object (`8 `). The analyzer declared the earlier
+  revision complete at 5,456; the full window parsed nine objects and two
+  `%%EOF` candidates and selected revision 2 at 5,817. That violates the H-47
+  contract: a final verdict must not change when the window grows.
+  `looks_like_more_revision` recognised complete `xref`/`startxref`/
+  `trailer`/` obj` text but not a marker cut by the window, and not the
+  beginning of an object header.
+- **Decision:** in Smart mode, while the window may still grow, a tail whose
+  last line is a proper prefix of a revision marker (`%%EOF`, `%PDF-`,
+  `xref`, `startxref`, `trailer`) or of an object header (`N`, `N G`,
+  `N G o`, `N G obj`, whitespace-separated) returns `Need::More`. The scan is
+  bounded to the same 64-byte tail window as before. `at_limit` behaviour and
+  the `--pdf-eof` modes are unchanged.
+- **Evidence:** the proptest regression seed now passes and is committed as
+  `tests/regress_h47.proptest-regressions`; eight further 2,000-case runs
+  passed. A unit test asserts the helper accepts `8 `, `8 0`, `8 0 o`,
+  `12 3 obj`, `%`, `%%E` and `startxre`, rejects `8 x`/`8 0 x`/junk, and that
+  the cut prefix returns `Need::More` while the completed marker still
+  analyses. Raw and E01 scans of `DeletedImage` keep digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (254 files, 10,543,163 B). fmt and clippy clean.
+- **Non-decisions:** no prompt rule, weight, `--min-score` or output path
+  changes; no new `Need` variant or API; the exhaustive prefix test and the
+  image differential are unchanged. No performance claim is made here; the
+  Part O read gate is re-run with H-56.
