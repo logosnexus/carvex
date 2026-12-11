@@ -3570,3 +3570,40 @@ Residual risk / next: the fix removes the plant/follow race; it does not make
         replaced by rename rather than refused. No output, manifest or report
         byte changed; no dependency change.
 ```
+
+### Part Q H-57 — a write failure keeps the partial report, manifest and published files (2026-12-11)
+
+```text
+Task: H-57 — an output write failure returned before the report was built.
+        On a 6 MiB tmpfs the frozen A build published 122 carved files and
+        exited 1 with no JSON report and no SHA256SUMS; a flush failure also
+        drained pending records without listing the files already renamed.
+Change: src/scan.rs — flush_output_batch records every successful rename
+        before returning the first publish/directory error and removes only
+        the temporary files of the failed remainder. write_outputs returns
+        WriteOutcome { files, warnings, error }; a stage error flushes the
+        finished batch and is kept for the report. publish_scan_outputs
+        appends OUTPUT_WRITE_FAILED (incomplete -> exit 3) and writes the
+        manifest best-effort; the metadata-pass manifest does the same in
+        src/cli.rs. The report is still written by finish_scan_report; exit 1
+        remains only when the report itself cannot be written.
+New test: tests/write_durability.rs — a deterministic Write error after 512
+        bytes of the fourth output lists exactly the first three files and
+        cleans temps; a rename onto a pre-created directory keeps the first
+        published file, writes SHA256SUMS for it and exits 3. The seam is
+        CARVEX_TEST_WRITE_FAIL_FILE/AFTER and is inert unless both are set.
+Evidence: both tests failed before the fix (exit 1, no report) and pass
+        after it. Fixed release on a 6 MiB tmpfs with --manifest: rc 3,
+        122 published files, report lists exactly those 122, manifest
+        present, 0 *.tmp* files, OUTPUT_WRITE_FAILED "No space left on
+        device". Frozen A: rc 1, 122 files, no report, no manifest. Raw twin
+        and DeletedImage.e01 keep digest 6b40d716... (254 files, 10,543,163 B,
+        rc 3). cargo test --all-features --locked: 294 registered; fmt and
+        clippy clean.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h57.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: a failed carved output is not retried and is not in
+        the report or manifest; only files that exist are indexed. If the
+        report itself cannot be written the run still exits 1 (Q24). The
+        manifest stays opt-in and the test seam changes no default path.
+```

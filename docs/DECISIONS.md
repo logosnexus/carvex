@@ -2888,3 +2888,48 @@ decision, and the consequences.
   make a shared directory a trusted store. Refusing writable output
   directories, refusing symlinked outputs and using a cryptographic RNG are
   deliberately not adopted (Q23).
+
+## D-108. H-57 keeps a partial report and manifest when output writes fail (2026-12-11)
+
+- **Context:** a write failure inside the staged output path returned `Err`
+  before the report was built. On a 6 MiB tmpfs (`enospc.sh`) the frozen A
+  build published 122 carved files, then exited 1 with no JSON report and no
+  `SHA256SUMS`; a failure inside `flush_output_batch` also drained the pending
+  list without recording the files already renamed. The report is the only
+  index of the evidence, so losing it makes the published tree unverifiable.
+- **Decision:**
+  1. `flush_output_batch` records every successful rename (bytes, stats,
+     `CarvedFile`) before it returns the first publish or directory-flush
+     error. It removes the failed item's temporary and every temporary of the
+     rest of that batch, but never deletes a renamed output.
+  2. `write_outputs` returns `WriteOutcome { files, warnings, error }`. A stage
+     failure first flushes the finished files of the pending batch, then keeps
+     the error for the report instead of returning early. The final flush is
+     skipped once a failure is recorded.
+  3. `publish_scan_outputs` pushes the additive `OUTPUT_WRITE_FAILED` warning
+     (now an incomplete code, so the run exits 3), then writes the manifest on
+     a best-effort basis. A manifest failure pushes its own
+     `OUTPUT_WRITE_FAILED` message. The metadata-pass manifest follows the
+     same rule.
+  4. The existing report path still writes the JSON/CSV report after the
+     warning is attached. Exit 1 remains only for a run where the report
+     itself cannot be written; interrupted runs keep exit 4 and a second
+     SIGINT is H-60's concern.
+  5. `CARVEX_TEST_WRITE_FAIL_FILE` plus `CARVEX_TEST_WRITE_FAIL_AFTER` inject a
+     deterministic `Write` error after N bytes when the basename or relative
+     path matches. The seam is inert unless both variables are set; it lets
+     the CLI test reproduce a partial stream without a size-limited mount.
+- **Evidence:** the two new `tests/write_durability.rs` cases failed before
+  the fix (exit 1, no report) and pass after it. The fixed release on a 6 MiB
+  tmpfs with `--manifest` exits 3, publishes 122 files, writes a report whose
+  `files` list is byte-for-byte the 122 files on disk, writes `SHA256SUMS`,
+  leaves 0 `*.tmp*` files, and warns `OUTPUT_WRITE_FAILED: ... No space left
+  on device`. The frozen A binary on the same command exits 1 with 122 files
+  and neither report nor manifest. The raw twin and `DeletedImage.e01` keep
+  digest `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (254 files, 10,543,163 B, rc 3). `cargo test --all-features --locked`:
+  294 registered, all non-ignored pass; fmt and clippy clean.
+- **Non-decisions:** a failed output is not retried, truncated or zero-filled;
+  already-published evidence is never removed; `--manifest` remains opt-in;
+  a report that cannot be written still exits 1. The warning code and the
+  test variables are additive, and the success-path bytes are unchanged.
