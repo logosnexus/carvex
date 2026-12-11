@@ -2791,3 +2791,55 @@ decision, and the consequences.
   changed; the one-byte-junk class keeps its pre-H-52 label. The differential
   script is committed as a regression guard, but the gate keeps its existing
   runtime; it can be run manually or in a nightly job. No dependency change.
+
+## D-106. H-55 bounds E01 open-time metadata and makes stored lengths logarithmic (2026-12-11)
+
+- **Context:** H-49's `assign_stored_lengths` found the next section boundary
+  with a linear scan for every chunk, so a hostile table of C entries and S
+  padding descriptors cost O(C x S). `parse_sections` also had no cap on the
+  number of sections or table entries and did not charge any of the
+  `ChunkRef` table to `--max-memory`: a 4.7 MB hostile file with 400k chunks
+  and 40k sections opened in 17.4 s on the H-49 build, and a 4M-chunk file
+  reached 309 MiB RSS while the user may have asked for 16 MiB.
+- **Decision:** three bounds, all additive:
+  1. `assign_stored_lengths` uses `boundaries.partition_point(|b| *b <=
+     chunk.offset)` on the already-sorted boundary list (the `starts`
+     duplicate search was already logarithmic). A unit test compares the
+     binary result with the old linear `find` on 500 seeded boundary sets.
+  2. `ContainerLimits { max_sections, max_bytes, stop }` threads through
+     `OpenOptions` and `E01Image::open_with_limits`. `max_sections` defaults
+     to 2^20 and is exposed as `--max-container-sections` on `scan` and
+     `info` (0 = unlimited). `max_bytes` is the existing `--max-memory` on
+     `scan` and a new `--max-memory` on `info`; 0 = unlimited. The estimate
+     per chunk is 40 B for `ChunkRef` plus 8 B for the sorted `starts` copy,
+     and it is checked before the table entries are read and before
+     `try_reserve_exact`, per segment and across segments. A hard
+     `MAX_EWF_CHUNKS = 2^26` guard (64M chunks = 2 TiB of 32 KiB chunks)
+     stays even when the byte budget is unlimited.
+  3. The stop closure is polled for every section descriptor and every 4,096
+     table entries. `scan` passes SIGINT plus the `--time-budget` deadline;
+     opening time now counts against that budget, so a scan that starts after
+     the deadline stops on its first check instead of receiving a fresh one.
+     `info` passes SIGINT only.
+- **Evidence:** the red ratio test (20k chunks / 2k sections versus 80k / 8k)
+  took 0.689 s -> 11.13 s before the fix (**16.16x**, fails the 6x limit) and
+  17.8 ms -> 75.1 ms after (**4.22x**). `mk_hostile_e01.py OUT 400000 40000`
+  (4.6 MB) now opens in 0.118 s. The 4M-chunk / 40k-section fixture
+  (19.0 MB) fails at `--max-memory 16M` with
+  "E01 chunk table needs 183 MiB (> --max-memory 16.0 MiB)" in 6 ms with
+  0.2 MiB VmHWM, and opens at 1G with 309 MiB VmHWM (within 1G + 16 MiB).
+  `scripts/fuzz.sh 60 fuzz_e01` is green. The VHD/VMware/open-image fuzz
+  corpus output was not committed. Both the raw twin and `DeletedImage.e01`
+  keep digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  with 254 files and 10,543,163 B. `cargo test --all-features --locked`:
+  290 registered, 282 passed, 8 ignored, 0 failed.
+- **Non-decisions:** table checksums, section checksums and acquisition
+  hashes are still not verified (separate integrity work, H-59); container
+  metadata is charged but decoded-chunk caching keeps its existing H-49
+  accounting. The library-level `open_image` keeps an unlimited byte budget
+  (no CLI value to inherit); the CLI always supplies `--max-memory`. A
+  legitimate acquisition whose chunk table exceeds the default 1G budget now
+  needs a larger `--max-memory`; that is the §3.1 rule, and the error names
+  both the need and the limit. No label, score, note, carved byte, frozen
+  threshold or dependency changed.

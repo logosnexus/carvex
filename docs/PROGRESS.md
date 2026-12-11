@@ -3494,3 +3494,45 @@ Residual risk / next: the junk-byte class now has a committed differential
         by the H-52 identity differential. No report key, label, score, note,
         exit code or frozen threshold changed; no dependency change.
 ```
+
+### Part Q H-55 — hostile E01 metadata is bounded and opens linearly (2026-12-11)
+
+```text
+Task: H-55 — assign_stored_lengths scanned the sorted section boundaries
+        linearly for every chunk, so a 4.7 MB hostile table with 400k chunks
+        and 40k sections opened in 17.4 s; parse_sections also had no cap on
+        sections/table entries and charged none of the chunk table to
+        --max-memory (1M chunks 80 MiB, 4M chunks 309 MiB VmHWM).
+Change: src/image/e01.rs — the boundary search uses partition_point on the
+        sorted boundaries; ContainerLimits (max_sections, max_bytes, stop)
+        threads through OpenOptions and E01Image::open_with_limits. The
+        chunk-table estimate (40 B ChunkRef + 8 B starts) is checked before
+        the entries are read and try_reserve_exact, per segment and across
+        segments, with a 2^26-chunk hard cap. The stop closure is polled for
+        every descriptor and every 4,096 table entries. src/cli.rs gains
+        --max-container-sections on scan and info and --max-memory on info;
+        scan passes SIGINT plus the --time-budget deadline (opening now
+        counts against the budget and the remainder is handed to the scan).
+New test: tests/e01_hostile.rs — the 20k/2k versus 80k/8k open ratio, the
+        1M-chunk 16 MiB budget error and 10-section cap, and a latched stop
+        aborting an open; src/image/e01.rs unit test compares partition_point
+        with the old linear find on 500 seeded boundary sets.
+Evidence: red ratio 0.689 s -> 11.13 s = 16.16x on the pre-fix build (limit
+        6x); after the fix 17.8 ms -> 75.1 ms = 4.22x. mk_hostile_e01.py
+        400000 40000 (4.6 MB) opens in 0.118 s. The 4M-chunk/40k-section
+        file (19.0 MB) fails at --max-memory 16M with "E01 chunk table needs
+        183 MiB (> --max-memory 16.0 MiB)" in 6 ms / 0.2 MiB VmHWM and
+        opens at 1G with 309 MiB VmHWM. scripts/fuzz.sh 60 fuzz_e01 green.
+        Raw twin and DeletedImage.e01 both keep digest
+        6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64
+        (254 files, 10,543,163 B). cargo test --all-features --locked:
+        290 registered, 282 passed, 8 ignored, 0 failed; fmt and clippy
+        clean; G9 reports 56 scan options.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h55.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: checksums and acquisition hashes remain unverified
+        (separate integrity work, H-59). Table checks are made before any
+        large allocation, so a hostile declaration cannot reserve memory
+        first. No format, label, score, note, carved byte, frozen threshold
+        or dependency changed.
+```

@@ -14,8 +14,9 @@ use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
 
 pub use crate::image::{
-    open_image, open_image_with_options, FreeStreamSource, InputFormat, OnReadError, OpenOptions,
-    OpenedImage, RegionLog, SourceFile, SourceIdentity, UnreadableRegion, VhdSectorBitmap,
+    open_image, open_image_with_options, ContainerLimits, FreeStreamSource, InputFormat,
+    OnReadError, OpenOptions, OpenedImage, RegionLog, SourceFile, SourceIdentity, UnreadableRegion,
+    VhdSectorBitmap, DEFAULT_MAX_CONTAINER_SECTIONS,
 };
 
 /// A random-access, read-only byte source.
