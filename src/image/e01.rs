@@ -9,13 +9,18 @@
 // H-11: hostile container fields must be handled with checked access.
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{adler32, le_u16, le_u32, le_u64, record_unreadable_detail, OnReadError, RegionLog};
+use super::{
+    adler32, le_u16, le_u32, le_u64, record_unreadable_detail, ContainerLimits, OnReadError,
+    RegionLog,
+};
 use crate::io::{read_exact_at, read_vec_at, ImageSource, RawFile};
-use anyhow::{bail, Context, Result};
+use crate::util::human_size;
+use anyhow::{anyhow, bail, Context, Result};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +37,35 @@ const INFLATE_WINDOW: usize = 64 * 1024;
 const CACHE_BYTES: usize = 256 * 1024;
 /// Hard cap on a declared EWF chunk (H-11).  Real images use 32 KiB or 64 KiB.
 const MAX_EWF_CHUNK: u64 = 64 * 1024 * 1024;
+/// H-55: hard caps on open-time metadata. 2^26 chunks x 32 KiB is a 2 TiB
+/// logical acquisition; a real image with more needs an explicit larger
+/// `--max-container-sections`/`--max-memory`.
+const MAX_EWF_CHUNKS: u64 = 1 << 26;
+
+/// H-55: resident metadata estimated per chunk: the `ChunkRef` plus the
+/// sorted `starts` copy built while assigning stored lengths.
+fn chunk_table_bytes(chunks: u64) -> u64 {
+    chunks.saturating_mul((size_of::<ChunkRef>() + size_of::<u64>()) as u64)
+}
+
+fn check_chunk_budget(projected: u64, limits: &ContainerLimits) -> Result<()> {
+    if projected > MAX_EWF_CHUNKS {
+        bail!("E01 declares {projected} chunks (limit {MAX_EWF_CHUNKS})");
+    }
+    let bytes = chunk_table_bytes(projected);
+    if limits.max_bytes != 0 && bytes > limits.max_bytes {
+        bail!(
+            "E01 chunk table needs {} (> --max-memory {})",
+            human_size(bytes),
+            human_size(limits.max_bytes)
+        );
+    }
+    Ok(())
+}
+
+fn open_stopped(limits: &ContainerLimits) -> bool {
+    limits.stop.as_ref().is_some_and(|stop| stop())
+}
 
 #[derive(Debug, Clone)]
 struct ChunkRef {
@@ -149,10 +183,24 @@ impl E01Image {
         on_read_error: OnReadError,
         unreadable: RegionLog,
     ) -> Result<Self> {
+        Self::open_with_limits(path, on_read_error, unreadable, &ContainerLimits::default())
+    }
+
+    /// Open with container metadata limits (H-55).
+    pub fn open_with_limits(
+        path: &Path,
+        on_read_error: OnReadError,
+        unreadable: RegionLog,
+        limits: &ContainerLimits,
+    ) -> Result<Self> {
         let paths = segment_paths(path)?;
         let mut opened = Vec::with_capacity(paths.len());
+        let mut total_chunks = 0u64;
 
         for (index, p) in paths.iter().enumerate() {
+            if open_stopped(limits) {
+                bail!("opening the EWF image was interrupted");
+            }
             let file = RawFile::open(p)?;
             let header = read_vec_at(&file, 0, 13)?;
             if header.starts_with(LVF_MAGIC) {
@@ -167,7 +215,9 @@ impl E01Image {
                 bail!("'{}' has an unsupported EWF header", p.display());
             }
             let number = le_u16(&header, 9, "EWF segment number")?;
-            let (chunks, chunk_size, media_len) = parse_sections(&file, index)?;
+            let (chunks, chunk_size, media_len) = parse_sections(&file, index, limits)?;
+            total_chunks = total_chunks.saturating_add(chunks.len() as u64);
+            check_chunk_budget(total_chunks, limits)?;
             opened.push((
                 number,
                 index,
@@ -661,7 +711,11 @@ fn inflate_windows(
     }
 }
 
-fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usize, u64)> {
+fn parse_sections(
+    file: &RawFile,
+    segment: usize,
+    limits: &ContainerLimits,
+) -> Result<(Vec<ChunkRef>, usize, u64)> {
     let file_len = file.len();
     let mut pos = 13u64;
     let mut chunks = Vec::new();
@@ -672,6 +726,12 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
     while let Some(descriptor_end) = pos.checked_add(76) {
         if descriptor_end > file_len {
             break;
+        }
+        if limits.max_sections != 0 && boundaries.len() >= limits.max_sections {
+            bail!("E01 declares more than {} sections", limits.max_sections);
+        }
+        if open_stopped(limits) {
+            bail!("opening the EWF image was interrupted");
         }
         boundaries.push(pos);
         let descriptor = read_vec_at(file, pos, 76)?;
@@ -730,6 +790,7 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
                     .checked_add(24)
                     .context("EWF table offset overflow")?;
                 let entries_len = count.checked_mul(4).context("EWF table size overflow")?;
+                check_chunk_budget((chunks.len() as u64).saturating_add(count as u64), limits)?;
                 if entries_offset
                     .checked_add(entries_len as u64)
                     .context("EWF table range overflow")?
@@ -737,8 +798,14 @@ fn parse_sections(file: &RawFile, segment: usize) -> Result<(Vec<ChunkRef>, usiz
                 {
                     bail!("EWF table lies past the end of the segment");
                 }
+                chunks
+                    .try_reserve_exact(count)
+                    .map_err(|_| anyhow!("cannot reserve E01 chunk table"))?;
                 let entries = read_vec_at(file, entries_offset, entries_len)?;
                 for i in 0..count {
+                    if i % 4096 == 0 && open_stopped(limits) {
+                        bail!("opening the EWF image was interrupted");
+                    }
                     let raw = le_u32(&entries, i * 4, "EWF table entry")?;
                     let compressed = (raw & 0x8000_0000) != 0;
                     let relative = u64::from(raw & 0x7fff_ffff);
@@ -793,9 +860,8 @@ fn assign_stored_lengths(chunks: &mut [ChunkRef], boundaries: &mut [u64], file_l
             .into_iter()
             .chain(
                 boundaries
-                    .iter()
-                    .copied()
-                    .find(|boundary| *boundary > chunk.offset),
+                    .get(boundaries.partition_point(|boundary| *boundary <= chunk.offset))
+                    .copied(),
             )
             .min()
             .unwrap_or(file_len);
@@ -935,5 +1001,34 @@ mod tests {
         assert!(!cache.data.contains_key(&0));
         assert!(cache.data.contains_key(&1));
         assert_eq!(cache.bytes, 32 * 1024);
+    }
+    #[test]
+    fn h55_partition_point_matches_linear_boundary_search() {
+        // H-55 replaced a linear `find` per chunk with `partition_point` on
+        // the sorted section boundaries. Keep the two results identical on
+        // seeded boundary/offset sets, including duplicate boundaries.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..500 {
+            let sections = 1 + usize::try_from(next() % 64).unwrap_or(0);
+            let mut boundaries: Vec<u64> = (0..sections).map(|_| next() % 4096).collect();
+            boundaries.sort_unstable();
+            for _ in 0..128 {
+                let offset = next() % 4096;
+                let linear = boundaries
+                    .iter()
+                    .copied()
+                    .find(|boundary| *boundary > offset);
+                let binary = boundaries
+                    .get(boundaries.partition_point(|boundary| *boundary <= offset))
+                    .copied();
+                assert_eq!(binary, linear, "case {case} offset {offset}");
+            }
+        }
     }
 }
