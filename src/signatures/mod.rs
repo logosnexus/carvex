@@ -67,14 +67,14 @@ impl ValidationLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum FileType {
-    /// The `Jpeg` variant of `FileType`.
-    #[value(alias = "jpg")]
+    /// JPEG image data.
+    #[value(alias = "jpg", help = "JPEG image data")]
     Jpeg,
-    /// The `Png` variant of `FileType`.
-    #[value(alias = "png")]
+    /// PNG image data.
+    #[value(alias = "png", help = "PNG image data")]
     Png,
-    /// The `Pdf` variant of `FileType`.
-    #[value(alias = "pdf")]
+    /// PDF document.
+    #[value(alias = "pdf", help = "PDF document")]
     Pdf,
 }
 
@@ -163,11 +163,14 @@ pub const FORMATS: [FormatSpec; 3] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PdfEofMode {
-    /// The `First` variant of `PdfEofMode`.
+    /// Stop at the first `%%EOF` marker.
+    #[value(help = "stop at the first %%EOF marker")]
     First,
-    /// The `Last` variant of `PdfEofMode`.
+    /// Stop at the last `%%EOF` marker.
+    #[value(help = "stop at the last %%EOF marker")]
     Last,
-    /// The `Smart` variant of `PdfEofMode`.
+    /// Choose per revision when the tail is unambiguous (default).
+    #[value(help = "choose per revision when the tail is unambiguous (default)")]
     #[default]
     Smart,
 }

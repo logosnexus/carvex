@@ -294,11 +294,12 @@ collection as soon as `--max-candidates` (default 1,000,000) is exceeded, and
 62,169-output H-42 measurement attributes ≈174 MiB peak RSS to the retained
 descriptors and scanner state without a report. `--max-memory` is not a
 process-RSS cap: carve buffers and B-06 stitch buffers are charged, while
-retained descriptors, JPEG/PDF decoder internals and the JSON report are not
-fully instrumented. H-44 also caps the E01 chunk cache at 256 KiB as well as
-eight chunks, so a 4 MiB-chunk image no longer retains 8 × 4 MiB: the measured
-single-threaded peak fell from 57.7 to 24.9 MiB, while real 32 KiB chunks keep
-the historical 8 × 32 KiB working set and read shape.
+retained descriptors, the E01 chunk table, the per-thread inflate buffers,
+JPEG/PDF decoder internals and the JSON report are not fully instrumented.
+H-44 also caps the E01 chunk cache at 256 KiB as well as eight chunks, so a
+4 MiB-chunk image no longer retains 8 × 4 MiB: the measured single-threaded
+peak fell from 57.7 to 24.9 MiB, while real 32 KiB chunks keep the historical
+8 × 32 KiB working set and read shape.
 
 H-38 made candidate discovery one pass and made output durability explicit. The
 scanner reads each chunk once, counts every plausible header and keeps the
@@ -1249,8 +1250,10 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
 10. **Evidence-source scope (B-04).** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
 11. **Resource-budget scope (R-01/R-02).** `--max-memory` bounds carve buffers,
    retained carved outputs and B-06 stitch buffers; it is not a total
-   process-RSS allocator cap, and JPEG/PDF decoder internals are not fully
-   instrumented. PNG decode validation has an independent expected-size bound,
+   process-RSS allocator cap. The E01 chunk table (40 bytes per chunk), the
+   per-thread inflate buffers (at most 1 MiB each), JPEG/PDF decoder internals
+   and allocator/page-table overhead are not fully charged or instrumented.
+   PNG decode validation has an independent expected-size bound,
    `--max-decode-bytes` (256 MiB default), and streams inflation through a fixed
    64 KiB buffer. Images above that bound are reported as `validation=partial`
    without being inflated. The default benchmark path does not use decode

@@ -3805,3 +3805,30 @@ Residual risk / next: the four sizes still move if flate2's backend changes;
         update. A structural cut can only land with a new default-digest
         decision (D-114).
 ```
+
+### Part Q H-63 — interrupt module moved, enum help and budget scope documented (2026-12-11)
+
+```text
+Task: H-63 — scan.rs is 8.3 k lines, several ValueEnum variants print
+        generated placeholder help, --max-memory's exclusions are undocumented
+        and the toolchain pin is not stated next to the build instructions.
+Change: pure move of the SIGINT state to src/scan/interrupt.rs with
+        scan::Interrupt / scan::install_interrupt_handler re-exports; real
+        #[value(help)] text for FileType, ScanMode and PdfEofMode; README,
+        docs/REPORT.md and the --max-memory help now name the E01 chunk table
+        (40 B/chunk), per-thread inflate buffers (<= 1 MiB each) and allocator
+        overhead as outside the budget; README states the 1.100.0 pin and that
+        reports record the actual compiler. No behaviour or digest change.
+Evidence: scan.rs shrinks by the moved block; test count stays 299; the built
+        binary prints real variant help and no "variant of" placeholders; no
+        test, threshold, baseline, warning code or exit code changed. The
+        remaining H-63 smells (budget/write/repair split, dist history, fuzz
+        corpus, lock churn) are recorded as open follow-ups.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h63.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the move is mechanical, but the other module splits are
+        larger and should land one at a time with the same digest/test-count
+        oracle. No memory is newly charged; charging the E01 table and
+        inflate buffers would change --max-memory accounting and needs its own
+        measured decision.
+```
