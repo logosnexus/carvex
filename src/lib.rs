@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+// Presentation lives in `ui`; nothing else may write to the terminal.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 // H-34 pedantic stage 1: low-risk readability and correctness lints. Numeric
 // casts (stage 2) and API-ergonomics lints (stage 3) are staged separately so
 // each change stays reviewable and no cast needs a blanket `allow`.
@@ -30,5 +32,6 @@ pub mod report;
 /// Scan planning, carving pipeline, post-filtering, and report assembly.
 pub mod scan;
 pub mod signatures;
+pub mod ui;
 /// Shared utility helpers (sizes, hashes, time, formatting).
 pub mod util;

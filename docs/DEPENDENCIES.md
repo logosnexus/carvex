@@ -9,6 +9,8 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | Crate | Version | Purpose | License |
 |---|---:|---|---|
 | `anyhow` | 1.0.104 | Context for errors in the CLI/binary; lib returns `Result` with context | MIT OR Apache-2.0 |
+| `anstream` | 1.0.0 | Colour-aware writer for the terminal UI: strips escape sequences when colour is off, enables VT or translates to the console API on Windows (D-126); already in the tree through clap | MIT OR Apache-2.0 |
+| `anstyle` | 1.0.14 | Style values (colour, bold) rendered by the terminal UI (D-126); already in the tree through clap | MIT OR Apache-2.0 |
 | `clap` (derive) | 4.6.8 | Argument parsing, `--help`, enum values | MIT OR Apache-2.0 |
 | `ctrlc` | 3.5.3 | Cooperative SIGINT/Ctrl-C handler for scans (H-28) | MIT OR Apache-2.0 |
 | `crc32fast` | 1.5.5 | CRC check of each PNG chunk | MIT OR Apache-2.0 |
@@ -20,6 +22,7 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `serde_json` | 1.0.154 | JSON report | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | File/image SHA-256, streaming | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | Temporary spool for stdin images; temporary directories in integration tests | MIT OR Apache-2.0 |
+| `terminal_size` | 0.4.4 | Console width for the status line and tables on Linux and Windows without `unsafe` in CarveX (D-126); the only new package of the UI work | MIT OR Apache-2.0 |
 
 ## Dev dependencies
 
@@ -37,11 +40,11 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 
 ## Transitive
 
-- Runtime: **56 packages** (including `carvex`), counted with
+- Runtime: **57 packages** (including `carvex`), counted with
   `cargo tree --locked -e normal -p carvex --prefix none`; includes the
   clap/anstyle, ctrlc/nix, rayon/crossbeam, sha2/digest, serde,
   flate2/miniz_oxide and jpeg-decoder groups.
-- Root workspace (runtime + dev metadata): 97 packages in
+- Root workspace (runtime + dev metadata): 98 packages in
   `cargo metadata --locked`. The separate `fuzz/` workspace is not included in
   that count.
 - `ctrlc` 3.5.3 is maintained in the `Detegr/rust-ctrlc` repository, declares

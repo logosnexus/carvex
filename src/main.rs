@@ -1,10 +1,15 @@
 //! Command-line entry point for CarveX.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 fn main() {
-    match carvex::cli::run() {
-        Ok(code) => std::process::exit(code),
+    let code = match carvex::cli::run() {
+        Ok(code) => code,
         Err(err) => {
-            eprintln!("error: {err:#}");
-            std::process::exit(1);
+            carvex::ui::fatal(&err);
+            1
         }
-    }
+    };
+    // Let the display thread print everything that is queued before exiting.
+    carvex::ui::shutdown();
+    std::process::exit(code);
 }

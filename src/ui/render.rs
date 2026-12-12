@@ -1,0 +1,404 @@
+//! The renderer: the one thread that writes to the terminal.
+//!
+//! It receives [`Event`]s, appends styled text to a buffer and writes the
+//! buffer once per batch. The in-place status line is redrawn at most ten
+//! times a second with a carriage return and padding (no cursor movement, no
+//! hidden cursor), so there is nothing to restore on any exit path.
+
+use super::status::{self, RateEstimator, StatusView};
+use super::table::TypeRow;
+use super::{lines, term, Counters, Event, Finding, Level, Phase, Settings, Shared};
+use anstream::{AutoStream, StripStream};
+use anstyle::{AnsiColor, Style};
+use std::fs::File;
+use std::io::{self, ErrorKind, Write};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The status line is redrawn at most this often.
+const DRAW_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long to wait for an event when no phase needs redrawing.
+const IDLE_WAIT: Duration = Duration::from_secs(3600);
+
+/// Buffered output is written once it reaches this size.
+const FLUSH_BYTES: usize = 64 * 1024;
+
+/// Width used for tables and truncation when stderr is not a terminal.
+const PIPE_WIDTH: usize = 80;
+
+struct ActivePhase {
+    id: u64,
+    label: &'static str,
+    unit: status::Unit,
+    total: u64,
+    hits_label: Option<&'static str>,
+    probe: Box<dyn Fn() -> Counters + Send>,
+    started: Instant,
+    rate: RateEstimator,
+}
+
+#[derive(PartialEq, Eq)]
+enum Flow {
+    Continue,
+    Stop,
+}
+
+pub(super) struct Renderer {
+    settings: Settings,
+    shared: Arc<Shared>,
+    err: AutoStream<io::Stderr>,
+    err_dead: bool,
+    out_dead: bool,
+    log: Option<StripStream<File>>,
+    buf: String,
+    log_buf: String,
+    phase: Option<ActivePhase>,
+    status_cols: usize,
+    spinner: usize,
+    last_draw: Instant,
+}
+
+fn status_style() -> Style {
+    Style::new().fg_color(Some(AnsiColor::Cyan.into()))
+}
+
+impl Renderer {
+    pub(super) fn new(settings: Settings, shared: Arc<Shared>, log: Option<File>) -> Self {
+        let err = if settings.color {
+            AutoStream::always(io::stderr())
+        } else {
+            AutoStream::never(io::stderr())
+        };
+        let mut renderer = Self {
+            settings,
+            shared,
+            err,
+            err_dead: false,
+            out_dead: false,
+            log: log.map(StripStream::new),
+            buf: String::new(),
+            log_buf: String::new(),
+            phase: None,
+            status_cols: 0,
+            spinner: 0,
+            last_draw: Instant::now(),
+        };
+        renderer.log_header();
+        renderer
+    }
+
+    /// A marker so several runs appended to one log file stay readable.
+    fn log_header(&mut self) {
+        if self.log.is_some() {
+            let now = crate::util::unix_timestamp();
+            self.log_buf.push_str(&format!(
+                "# CarveX v{} log started {}\n",
+                env!("CARGO_PKG_VERSION"),
+                term::date_time(now)
+            ));
+            self.flush();
+        }
+    }
+
+    /// Process events until the queue closes or a shutdown arrives.
+    pub(super) fn run(mut self, rx: &Receiver<Event>) {
+        loop {
+            let wait = if self.phase.is_some() && self.settings.interactive {
+                DRAW_INTERVAL
+            } else {
+                IDLE_WAIT
+            };
+            match rx.recv_timeout(wait) {
+                Ok(event) => {
+                    if self.handle(event) == Flow::Stop {
+                        return;
+                    }
+                    while let Ok(more) = rx.try_recv() {
+                        if self.handle(more) == Flow::Stop {
+                            return;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.tick();
+            self.flush();
+        }
+        self.finish();
+    }
+
+    fn handle(&mut self, event: Event) -> Flow {
+        match event {
+            Event::Log { unix, level, text } => self.log_line(level, unix, &text),
+            Event::Hint(text) => self.hint(&text),
+            Event::Finding(finding) => self.finding(&finding),
+            Event::Banner => self.banner(),
+            Event::Block { title, rows } => self.block(title, &rows),
+            Event::Table(rows) => self.table(&rows),
+            Event::Ending(unix) => self.ending(unix),
+            Event::Data(text) => self.data(&text),
+            Event::PhaseStart(phase) => self.start_phase(phase),
+            Event::PhaseEnd(id) => self.end_phase(id),
+            Event::Shutdown(ack) => {
+                self.finish();
+                let _ = ack.send(());
+                return Flow::Stop;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn width(&self) -> usize {
+        if self.settings.tty {
+            term::terminal_width()
+        } else {
+            PIPE_WIDTH
+        }
+    }
+
+    /// Queue `text` for the terminal and, if `to_log`, for the log file.
+    fn emit(&mut self, text: &str, to_log: bool) {
+        self.emit_split(text, to_log.then_some(text));
+    }
+
+    /// Queue different renderings for the terminal and the log file.
+    fn emit_split(&mut self, terminal: &str, log: Option<&str>) {
+        self.clear_status();
+        self.buf.push_str(terminal);
+        if let Some(text) = log {
+            self.log_buf.push_str(text);
+        }
+        if self.buf.len() >= FLUSH_BYTES || self.log_buf.len() >= FLUSH_BYTES {
+            self.flush();
+        }
+    }
+
+    fn log_line(&mut self, level: Level, unix: u64, text: &str) {
+        let mut line = String::new();
+        lines::log_line(level, unix, text, &mut line);
+        self.emit(&line, true);
+    }
+
+    fn hint(&mut self, text: &str) {
+        let mut line = String::new();
+        lines::hint_line(text, &mut line);
+        self.emit(&line, true);
+    }
+
+    fn finding(&mut self, finding: &Finding) {
+        let limit = self.settings.tty.then(|| self.width());
+        let mut terminal = String::new();
+        lines::finding_line(finding, limit, &mut terminal);
+        if limit.is_none() {
+            self.emit(&terminal, true);
+            return;
+        }
+        let mut full = String::new();
+        lines::finding_line(finding, None, &mut full);
+        self.emit_split(&terminal, Some(&full));
+    }
+
+    fn banner(&mut self) {
+        if !self.settings.banner {
+            return;
+        }
+        let mut text = String::new();
+        lines::banner_block(env!("CARGO_PKG_VERSION"), self.width(), &mut text);
+        self.emit(&text, false);
+    }
+
+    fn block(&mut self, title: &str, rows: &[(String, String)]) {
+        let limit = self.settings.tty.then(|| self.width().saturating_sub(1));
+        let mut terminal = String::new();
+        lines::block(title, rows, limit, &mut terminal);
+        if limit.is_none() {
+            self.emit(&terminal, true);
+            return;
+        }
+        let mut full = String::new();
+        lines::block(title, rows, None, &mut full);
+        self.emit_split(&terminal, Some(&full));
+    }
+
+    fn table(&mut self, rows: &[TypeRow]) {
+        let mut text = String::new();
+        lines::table_block(rows, self.width(), &mut text);
+        self.emit(&text, true);
+    }
+
+    fn ending(&mut self, unix: u64) {
+        let mut text = String::new();
+        lines::ending_line(unix, &mut text);
+        self.emit(&text, true);
+    }
+
+    /// stdout: command output and NDJSON. A closed pipe is not an error; the
+    /// run goes on and only this stream stops.
+    fn data(&mut self, text: &str) {
+        if self.out_dead {
+            return;
+        }
+        self.clear_status();
+        self.flush();
+        let mut stdout = io::stdout().lock();
+        let result = stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.flush());
+        drop(stdout);
+        let Err(error) = result else {
+            return;
+        };
+        self.out_dead = true;
+        if error.kind() != ErrorKind::BrokenPipe {
+            let message =
+                format!("stdout is no longer writable ({error}); output on it stops here");
+            self.log_line(Level::Warn, crate::util::unix_timestamp(), &message);
+        }
+    }
+
+    fn start_phase(&mut self, phase: Phase) {
+        let Phase { id, spec, probe } = phase;
+        self.phase = Some(ActivePhase {
+            id,
+            label: spec.label,
+            unit: spec.unit,
+            total: spec.total,
+            hits_label: spec.hits_label,
+            probe,
+            started: Instant::now(),
+            rate: RateEstimator::new(0.0),
+        });
+        // Draw the first frame on the next tick instead of after a full interval.
+        self.last_draw = Instant::now()
+            .checked_sub(DRAW_INTERVAL)
+            .unwrap_or_else(Instant::now);
+    }
+
+    fn end_phase(&mut self, id: u64) {
+        if self.phase.as_ref().is_some_and(|phase| phase.id == id) {
+            self.phase = None;
+            self.clear_status();
+        }
+    }
+
+    /// Redraw the status line when a phase is active and a frame is due.
+    fn tick(&mut self) {
+        if !self.settings.interactive {
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.last_draw) < DRAW_INTERVAL {
+            return;
+        }
+        let stopping = self.shared.stopping.load(Ordering::SeqCst);
+        let width = term::terminal_width();
+        let spinner = self.spinner.wrapping_add(1);
+        let Some(phase) = self.phase.as_mut() else {
+            return;
+        };
+        let counters = (phase.probe)();
+        let elapsed = now.duration_since(phase.started).as_secs_f64();
+        let rate = phase.rate.update(elapsed, counters.done);
+        let line = status::render_status(
+            &StatusView {
+                label: phase.label,
+                unit: phase.unit,
+                done: counters.done,
+                total: phase.total,
+                rate,
+                hits: phase.hits_label.map(|label| (label, counters.hits)),
+                spinner,
+                stopping,
+            },
+            width,
+        );
+        self.spinner = spinner;
+        self.last_draw = now;
+        self.draw_status(&line);
+    }
+
+    fn draw_status(&mut self, line: &str) {
+        let cols = line.len();
+        self.buf.push('\r');
+        self.buf.push_str(&format!(
+            "{}{line}{}",
+            status_style().render(),
+            status_style().render_reset()
+        ));
+        if self.status_cols > cols {
+            self.buf.push_str(&" ".repeat(self.status_cols - cols));
+        }
+        self.status_cols = self.status_cols.max(cols);
+        self.shared
+            .status_cols
+            .store(self.status_cols, Ordering::SeqCst);
+    }
+
+    /// Blank the status line so the next write starts on a clean row.
+    fn clear_status(&mut self) {
+        if self.status_cols == 0 {
+            return;
+        }
+        self.buf.push('\r');
+        self.buf.push_str(&" ".repeat(self.status_cols));
+        self.buf.push('\r');
+        self.status_cols = 0;
+        self.shared.status_cols.store(0, Ordering::SeqCst);
+    }
+
+    fn flush(&mut self) {
+        if !self.buf.is_empty() {
+            if !self.err_dead {
+                let result = self
+                    .err
+                    .write_all(self.buf.as_bytes())
+                    .and_then(|()| self.err.flush());
+                if result.is_err() {
+                    // A closed stderr is not worth dying for; stop writing to it.
+                    self.err_dead = true;
+                }
+            }
+            self.buf.clear();
+        }
+        if !self.log_buf.is_empty() {
+            if let Some(log) = self.log.as_mut() {
+                let result = log
+                    .write_all(self.log_buf.as_bytes())
+                    .and_then(|()| log.flush());
+                if result.is_err() {
+                    self.log = None;
+                }
+            }
+            self.log_buf.clear();
+        }
+    }
+
+    fn finish(&mut self) {
+        self.phase = None;
+        self.clear_status();
+        self.flush();
+    }
+}
+
+/// Print one log line from the calling thread, without the renderer: clear
+/// `status_cols` columns of status line, then write the line to stderr.
+pub(super) fn write_urgent(color: bool, status_cols: usize, level: Level, unix: u64, text: &str) {
+    let mut line = String::new();
+    if status_cols > 0 {
+        line.push('\r');
+        line.push_str(&" ".repeat(status_cols));
+        line.push('\r');
+    }
+    lines::log_line(level, unix, text, &mut line);
+    let mut stream = if color {
+        AutoStream::always(io::stderr())
+    } else {
+        AutoStream::never(io::stderr())
+    };
+    let _ = stream.write_all(line.as_bytes());
+    let _ = stream.flush();
+}

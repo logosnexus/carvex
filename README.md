@@ -128,56 +128,77 @@ Main options:
 | `--max-stdin-bytes <MAX_STDIN_BYTES>` | `0` | Maximum bytes spooled from stdin (0 = unlimited) |
 | `--vhd-sector-bitmap <VHD_SECTOR_BITMAP>` | `ignore` | Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15) |
 | `--spool-dir <SPOOL_DIR>` | `off` | Directory for the stdin spool file |
-| `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
-| `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf |
 | `--mode <MODE>` | `auto` | Space to scan: auto, unallocated, raw, allocated |
+| `--partition <PARTITION>` | `all` | Select partitions: 'all' (default), 'largest' (historical) or a 1-based number |
+| `--offset <OFFSET>` | `off` | Force the volume boot-sector offset (bytes, suffix K/M/G allowed) |
+| `--include-gaps` | `on` | Scan image regions outside every supported volume (gaps and partitions without a supported filesystem); on by default |
+| `--no-gaps` | `off` | Restore the historical behaviour: do not scan gaps or unsupported partitions (use with `--partition largest`) |
+| `--no-fs` | `off` | Skip filesystem detection (raw scanning only) |
+| `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
+| `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf |
+| `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
 | `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |
-| `--max-truncated-size <MAX_TRUNCATED_SIZE>` | `16M` | Maximum size of a truncated file written without --repair (0 = unlimited) |
-| `--max-memory <MAX_MEMORY>` | `1G` | Maximum concurrent working memory for carve, join and write buffers; carved output is streamed from the source, not retained in RAM. The E01 chunk table (checked against this value when the image opens) and per-thread inflate buffers are not part of that pool: it is not a total-RSS cap |
-| `--max-container-sections <MAX_CONTAINER_SECTIONS>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
-| `--max-validator-memory <MAX_VALIDATOR_MEMORY>` | `268435456` | Maximum working memory for one decode validator (0 = default) (alias: `--max-decode-bytes`) |
-| `--max-candidates <MAX_CANDIDATES>` | `1000000` | Deterministic limit on header candidates evaluated (0 = default limit) |
-| `--max-work-per-candidate <MAX_WORK_PER_CANDIDATE>` | `268435456` | Deterministic analyzer + validator byte budget for one candidate (0 = unlimited) |
-| `--max-output <MAX_OUTPUT>` | `4G` | Cap on bytes written by one scan (0 = unlimited) |
-| `--time-budget <TIME_BUDGET>` | `0` | Overall scan wall-clock budget in seconds (0 = unlimited); stops with a partial report |
-| `--chunk-size <CHUNK_SIZE>` | `4M` | Read chunk size for parallel scanning |
-| `--threads <THREADS>` | `0` | Worker threads (0 = number of CPUs) |
 | `--min-score <MIN_SCORE>` | `50` | Minimum structural validation score (0-100) |
+| `--max-truncated-size <MAX_TRUNCATED_SIZE>` | `16M` | Maximum size of a truncated file written without --repair (0 = unlimited) |
+| `--pdf-eof <PDF_EOF>` | `smart` | PDF %%EOF selection strategy |
+| `--align <ALIGN>` | `none` | Candidate alignment: none (historical), auto, cluster, sector |
 | `--repair` | `off` | Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial |
 | `--repair-rescore` | `off` | With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79) |
 | `--no-repair-rescore` | `off` | With --repair, keep the carved-prefix score for --min-score (legacy pre-Q13 behavior) |
 | `--complete-only` | `off` | Only write files whose footer was found, not verified (see validity) |
 | `--verified-only` | `off` | Only write files whose authoritative validity is verified |
-| `--pdf-eof <PDF_EOF>` | `smart` | PDF %%EOF selection strategy |
 | `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256; identical B-06 joins are always collapsed (L5) |
 | `--keep-nested` | `off` | Keep images/PDFs embedded inside a complete carved container |
-| `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
-| `--align <ALIGN>` | `none` | Candidate alignment: none (historical), auto, cluster, sector |
-| `--sync <SYNC>` | `batch` | Output durability: each (flush every file), batch, or none |
-| `--force` | `off` | Allow writing into a non-empty output directory |
-| `--manifest` | `off` | Write SHA256SUMS for the carved files |
-| `--partition <PARTITION>` | `all` | Select partitions: 'all' (default), 'largest' (historical) or a 1-based number |
-| `--include-gaps` | `on` | Scan image regions outside every supported volume (gaps and partitions without a supported filesystem); on by default |
-| `--no-gaps` | `off` | Restore the historical behaviour: do not scan gaps or unsupported partitions (use with `--partition largest`) |
-| `--max-regions <MAX_REGIONS>` | `4096` | Maximum detailed `regions[]` rows before adjacent rows of the same scanned state are summarised (0 = unlimited; H-27) |
 | `--fragment-recovery` | `off` | Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps) Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32. PNG chunk-CRC gaps require both --fragment-recovery and --validate decode; with --fragment-recovery alone those gaps are not joined. A unique CRC match is still checked by deep decode validation; ambiguous joins are suspect |
 | `--max-gap <MAX_GAP>` | `16` | Maximum gap between joined fragments, in clusters (B-06) |
 | `--max-frag-candidates <MAX_FRAG_CANDIDATES>` | `1024` | Maximum candidate joins evaluated by B-06 |
 | `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
 | `--metadata` | `off` | H-28/H-29: recover deleted FAT32 directory entries and NTFS MFT records. Requires filesystem detection and at least one selected volume |
-| `--offset <OFFSET>` | `off` | Force the volume boot-sector offset (bytes, suffix K/M/G allowed) |
-| `--no-fs` | `off` | Skip filesystem detection (raw scanning only) |
-| `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
-| `--case-id <CASE_ID>` | `off` | Case identifier stored in the report |
-| `--examiner <EXAMINER>` | `off` | Examiner name stored in the report |
+| `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
+| `--force` | `off` | Allow writing into a non-empty output directory |
+| `--manifest` | `off` | Write SHA256SUMS for the carved files |
 | `--json-report <JSON_REPORT>` | `off` | Write a machine-readable JSON report (schema 1 or 2) |
 | `--csv-report <CSV_REPORT>` | `off` | Write a CSV report |
 | `--report-schema <REPORT_SCHEMA>` | `2` | JSON report schema: 2 (current) or 1 (legacy shape) |
-| `--quiet` | `off` | Suppress progress and summary output |
-| `--verbose` | `off` | Print every candidate/rejection decision |
+| `--max-output <MAX_OUTPUT>` | `4G` | Cap on bytes written by one scan (0 = unlimited) |
+| `--sync <SYNC>` | `batch` | Output durability: each (flush every file), batch, or none |
+| `--max-regions <MAX_REGIONS>` | `4096` | Maximum detailed `regions[]` rows before adjacent rows of the same scanned state are summarised (0 = unlimited; H-27) |
+| `--case-id <CASE_ID>` | `off` | Case identifier stored in the report |
+| `--examiner <EXAMINER>` | `off` | Examiner name stored in the report |
+| `--color <COLOR>` | `auto` | When to use colour: auto, always or never (`NO_COLOR` is honoured) |
+| `--no-color` | `off` | Never use colour (same as --color never) |
+| `--quiet` | `off` | Print only findings, warnings and errors |
+| `--verbose` | `off` | More detail: -v lists rejected candidates, -vv adds offsets and signature matches |
+| `--debug` | `off` | Show full error chains and backtraces (implies -vv) |
+| `--no-banner` | `off` | Do not print the logo, tagline and disclaimer |
+| `--json` | `off` | Print one JSON object per finding on stdout (NDJSON); the display stays on stderr |
+| `--log-file <PATH>` | `off` | Append a plain-text copy of the run (no colour) to this file |
+| `--threads <THREADS>` | `0` | Worker threads (0 = number of CPUs) |
+| `--chunk-size <CHUNK_SIZE>` | `4M` | Read chunk size for parallel scanning |
+| `--time-budget <TIME_BUDGET>` | `0` | Overall scan wall-clock budget in seconds (0 = unlimited); stops with a partial report |
+| `--max-memory <MAX_MEMORY>` | `1G` | Maximum concurrent working memory for carve, join and write buffers; carved output is streamed from the source, not retained in RAM. The E01 chunk table (checked against this value when the image opens) and per-thread inflate buffers are not part of that pool: it is not a total-RSS cap |
+| `--max-candidates <MAX_CANDIDATES>` | `1000000` | Deterministic limit on header candidates evaluated (0 = default limit) |
+| `--max-work-per-candidate <MAX_WORK_PER_CANDIDATE>` | `268435456` | Deterministic analyzer + validator byte budget for one candidate (0 = unlimited) |
+| `--max-validator-memory <MAX_VALIDATOR_MEMORY>` | `268435456` | Maximum working memory for one decode validator (0 = default) (alias: `--max-decode-bytes`) |
+| `--max-container-sections <MAX_CONTAINER_SECTIONS>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
 <!-- END GENERATED SCAN FLAG TABLE -->
+
+### Terminal output
+
+On a terminal `carvex scan` shows a banner, a run-configuration block,
+timestamped log lines (UTC), one live status line (bytes, percent, rate, ETA,
+candidates), a `[+]` line for each carved file, a results table by file type
+and a footer ending with `ending @ HH:MM:SS`. Everything meant for people goes
+to **stderr**; **stdout** stays free for `--json` (one JSON object per finding)
+and for `info` and `signatures`. In a pipe or a file there is no banner, colour
+or status line. `--color auto|always|never`, `--no-color` (and `NO_COLOR`),
+`--no-banner`, `-q`, `-v`/`-vv`, `--debug` and `--log-file PATH` change what is
+shown; none of them changes what is carved, the reports or the exit status.
+A run stopped by Ctrl+C (exit 4) still prints its partial summary. The layout,
+log levels, flags and the logo are described in [`docs/UI.md`](docs/UI.md)
+(D-126).
 
 ### Evidence image sources
 
@@ -593,7 +614,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 326 tests (99 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 6 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 403 tests (154 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 6 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

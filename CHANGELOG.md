@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Terminal UI redesign (D-126, `docs/UI.md`): `carvex scan` now shows a banner
+  (terminal only), an aligned run-configuration block, `[HH:MM:SS] [*]` log
+  lines, one in-place status line (bytes, percent, rate, ETA, candidates), a
+  `[+]` line per carved file, a results table by file type and a footer ending
+  with `ending @ HH:MM:SS`. New options: `--no-banner`, `--json` (NDJSON, one
+  object per finding on stdout), `--log-file PATH` (plain text, appended),
+  `-vv`, and the global `--color auto|always|never`, `--no-color` and `--debug`;
+  `NO_COLOR`, `CLICOLOR=0` and `TERM=dumb` are honoured. `--help` is grouped
+  into Input, Detection, Output, Display and Misc and ends with examples. A
+  fatal error is one `[ERROR]` line plus a `hint:` line. Everything for people
+  goes to stderr; the engine, the carved files, the reports and the exit
+  statuses are unchanged (24 of 24 `ab_bench.py --matrix` rows identical).
+  Dependencies: `anstream` and `anstyle` become direct (already in the tree),
+  `terminal_size` is the one new package.
 - H-62 (Part Q): schema-2 reports now include
   `tool_info.inflate_backend` (`miniz_oxide 0.9.1 (flate2 1.1.11)`, read from
   `Cargo.lock` at build time) and a unit test pins the current decoder's cut
@@ -301,6 +315,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Terminal UI (D-126): the scan summary and the "JSON report:" / "CSV report:"
+  lines moved from stdout to stderr, so stdout carries only command output and
+  `--json`; `-q` now means findings, warnings and errors (warnings stay, exit
+  status 3 depends on them); a `[+]` line is printed for every carved file at
+  every verbosity instead of the first 20, in a new format (type, offset in
+  hex and decimal, size, validity, name; the score stays in the reports);
+  `-v` lists rejected candidates as `[-]` lines and is a counting flag (`-vv`
+  adds offsets and signature matches); a fatal error is
+  `[HH:MM:SS] [ERROR] <message>` plus `hint:` instead of `error: <message>`;
+  the one-line `CarveX x | image ... | mode ...` header is replaced by the
+  configuration block (its first row is `Version`); the summary gains a first
+  `Status` row (`finished`, `incomplete` or `interrupted`), its `Filtered` row
+  lists only the filters that removed something, and the results table headers
+  read `STRUCT` and `SIZE` and end with a total row. Update scripts that read
+  the old stdout summary or the old `[+]` fields.
 - H-63 (Part Q): the SIGINT state moved verbatim to `src/scan/interrupt.rs`
   (re-exported as `scan::Interrupt` / `scan::install_interrupt_handler`), the
   `FileType`, `ScanMode` and `PdfEofMode` variants now have real `--help`

@@ -3588,3 +3588,131 @@ decision, and the consequences.
   split raw and a stdin spool run to the end of the open once started (the
   third-SIGINT escape of D-122 still ends them). Teaching them to poll would be
   a separate change with its own cost model.
+
+## D-126. Terminal UI redesign: one presentation layer, no engine change (2026-12-12)
+
+- **Context:** the console output was `println!`/`eprintln!` calls spread over
+  `cli.rs`, `scan.rs`, `fs` and `signatures`, two progress-printer threads that
+  wrote `\r` frames over each other's text, and a first-20 cap on the `[+]`
+  lines. A request asked for the look of sqlmap, nmap and ffuf: banner,
+  aligned run configuration, timestamped log lines, one in-place status line,
+  a `[+]` line per finding, a results table and a footer, with the engine,
+  the report files and the exit status untouched.
+- **Decision:** everything the terminal shows lives in `src/ui/` (see
+  `docs/UI.md`). One renderer thread owns both streams; callers send events
+  and the scan only increments atomics, which the renderer samples about ten
+  times a second. `lib.rs` and `main.rs` deny `clippy::print_stdout` and
+  `print_stderr`, and `scripts/gate.sh` fails on a direct `io::stdout()` or
+  `io::stderr()` outside `src/ui/`. Choices that changed visible behaviour,
+  each listed so none is silent:
+  1. **Streams.** The human display (banner, log, status, tables, footer) is
+     stderr; stdout is command output and `--json`. The scan summary and the
+     "JSON report:" / "CSV report:" lines moved from stdout to stderr; a grep of
+     tests, scripts, bench and docs found nothing reading them from stdout.
+  2. **`-q` keeps warnings.** `-q` is findings, warnings and errors, because
+     exit status 3 and `scripts/review_repro.py` (`warning[CODE]`) depend on the
+     warning lines; every other line is hidden. `-v` still lists rejected
+     candidates (now `[-]` lines) and `-vv`/`--debug` add signature matches.
+  3. **Findings.** One `[+] ` line at column 0 per published file at every
+     verbosity, emitted where the file is renamed into place, plus a catch-up
+     for free-stream and metadata rows at the end, so the lines equal the
+     report. The old cap (`idx < 20`, from the benchmark-protocol commit
+     `cbee72d`, no recorded reason) is gone; `tests/cli_contract.rs` still
+     counts exactly three `[+] ` lines with `--verbose`. The format changed
+     from `[+] PNG  offset=4096 size=2678 score=100 structural (content not
+     checked) name` to `[+] PNG   0x00001000 (4096)  2.62 KiB  structural  name`
+     (type, offset in hex and decimal, human size, validity class, name); the
+     score is no longer on the line and stays in the reports and `--json`.
+     Nothing in the repository parsed the old fields.
+  4. **Header, clock and footer.** The one-line header (`CarveX 0.3.1 | image
+     ... | types ... | mode ...`) is replaced by the banner (terminal only) and
+     the configuration block, whose first row `Version` keeps the version in
+     plain output. Log lines carry the UTC time (`[HH:MM:SS]`; the
+     `Started` row and the footer say UTC). The summary is a block: the old
+     `Scanned` and `Throughput:` lines are one `Scanned` row with the rate; a
+     new first `Status` row reads `finished`, `incomplete: evidence may be
+     missing (see the warnings)` (any warning that sets exit status 3) or
+     `interrupted (Ctrl+C): the report is partial`; the `Filtered` row lists
+     only the filters that removed something (the old line printed all seven
+     counters, zeros included, and still appears only when one is non-zero);
+     the results table headers read `STRUCT` and `SIZE` (were `STRUCTURAL` and
+     `BYTES`) and end with a total row; the footer ends with `[*] ending @
+     HH:MM:SS UTC /date/`.
+  5. **Errors.** A fatal error is `[HH:MM:SS] [ERROR] <message>` plus a
+     `hint:` line from a small table (`src/ui/hint.rs`); the text of the message
+     is unchanged, only the `error: ` prefix is gone (nothing matched it).
+     Backtraces and cause chains need `--debug`.
+  6. **Progress.** `Progress` gains two display-only counters, `hits` and
+     `live` (bytes of finished chunk reads, one relaxed add per chunk). `done`
+     and its crediting rules are untouched, so `bytes_scanned` is the same;
+     `live` exists because `done` is credited once per 64-task batch and a
+     250 MiB image showed 0 % until the end. The two printer threads and their
+     `stop` flag are removed.
+  7. **Signals.** The first SIGINT still prints nothing (the existing test pins
+     it) and now only marks the status line `(stopping)`. The second and third
+     notices (asserted by `tests/sigint_escape.rs`) are written directly from
+     the signal thread through `ui::urgent`, so the exit-130 path never waits
+     for the renderer. Exit statuses are unchanged.
+  8. **Closed pipes.** A write error on a stream stops output on that stream
+     only (silently for `BrokenPipe`); the scan finishes and the exit status is
+     the scan's.
+  9. **Flags (all additive).** `--no-banner`, `--json` (NDJSON built from the
+     final `files[]`), `--log-file` (append, plain text), `-vv`/`--debug`,
+     `--color`, `--no-color` (the last three global). `-v` became a counting
+     flag; `--quiet` and `--verbose` conflict. `--help` is grouped; `-h`/`-V`
+     are declared by hand so they sit under "Misc" (`mut_arg("help")` panics in
+     clap 4.6 because the flag is created lazily), `Cli::command().debug_assert()`
+     is a unit test, and `bench/render_docs.py` accepts `-v, --verbose...`.
+  10. **Table.** Five validity columns, not "validated/corrupted": collapsing
+      them would call structural output validated, which the project rule and
+      `tests/validity_model.rs` forbid. The legend keeps "content not checked".
+  11. **ASCII only.** No box-drawing or braille variant: telling a UTF-8 console
+      from a legacy one on Windows needs an unsafe Win32 call (or one more
+      dependency), and ASCII is identical everywhere.
+- **Dependencies:** `anstream` and `anstyle` become direct (already in the tree
+  through clap, no new package); `terminal_size` 0.4.4 is the one new package,
+  the safe way to read the console width on Linux and Windows without `unsafe`
+  in this crate. Runtime packages 56 to 57, workspace 97 to 98. The separate
+  `fuzz/Cargo.lock` builds `carvex` by path, so it was regenerated too: +13
+  lines (the three direct dependencies and `terminal_size`), no other version
+  moved, `cargo metadata --locked` passes and `cargo check --locked --bins` of
+  the fuzz targets is clean (`cargo fuzz` itself is not installed here).
+- **Rejected:** `indicatif` (its own draw thread and a hot `inc` call per
+  update, plus its dependency tree, for one line of text); `comfy-table` (a
+  hundred-line ASCII table is enough and keeps the legend and widths under our
+  tests); `crossterm`/`ratatui` (a full-screen model, hide-cursor and raw-mode
+  state to restore on every exit path); keeping the first-20 cap; printing the
+  summary on stdout.
+- **Evidence:** `scripts/gate.sh` is green on the working tree: 401 passed,
+  0 failed, 2 ignored (326 to 403 registered tests), no existing test edited.
+  New: `tests/ui_output.rs` (22) and 55 unit tests under `ui::` and
+  `cli::display_flag_tests`, including pseudo-terminal runs at 60 and 80
+  columns, a status line replayed through a carriage-return model,
+  `NO_COLOR`/`TERM=dumb`/`-q` on a terminal, a closed stdout and a SIGINT
+  mid-scan. `bench/perf/ab_bench.py --matrix` against a binary built from
+  `280b1c2` reports 24 of 24 rows identical (default digest `6b40d716...`,
+  254 files). A second A/B of 19 option sets over a FAT32, an NTFS and the E01
+  image is identical in exit status, tree digest, file count, leftover
+  temporaries and stripped report (the `--free-stream` warning embeds the random
+  temporary output path, which the comparison masks), with one `[+]` line per
+  report file and nothing on the new binary's stdout. `--time-budget 1` exits 3
+  and one SIGINT exits 4 on both binaries, with the same warning codes
+  (`TIME_LIMIT`, `INTERRUPTED`). Interleaved timing, same machine: 9 runs on
+  the E01 image 0.436 s (baseline) versus 0.426 s (new) median, 15 runs on a
+  64 MiB random image 0.031 s versus 0.031 s, same report and digest. The
+  gate's non-strict `rand64m` row printed `1.210x` against its frozen 30 ms
+  baseline, the tiny-median effect D-95 already records (the A/B above shows no
+  difference). Clippy `-D warnings` is clean for the host,
+  `x86_64-pc-windows-gnu` and `x86_64-apple-darwin`; `cargo check` passes for
+  `x86_64-unknown-linux-musl` and `cargo +1.85 check --locked` (MSRV) passes.
+  The A10 advisory cast count is unchanged at 225: the float-to-integer
+  conversions in `ui::status` go through `Duration` and integer arithmetic
+  instead of `as`. Skipped in the gate because the tools are not installed:
+  actionlint, cargo-deny, cargo-audit, coverage and the fuzz smoke; `check_dist`
+  skips because the committed `dist/` predates this work (as before).
+- **Known limits:** the Windows console path (VT enable, wincon fallback) was
+  compiled and linted but not run; a real terminal resize while a scan runs
+  was not exercised; the log lines are not wrapped (a long warning wraps in the
+  terminal, and stays one line in the log file); `-vv` signature-match lines are
+  printed after the scan sorts its candidates, not as the parallel loop finds
+  them.

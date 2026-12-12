@@ -14,9 +14,11 @@ use crate::scan::{
     DEFAULT_MAX_WORK_PER_CANDIDATE, SCHEMA_VERSION,
 };
 use crate::signatures::{FileType, PdfEofMode, ValidationMode, DEFAULT_MAX_VALIDATOR_MEMORY};
+use crate::ui;
 use crate::util::{human_size, parse_size, Extent};
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::builder::styling::{AnsiColor, Effects, Styles};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,16 +37,58 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 It combines signature carving (header/footer) with structural validation and,\n\
 for FAT32/NTFS, restricts scanning to unallocated clusters reported by the\n\
 filesystem allocation metadata (FAT or $Bitmap).",
-    after_help = "EXAMPLES:\n  \
+    override_usage = "carvex [OPTIONS] <COMMAND>",
+    styles = HELP_STYLES,
+    disable_help_flag = true,
+    disable_version_flag = true,
+    after_help = "Examples:\n  \
 carvex info disk.img\n  \
-carvex scan disk.img -o recovered --mode unallocated --repair\n  \
-carvex scan disk.img -o raw-out --mode raw --types jpg,png,pdf --json-report report.json\n  \
-carvex scan disk.img -o out --partition 1 --verbose\n\n\
-Note: always work on a forensic copy; CarveX opens the image read-only."
+carvex scan disk.img -o recovered\n  \
+carvex scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
+carvex scan disk.img -o out --partition 1 -vv --log-file run.log\n\n\
+Run 'carvex scan --help' for every option, grouped by Input, Detection, Output, Display and Misc.\n\
+Always work on a forensic copy; CarveX opens the image read-only."
 )]
 struct Cli {
+    #[command(flatten)]
+    display: DisplayArgs,
+    #[command(flatten)]
+    general: GeneralArgs,
     #[command(subcommand)]
     command: Command,
+}
+
+/// `-h` and `-V`, declared here so they sit under "Misc" with the other
+/// general flags instead of alone under clap's default "Options".
+#[derive(Args)]
+struct GeneralArgs {
+    /// Print help (see more with '--help')
+    #[arg(short = 'h', long = "help", action = clap::ArgAction::Help, global = true, help_heading = "Misc", display_order = 590)]
+    help: Option<bool>,
+    /// Print version
+    #[arg(short = 'V', long = "version", action = clap::ArgAction::Version, help_heading = "Misc", display_order = 580)]
+    version: Option<bool>,
+}
+
+/// Colours for `--help` (clap prints help before the UI is initialised).
+const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+    .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+    .literal(AnsiColor::Green.on_default().effects(Effects::BOLD))
+    .placeholder(AnsiColor::Cyan.on_default());
+
+/// Display options that apply to every command.
+#[derive(Args)]
+struct DisplayArgs {
+    /// When to use colour: auto, always or never (`NO_COLOR` is honoured)
+    #[arg(long, value_enum, default_value_t = ui::ColorMode::Auto, global = true, help_heading = "Display", display_order = 400)]
+    color: ui::ColorMode,
+    /// Never use colour (same as --color never)
+    #[arg(long, global = true, help_heading = "Display", display_order = 410)]
+    no_color: bool,
+    /// Show full error chains and backtraces (implies -vv)
+    #[arg(long, global = true, help_heading = "Display", display_order = 440)]
+    debug: bool,
 }
 
 #[derive(Subcommand)]
@@ -57,195 +101,280 @@ enum Command {
     /// Scan an image and write carved files plus a report
     Scan(ScanArgs),
     /// Show built-in signatures and validators
+    #[command(disable_help_flag = true)]
     Signatures,
 }
 
 #[derive(Parser)]
+#[command(
+    override_usage = "carvex info <IMAGE> [OPTIONS]",
+    disable_help_flag = true
+)]
 struct InfoArgs {
     /// Disk image or volume image (`-` reads stdin)
+    #[arg(help_heading = "Input", display_order = 100)]
     image: PathBuf,
     /// Image container: auto, raw, split, e01, vhd, vmdk or stdin
-    #[arg(long, value_enum, default_value_t = InputFormat::Auto)]
+    #[arg(help_heading = "Input", display_order = 110, long, value_enum, default_value_t = InputFormat::Auto)]
     input_format: InputFormat,
     /// Allow VMDK extents outside the descriptor directory (unsafe)
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 120, long)]
     allow_external_extents: bool,
     /// What to do when a byte range cannot be read (default: zero-fill)
-    #[arg(long, value_enum, default_value_t = OnReadError::ZeroFill)]
+    #[arg(help_heading = "Input", display_order = 130, long, value_enum, default_value_t = OnReadError::ZeroFill)]
     on_read_error: OnReadError,
     /// Maximum bytes spooled from stdin (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value = "0")]
+    #[arg(help_heading = "Input", display_order = 140, long, value_parser = parse_size, default_value = "0")]
     max_stdin_bytes: u64,
     /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
-    #[arg(long, value_enum, default_value = "ignore")]
+    #[arg(
+        help_heading = "Input",
+        display_order = 150,
+        long,
+        value_enum,
+        default_value = "ignore"
+    )]
     vhd_sector_bitmap: VhdSectorBitmap,
     /// Directory for the stdin spool file
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 160, long)]
     spool_dir: Option<PathBuf>,
     /// Maximum container metadata memory (default: 1G)
-    #[arg(long, value_parser = parse_size, default_value = "1G")]
+    #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, default_value = "1G")]
     max_memory: u64,
     /// Maximum sections in one container segment (0 = unlimited)
-    #[arg(long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
+    #[arg(help_heading = "Input", display_order = 200, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
     max_container_sections: usize,
     /// Select a 1-based MBR slot / GPT partition number
-    #[arg(long, conflicts_with = "offset")]
+    #[arg(
+        help_heading = "Input",
+        display_order = 170,
+        long,
+        conflicts_with = "offset"
+    )]
     partition: Option<usize>,
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
-    #[arg(long, value_parser = parse_size, conflicts_with = "partition")]
+    #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
     /// Print machine-readable JSON
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 300, long)]
     json: bool,
 }
 
 #[derive(Parser)]
 #[command(
+    override_usage = "carvex scan <IMAGE> -o <DIR> [OPTIONS]",
+    disable_help_flag = true,
     after_help = "NOTE: PDF '--validate decode' verifies the object graph, xref and page \
-tree; page content is not rendered. Its validity_reason is decoded_object_graph."
+tree; page content is not rendered. Its validity_reason is decoded_object_graph.\n\n\
+Examples:\n  \
+carvex scan disk.img -o recovered\n  \
+carvex scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
+carvex scan evidence.E01 -o recovered --types jpg,pdf --min-size 4K --log-file run.log\n  \
+carvex scan disk.img -o recovered --json -q > findings.ndjson"
 )]
 struct ScanArgs {
     /// Disk image or volume image (`-` reads stdin; never modified)
+    #[arg(help_heading = "Input", display_order = 100)]
     image: PathBuf,
     /// Image container: auto, raw, split, e01, vhd, vmdk or stdin
-    #[arg(long, value_enum, default_value_t = InputFormat::Auto)]
+    #[arg(help_heading = "Input", display_order = 110, long, value_enum, default_value_t = InputFormat::Auto)]
     input_format: InputFormat,
     /// Allow VMDK extents outside the descriptor directory (unsafe)
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 120, long)]
     allow_external_extents: bool,
     /// What to do when a byte range cannot be read (default: zero-fill)
-    #[arg(long, value_enum, default_value_t = OnReadError::ZeroFill)]
+    #[arg(help_heading = "Input", display_order = 130, long, value_enum, default_value_t = OnReadError::ZeroFill)]
     on_read_error: OnReadError,
     /// Maximum bytes spooled from stdin (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value = "0")]
+    #[arg(help_heading = "Input", display_order = 140, long, value_parser = parse_size, default_value = "0")]
     max_stdin_bytes: u64,
     /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
-    #[arg(long, value_enum, default_value = "ignore")]
+    #[arg(
+        help_heading = "Input",
+        display_order = 150,
+        long,
+        value_enum,
+        default_value = "ignore"
+    )]
     vhd_sector_bitmap: VhdSectorBitmap,
     /// Directory for the stdin spool file
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 160, long)]
     spool_dir: Option<PathBuf>,
-    /// Output directory for carved files (must be empty unless --force)
-    #[arg(short, long)]
-    output: PathBuf,
     /// Comma-separated types: jpeg,jpg,png,pdf
     #[arg(
+        help_heading = "Detection",
+        display_order = 200,
         short = 't',
         long = "types",
         value_delimiter = ',',
         default_value = "jpeg,png,pdf"
     )]
     types: Vec<FileType>,
+    /// Output directory for carved files (must be empty unless --force)
+    #[arg(help_heading = "Output", display_order = 300, short, long)]
+    output: PathBuf,
     /// Space to scan: auto, unallocated, raw, allocated
-    #[arg(long, value_enum, default_value_t = ScanMode::Auto)]
+    #[arg(help_heading = "Input", display_order = 170, long, value_enum, default_value_t = ScanMode::Auto)]
     mode: ScanMode,
     /// Minimum carved file size (bytes, suffix K/M/G allowed)
-    #[arg(long, value_parser = parse_size, default_value = "256")]
+    #[arg(help_heading = "Detection", display_order = 220, long, value_parser = parse_size, default_value = "256")]
     min_size: u64,
     /// Maximum bytes to inspect after a header before giving up
-    #[arg(long, value_parser = parse_size, default_value = "64M")]
+    #[arg(help_heading = "Detection", display_order = 230, long, value_parser = parse_size, default_value = "64M")]
     max_size: u64,
     /// Maximum size of a truncated file written without --repair (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value = "16M")]
+    #[arg(help_heading = "Detection", display_order = 250, long, value_parser = parse_size, default_value = "16M")]
     max_truncated_size: u64,
+    /// Print only findings, warnings and errors
+    #[arg(
+        help_heading = "Display",
+        display_order = 420,
+        short = 'q',
+        long,
+        conflicts_with = "verbose"
+    )]
+    quiet: bool,
+    /// More detail: -v lists rejected candidates, -vv adds offsets and signature matches
+    #[arg(help_heading = "Display", display_order = 430, short = 'v', long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// Do not print the logo, tagline and disclaimer
+    #[arg(help_heading = "Display", display_order = 450, long)]
+    no_banner: bool,
+    /// Print one JSON object per finding on stdout (NDJSON); the display stays on stderr
+    #[arg(help_heading = "Display", display_order = 460, long)]
+    json: bool,
+    /// Append a plain-text copy of the run (no colour) to this file
+    #[arg(
+        help_heading = "Display",
+        display_order = 470,
+        long,
+        value_name = "PATH"
+    )]
+    log_file: Option<PathBuf>,
     /// Maximum concurrent working memory for carve, join and write buffers;
     /// carved output is streamed from the source, not retained in RAM. The
     /// E01 chunk table (checked against this value when the image opens) and
     /// per-thread inflate buffers are not part of that pool: it is not a
     /// total-RSS cap.
-    #[arg(long, value_parser = parse_size, default_value = "1G")]
+    #[arg(help_heading = "Misc", display_order = 530, long, value_parser = parse_size, default_value = "1G")]
     max_memory: u64,
     /// Maximum sections in one container segment (0 = unlimited)
-    #[arg(long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
+    #[arg(help_heading = "Misc", display_order = 570, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
     max_container_sections: usize,
     /// Maximum working memory for one decode validator (0 = default)
-    #[arg(long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
+    #[arg(help_heading = "Misc", display_order = 560, long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
     max_validator_memory: u64,
     /// Deterministic limit on header candidates evaluated (0 = default limit)
-    #[arg(long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_MAX_CANDIDATES)]
+    #[arg(help_heading = "Misc", display_order = 540, long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_MAX_CANDIDATES)]
     max_candidates: u64,
     /// Deterministic analyzer + validator byte budget for one candidate (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value_t = DEFAULT_MAX_WORK_PER_CANDIDATE)]
+    #[arg(help_heading = "Misc", display_order = 550, long, value_parser = parse_size, default_value_t = DEFAULT_MAX_WORK_PER_CANDIDATE)]
     max_work_per_candidate: u64,
     /// Cap on bytes written by one scan (0 = unlimited)
-    #[arg(long, value_parser = parse_size, default_value = "4G")]
+    #[arg(help_heading = "Output", display_order = 360, long, value_parser = parse_size, default_value = "4G")]
     max_output: u64,
     /// Overall scan wall-clock budget in seconds (0 = unlimited); stops with a partial report
-    #[arg(long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_TIME_BUDGET_SECS)]
+    #[arg(help_heading = "Misc", display_order = 520, long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_TIME_BUDGET_SECS)]
     time_budget: u64,
     /// Read chunk size for parallel scanning
-    #[arg(long, value_parser = parse_size, default_value = "4M")]
+    #[arg(help_heading = "Misc", display_order = 510, long, value_parser = parse_size, default_value = "4M")]
     chunk_size: u64,
     /// Worker threads (0 = number of CPUs)
-    #[arg(long, default_value_t = 0)]
+    #[arg(help_heading = "Misc", display_order = 500, long, default_value_t = 0)]
     threads: usize,
     /// Minimum structural validation score (0-100)
-    #[arg(long, default_value_t = 50)]
+    #[arg(
+        help_heading = "Detection",
+        display_order = 240,
+        long,
+        default_value_t = 50
+    )]
     min_score: u8,
     /// Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 280, long)]
     repair: bool,
     /// With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79)
-    #[arg(long, conflicts_with = "no_repair_rescore")]
+    #[arg(
+        help_heading = "Detection",
+        display_order = 290,
+        long,
+        conflicts_with = "no_repair_rescore"
+    )]
     repair_rescore: bool,
     /// With --repair, keep the carved-prefix score for --min-score (legacy pre-Q13 behavior)
-    #[arg(long, conflicts_with = "repair_rescore")]
+    #[arg(
+        help_heading = "Detection",
+        display_order = 300,
+        long,
+        conflicts_with = "repair_rescore"
+    )]
     no_repair_rescore: bool,
     /// Only write files whose footer was found, not verified (see validity)
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 310, long)]
     complete_only: bool,
     /// Only write files whose authoritative validity is verified
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 320, long)]
     verified_only: bool,
     /// PDF %%EOF selection strategy
-    #[arg(long, value_enum, default_value_t = PdfEofMode::Smart)]
+    #[arg(help_heading = "Detection", display_order = 260, long, value_enum, default_value_t = PdfEofMode::Smart)]
     pdf_eof: PdfEofMode,
     /// Drop later files with an identical SHA-256; identical B-06 joins are
     /// always collapsed (L5)
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 330, long)]
     dedupe_hashes: bool,
     /// Keep images/PDFs embedded inside a complete carved container
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 340, long)]
     keep_nested: bool,
     /// Validate structure only, or also decode the payload
-    #[arg(long, value_enum, default_value_t = ValidationMode::Structure)]
+    #[arg(help_heading = "Detection", display_order = 210, long, value_enum, default_value_t = ValidationMode::Structure)]
     validate: ValidationMode,
     /// Candidate alignment: none (historical), auto, cluster, sector
-    #[arg(long, value_enum, default_value_t = AlignMode::None)]
+    #[arg(help_heading = "Detection", display_order = 270, long, value_enum, default_value_t = AlignMode::None)]
     align: AlignMode,
     /// Output durability: each (flush every file), batch, or none
-    #[arg(long, value_enum, default_value_t = SyncMode::Batch)]
+    #[arg(help_heading = "Output", display_order = 370, long, value_enum, default_value_t = SyncMode::Batch)]
     sync: SyncMode,
     /// Allow writing into a non-empty output directory
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 310, long)]
     force: bool,
     /// Write SHA256SUMS for the carved files
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 320, long)]
     manifest: bool,
     /// Select partitions: 'all' (default), 'largest' (historical) or a 1-based number
-    #[arg(long, value_parser = parse_partition_sel, conflicts_with = "offset")]
+    #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_partition_sel, conflicts_with = "offset")]
     partition: Option<PartitionSel>,
     /// Scan image regions outside every supported volume (gaps and
     /// partitions without a supported filesystem); on by default
-    #[arg(long, conflicts_with = "no_gaps")]
+    #[arg(
+        help_heading = "Input",
+        display_order = 200,
+        long,
+        conflicts_with = "no_gaps"
+    )]
     include_gaps: bool,
     /// Restore the historical behaviour: do not scan gaps or unsupported
     /// partitions (use with `--partition largest`)
-    #[arg(long, conflicts_with = "include_gaps")]
+    #[arg(
+        help_heading = "Input",
+        display_order = 210,
+        long,
+        conflicts_with = "include_gaps"
+    )]
     no_gaps: bool,
     /// Maximum detailed `regions[]` rows before adjacent rows of the same
     /// scanned state are summarised (0 = unlimited; H-27)
-    #[arg(long, value_parser = clap::value_parser!(u64), default_value_t = DEFAULT_MAX_REGIONS)]
+    #[arg(help_heading = "Output", display_order = 380, long, value_parser = clap::value_parser!(u64), default_value_t = DEFAULT_MAX_REGIONS)]
     max_regions: u64,
     /// Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps)
     /// Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32.
     /// PNG chunk-CRC gaps require both --fragment-recovery and --validate decode;
     /// with --fragment-recovery alone those gaps are not joined. A unique CRC match
     /// is still checked by deep decode validation; ambiguous joins are suspect.
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 350, long)]
     fragment_recovery: bool,
     /// Maximum gap between joined fragments, in clusters (B-06)
     #[arg(
+        help_heading = "Detection", display_order = 360,
         long,
         value_parser = clap::value_parser!(u64).range(1..=1_000_000),
         default_value_t = DEFAULT_MAX_GAP_CLUSTERS
@@ -253,6 +382,7 @@ struct ScanArgs {
     max_gap: u64,
     /// Maximum candidate joins evaluated by B-06
     #[arg(
+        help_heading = "Detection", display_order = 370,
         long,
         value_parser = clap::value_parser!(u64).range(1..=1_000_000),
         default_value_t = DEFAULT_MAX_FRAG_CANDIDATES as u64
@@ -260,6 +390,7 @@ struct ScanArgs {
     max_frag_candidates: u64,
     /// Wall-clock budget for B-06, in milliseconds
     #[arg(
+        help_heading = "Detection", display_order = 380,
         long,
         value_parser = clap::value_parser!(u64).range(1..=600_000),
         default_value_t = DEFAULT_FRAG_TIME_LIMIT_MS
@@ -268,42 +399,36 @@ struct ScanArgs {
     /// H-27: add a second pass over one volume's free-space stream (concatenated free extents).
     /// Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires
     /// exactly one selected volume and filesystem detection.
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 390, long)]
     free_stream: bool,
     /// H-28/H-29: recover deleted FAT32 directory entries and NTFS MFT records.
     /// Requires filesystem detection and at least one selected volume.
-    #[arg(long)]
+    #[arg(help_heading = "Detection", display_order = 400, long)]
     metadata: bool,
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
-    #[arg(long, value_parser = parse_size, conflicts_with = "partition")]
+    #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
     /// Skip filesystem detection (raw scanning only)
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 220, long)]
     no_fs: bool,
     /// Hash the complete source image (streaming, can be slow)
-    #[arg(long)]
+    #[arg(help_heading = "Input", display_order = 230, long)]
     hash_image: bool,
     /// Case identifier stored in the report
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 390, long)]
     case_id: Option<String>,
     /// Examiner name stored in the report
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 400, long)]
     examiner: Option<String>,
     /// Write a machine-readable JSON report (schema 1 or 2)
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 330, long)]
     json_report: Option<PathBuf>,
     /// Write a CSV report
-    #[arg(long)]
+    #[arg(help_heading = "Output", display_order = 340, long)]
     csv_report: Option<PathBuf>,
     /// JSON report schema: 2 (current) or 1 (legacy shape)
-    #[arg(long, default_value_t = SCHEMA_VERSION, value_parser = clap::value_parser!(u8).range(1..=2))]
+    #[arg(help_heading = "Output", display_order = 350, long, default_value_t = SCHEMA_VERSION, value_parser = clap::value_parser!(u8).range(1..=2))]
     report_schema: u8,
-    /// Suppress progress and summary output
-    #[arg(long, conflicts_with = "verbose")]
-    quiet: bool,
-    /// Print every candidate/rejection decision
-    #[arg(long)]
-    verbose: bool,
 }
 
 /// Run the CLI and return the process exit code.
@@ -312,7 +437,8 @@ struct ScanArgs {
 /// 2 = clap usage error, 3 = finished but incomplete (warnings that mean
 /// evidence was skipped, see `Warning::incomplete`).
 pub fn run() -> Result<i32> {
-    let cli = Cli::parse();
+    let cli = parse_cli();
+    ui::init(ui_config(&cli))?;
     match cli.command {
         Command::Info(args) => info(args),
         Command::Scan(args) => scan(args),
@@ -321,6 +447,65 @@ pub fn run() -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+/// `--color` / `--no-color` as clap should see them. clap prints help and usage
+/// errors before the UI exists, so it needs the choice from the raw arguments.
+fn clap_color_choice(args: &[std::ffi::OsString]) -> clap::ColorChoice {
+    let mut choice = clap::ColorChoice::Auto;
+    let mut no_color = false;
+    let mut iter = args.iter().skip(1).map(|arg| arg.to_string_lossy());
+    while let Some(arg) = iter.next() {
+        let value = match arg.as_ref() {
+            "--" => break,
+            "--no-color" => {
+                no_color = true;
+                continue;
+            }
+            "--color" => iter.next().map(std::borrow::Cow::into_owned),
+            other => other.strip_prefix("--color=").map(str::to_string),
+        };
+        match value.as_deref() {
+            Some("always") => choice = clap::ColorChoice::Always,
+            Some("never") => choice = clap::ColorChoice::Never,
+            Some("auto") => choice = clap::ColorChoice::Auto,
+            _ => {}
+        }
+    }
+    if no_color {
+        clap::ColorChoice::Never
+    } else {
+        choice
+    }
+}
+
+/// Parse the command line like `Cli::parse`, with help and usage errors
+/// coloured according to `--color` / `--no-color`.
+fn parse_cli() -> Cli {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let command = Cli::command().color(clap_color_choice(&args));
+    let matches = command.get_matches_from(&args);
+    Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
+}
+
+/// Display settings for this run: the global options plus, for `scan`, the
+/// verbosity, banner, JSON and log-file options.
+fn ui_config(cli: &Cli) -> ui::Config {
+    let mut config = ui::Config {
+        color: cli.display.color,
+        no_color: cli.display.no_color,
+        no_banner: true,
+        debug: cli.display.debug,
+        verbosity: ui::Verbosity::from_flags(false, 0, cli.display.debug),
+        ..ui::Config::default()
+    };
+    if let Command::Scan(args) = &cli.command {
+        config.no_banner = args.no_banner;
+        config.json = args.json;
+        config.log_file = args.log_file.clone();
+        config.verbosity = ui::Verbosity::from_flags(args.quiet, args.verbose, cli.display.debug);
+    }
+    config
 }
 
 /// Default scan accounting used by `info`: all volumes and gaps are scanned
@@ -355,42 +540,42 @@ fn print_info(
             volumes: &volumes,
             regions: &regions,
         };
-        println!("{}", serde_json::to_string_pretty(&doc)?);
+        ui::out_line(format_args!("{}", serde_json::to_string_pretty(&doc)?));
         return Ok(0);
     }
 
     fs::print_info(&args.image, primary);
-    println!();
-    println!(
+    ui::out_line(format_args!(""));
+    ui::out_line(format_args!(
         "Unallocated space available for carving: {} ({} clusters)",
         human_size(primary.free_bytes()),
         primary.free_clusters
-    );
+    ));
     if volumes.len() > 1 || !regions.is_empty() {
-        println!();
-        println!(
+        ui::out_line(format_args!(""));
+        ui::out_line(format_args!(
             "Volumes detected : {} (default scan selects all volumes and gaps)",
             volumes.len()
-        );
+        ));
         for v in &volumes {
-            println!(
+            ui::out_line(format_args!(
                 "  [{}] {} at byte {} ({}), default scan: {}",
                 v.index,
                 v.fs,
                 v.offset,
                 human_size(v.length),
                 if v.scanned { "yes" } else { "NO" }
-            );
+            ));
         }
-        println!("Regions:");
+        ui::out_line(format_args!("Regions:"));
         for r in &regions {
-            println!(
+            ui::out_line(format_args!(
                 "  {:<11} offset={:<12} len={:<12} scanned={}",
                 r.kind.to_string(),
                 r.offset,
                 format!("{} ({})", r.len, human_size(r.len)),
                 if r.scanned { "yes" } else { "no" }
-            );
+            ));
         }
     }
     Ok(0)
@@ -411,7 +596,7 @@ fn info(args: InfoArgs) -> Result<i32> {
     };
     let image = open_image_with_options(&args.image, args.input_format, &options)?;
     for notice in &image.warnings {
-        eprintln!("warning[{}]: {}", notice.code, notice.message);
+        ui::warn(format_args!("warning[{}]: {}", notice.code, notice.message));
     }
     let len = image.len;
     let source = image.source.as_ref();
@@ -449,11 +634,8 @@ fn info(args: InfoArgs) -> Result<i32> {
     print_info(&args, len, primary, volumes, regions)
 }
 
-fn announce_fs(args: &ScanArgs, f: &FsInfo) {
-    if args.quiet {
-        return;
-    }
-    eprintln!(
+fn announce_fs(f: &FsInfo) {
+    ui::info(format_args!(
         "Filesystem: {} at offset {}, {} free ({:.1}% in {} extent(s))",
         f.kind,
         f.offset,
@@ -464,21 +646,17 @@ fn announce_fs(args: &ScanArgs, f: &FsInfo) {
             f.free_clusters as f64 * 100.0 / f.total_clusters as f64
         },
         f.free_extents.len()
-    );
+    ));
 }
 
 fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
     if let Some(path) = &args.json_report {
         report::write_json(report, path, args.report_schema)?;
-        if !args.quiet {
-            println!("JSON report: {}", path.display());
-        }
+        ui::info(format_args!("JSON report: {}", path.display()));
     }
     if let Some(path) = &args.csv_report {
         report::write_csv(report, path)?;
-        if !args.quiet {
-            println!("CSV report : {}", path.display());
-        }
+        ui::info(format_args!("CSV report : {}", path.display()));
     }
     Ok(())
 }
@@ -526,7 +704,6 @@ fn forced_offset_selection(
     let mut selection = ScanSelection::default();
     let f =
         fs::detect_guarded(source, len, Some(off), None).context("filesystem detection failed")?;
-    announce_fs(args, &f);
     selection
         .volume_rows
         .push(VolumeSummary::from_fs(1, &f, true));
@@ -661,9 +838,6 @@ fn selected_volumes_selection(
         volumes: selected,
         ..ScanSelection::default()
     };
-    for f in &selection.volumes {
-        announce_fs(args, f);
-    }
     if include_gaps {
         selection.extra = set.unscanned_extents();
     }
@@ -846,7 +1020,7 @@ fn build_scan_options(
         sync: args.sync,
         force: args.force,
         quiet: args.quiet,
-        verbose: args.verbose,
+        verbose: args.verbose > 0,
         manifest: args.manifest,
         partition: args.partition.unwrap_or(PartitionSel::All).to_string(),
         include_gaps,
@@ -874,22 +1048,65 @@ fn build_scan_options(
     (opts, ctx)
 }
 
-fn print_scan_banner(args: &ScanArgs, len: u64) {
-    if args.quiet {
-        return;
+/// The run configuration shown before the scan starts.
+fn config_rows(args: &ScanArgs, image: &OpenedImage, volumes: &[FsInfo]) -> Vec<(String, String)> {
+    let mut rows = vec![
+        // The banner (with the version) exists only on a terminal; the old
+        // one-line header carried the version on every run.
+        ("Version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
+        ("Input".to_string(), image.display.clone()),
+        (
+            "Size".to_string(),
+            format!("{} ({} bytes)", human_size(image.len), image.len),
+        ),
+        ("Format".to_string(), image.format.as_str().to_string()),
+    ];
+    if volumes.is_empty() {
+        let state = if args.no_fs {
+            "not detected (--no-fs)"
+        } else {
+            "none detected (raw scan)"
+        };
+        rows.push(("Filesystem".to_string(), state.to_string()));
     }
-    eprintln!(
-        "CarveX {} | image {} | types {} | mode {}{}",
-        env!("CARGO_PKG_VERSION"),
-        human_size(len),
-        args.types
-            .iter()
-            .map(|t| t.label())
-            .collect::<Vec<_>>()
-            .join(","),
+    for (i, f) in volumes.iter().enumerate() {
+        let key = if i == 0 { "Filesystem" } else { "" };
+        let text = format!(
+            "{} at offset {} ({})",
+            f.kind,
+            f.offset,
+            human_size(f.length)
+        );
+        rows.push((key.to_string(), text));
+    }
+    let types: Vec<&str> = args.types.iter().map(|t| t.label()).collect();
+    let mode = format!(
+        "{}{}",
         args.mode.as_str(),
-        if args.repair { " | repair" } else { "" }
+        if args.repair { " + repair" } else { "" }
     );
+    let threads = if args.threads == 0 {
+        let cpus = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        format!("{cpus} (auto)")
+    } else {
+        args.threads.to_string()
+    };
+    rows.push(("Signatures".to_string(), types.join(", ")));
+    rows.push(("Mode".to_string(), mode));
+    rows.push(("Output".to_string(), args.output.display().to_string()));
+    rows.push((
+        "Threads".to_string(),
+        format!("{threads}, chunk {}", human_size(args.chunk_size)),
+    ));
+    rows
+}
+
+/// Print the configuration block and one line per detected filesystem.
+fn announce_scan(args: &ScanArgs, image: &OpenedImage, volumes: &[FsInfo]) {
+    ui::config(config_rows(args, image, volumes));
+    for volume in volumes {
+        announce_fs(volume);
+    }
 }
 
 fn unreadable_warning(regions: &[UnreadableRegion]) -> Option<Warning> {
@@ -964,13 +1181,21 @@ fn finish_scan_report(
     report.volumes = volume_rows;
     report.regions = regions;
     report.warnings.extend(warnings);
-    if !args.quiet {
-        scan::print_summary(&report);
-    }
+    scan::announce_remaining_findings(&report);
     for warning in &report.warnings {
-        eprintln!("warning[{}]: {}", warning.code, warning.message);
+        ui::warn(format_args!(
+            "warning[{}]: {}",
+            warning.code, warning.message
+        ));
     }
+    scan::print_results(&report);
     write_reports(&report, args)?;
+    if args.json {
+        for line in report::ndjson_lines(&report) {
+            ui::out_line(format_args!("{line}"));
+        }
+    }
+    scan::print_footer(&report);
     let incomplete = report.warnings.iter().any(super::scan::Warning::incomplete);
     Ok(scan_exit_code(report.interrupted, incomplete, interrupt))
 }
@@ -1014,6 +1239,9 @@ fn run_free_stream_pass<'a>(
     if stream.is_empty() {
         return Ok((stream, None));
     }
+    // The nested scan writes into a scratch directory with logical offsets;
+    // its files are announced when they are merged into the real output.
+    let _mute = ui::mute_findings();
     let mut opts = base_opts.clone();
     opts.mode = ScanMode::Raw;
     opts.free_stream = false;
@@ -1410,7 +1638,7 @@ fn open_scan_image(
         Ok(image) => Ok(Opening::Ready(image)),
         Err(error) if error.downcast_ref::<crate::image::OpenStopped>().is_some() => {
             let (code, message) = open_stopped_outcome(interrupt, args.time_budget);
-            eprintln!("{message}");
+            ui::warn(format_args!("{message}"));
             Ok(Opening::Stopped(code))
         }
         Err(error) => Err(error),
@@ -1419,6 +1647,7 @@ fn open_scan_image(
 
 fn scan(args: ScanArgs) -> Result<i32> {
     validate_scan_args(&args)?;
+    ui::banner();
     let interrupt = scan::install_interrupt_handler()?;
     let (options, open_started) = scan_open_options(&args, &interrupt);
     let image = match open_scan_image(&args, &options, &interrupt)? {
@@ -1428,15 +1657,14 @@ fn scan(args: ScanArgs) -> Result<i32> {
     let len = image.len;
     let source = image.source.as_ref();
     let selection = select_scan_regions(&args, source, len)?;
+    announce_scan(&args, &image, &selection.volumes);
 
     let image_mtime = image
         .identity
         .as_ref()
         .and_then(super::image::SourceIdentity::initial_mtime);
     let image_sha256 = if args.hash_image {
-        if !args.quiet {
-            eprintln!("Hashing source image (SHA-256)…");
-        }
+        ui::info(format_args!("hashing source image (SHA-256)..."));
         Some(sha256_source(source)?)
     } else {
         None
@@ -1465,8 +1693,6 @@ fn scan(args: ScanArgs) -> Result<i32> {
             remaining
         };
     }
-    print_scan_banner(&args, len);
-
     let input = scan::ScanInput {
         source,
         image: &image.display,
@@ -1612,5 +1838,110 @@ mod exit_code_tests {
         interrupt.request();
         assert!(!sampled_before_the_passes);
         assert_eq!(scan_exit_code(true, false, &interrupt), 130);
+    }
+}
+
+#[cfg(test)]
+mod display_flag_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    fn parse(list: &[&str]) -> Cli {
+        match Cli::try_parse_from(list) {
+            Ok(cli) => cli,
+            Err(err) => panic!("{list:?} did not parse: {err}"),
+        }
+    }
+
+    /// Catches duplicate ids, conflicting short flags and other mistakes in the
+    /// clap definition (including the hand-made `-h` / `-V`) at test time
+    /// instead of when a user first runs the binary.
+    #[test]
+    fn the_clap_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_color_choice_is_read_from_the_raw_arguments() {
+        use clap::ColorChoice::{Always, Auto, Never};
+        assert_eq!(clap_color_choice(&args(&["carvex", "scan"])), Auto);
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "--color", "always", "scan"])),
+            Always
+        );
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "scan", "--color=never"])),
+            Never
+        );
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "--color", "always", "--color", "auto"])),
+            Auto,
+            "the last --color wins"
+        );
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "--color", "always", "--no-color"])),
+            Never,
+            "--no-color wins over --color"
+        );
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "scan", "--", "--color", "always"])),
+            Auto,
+            "arguments after -- are not options"
+        );
+        assert_eq!(
+            clap_color_choice(&args(&["carvex", "--color", "sometimes"])),
+            Auto,
+            "a bad value is left for clap to report"
+        );
+    }
+
+    #[test]
+    fn verbosity_comes_from_the_flags() {
+        let base = ["carvex", "scan", "disk.img", "-o", "out"];
+        let with = |extra: &[&str]| {
+            let mut list = base.to_vec();
+            list.extend_from_slice(extra);
+            ui_config(&parse(&list)).verbosity
+        };
+        assert_eq!(with(&[]), ui::Verbosity::Normal);
+        assert_eq!(with(&["-q"]), ui::Verbosity::Quiet);
+        assert_eq!(with(&["-v"]), ui::Verbosity::Verbose);
+        assert_eq!(with(&["-vv"]), ui::Verbosity::Debug);
+        assert_eq!(with(&["--debug"]), ui::Verbosity::Debug);
+        assert!(Cli::try_parse_from(["carvex", "scan", "d", "-o", "o", "-q", "-v"]).is_err());
+    }
+
+    #[test]
+    fn display_flags_are_accepted_before_and_after_the_subcommand() {
+        let before = parse(&["carvex", "--no-color", "--color", "never", "signatures"]);
+        assert!(before.display.no_color);
+        let after = parse(&["carvex", "info", "disk.img", "--color", "always", "--debug"]);
+        assert_eq!(after.display.color, ui::ColorMode::Always);
+        assert!(after.display.debug);
+    }
+
+    #[test]
+    fn the_banner_and_json_options_only_exist_for_scan() {
+        let config = ui_config(&parse(&["carvex", "info", "disk.img"]));
+        assert!(config.no_banner, "info never shows the banner");
+        assert!(!config.json);
+        let scan = ui_config(&parse(&[
+            "carvex",
+            "scan",
+            "disk.img",
+            "-o",
+            "out",
+            "--json",
+            "--no-banner",
+            "--log-file",
+            "run.log",
+        ]));
+        assert!(scan.json && scan.no_banner);
+        assert_eq!(scan.log_file, Some(PathBuf::from("run.log")));
+        assert!(Cli::try_parse_from(["carvex", "info", "disk.img", "--no-banner"]).is_err());
     }
 }

@@ -147,6 +147,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "carvex"
 version = "0.3.1"
 dependencies = [
+ "anstream",
+ "anstyle",
  "anyhow",
  "clap",
  "crc32fast",
@@ -161,6 +163,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "terminal_size",
 ]
 
 [[package]]
@@ -740,6 +743,16 @@ dependencies = [
  "fastrand",
  "getrandom",
  "once_cell",
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
  "rustix",
  "windows-sys",
 ]

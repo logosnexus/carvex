@@ -93,6 +93,44 @@ fn strip_v2_fields(value: &mut serde_json::Value) {
     }
 }
 
+/// One compact JSON object per carved file, then a closing summary object
+/// (`scan --json`, NDJSON). The lines come from the final report, so they are
+/// exactly its `files[]`, including free-stream and metadata results.
+pub fn ndjson_lines(report: &ScanReport) -> Vec<String> {
+    let mut lines: Vec<String> = report
+        .files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "event": "finding",
+                "seq": file.seq,
+                "type": file.file_type.label(),
+                "offset": file.offset,
+                "size": file.size,
+                "sha256": file.sha256,
+                "validity": file.validity.as_str(),
+                "status": file.status,
+                "score": file.score,
+                "repaired": file.repaired,
+                "path": file.path,
+            })
+            .to_string()
+        })
+        .collect();
+    lines.push(
+        serde_json::json!({
+            "event": "summary",
+            "files": report.files.len(),
+            "bytes_scanned": report.bytes_scanned,
+            "duration_ms": report.duration_ms,
+            "interrupted": report.interrupted,
+            "output_dir": report.output_dir,
+        })
+        .to_string(),
+    );
+    lines
+}
+
 /// Write the CSV report.  Existing columns keep their order; new columns are
 /// appended so spreadsheets written for v0.1 can still read the prefix.
 pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {

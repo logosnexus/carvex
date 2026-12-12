@@ -4012,3 +4012,44 @@ Evidence: fmt, clippy --all-targets -D warnings and the e01_hostile tests pass
 Gate: see the commit message.
 Residual risk / next: none known.
 ```
+
+### UI redesign — D-126: one terminal presentation layer (2026-12-12)
+
+```text
+Task: redesign the terminal output like sqlmap/nmap/ffuf (banner, run
+        configuration, timestamped log lines, one in-place status line, a [+]
+        line per file, results table, footer), presentation only: same flags
+        and defaults, same carved files, reports and exit statuses.
+Change: new src/ui/ (facade, one renderer thread, pure formatters); every
+        println!/eprintln! in cli, scan, fs and signatures goes through it, and
+        scripts/gate.sh fails on a direct print or io::stdout()/stderr() outside
+        it. Progress is two display-only atomics read by the renderer. New
+        flags: --no-banner, --json, --log-file, -vv, --color, --no-color,
+        --debug. --help is grouped (Input, Detection, Output, Display, Misc)
+        and ends with examples. docs/UI.md, D-126, README "Terminal output",
+        CHANGELOG, DEPENDENCIES (anstream and anstyle direct, terminal_size
+        new), fuzz/Cargo.lock (+13 lines).
+New tests: 77 (326 -> 403 registered): tests/ui_output.rs 22 (pseudo-terminal
+        runs at 60 and 80 columns, status-line replay, NO_COLOR, TERM=dumb,
+        -q, closed stdout, SIGINT) and 55 unit tests (ui:: 50,
+        cli::display_flag_tests 5). scan_help_is_grouped_and_ends_with_examples
+        was written first and failed until the help rewrite. No existing test
+        was edited.
+Evidence: scripts/gate.sh green (401 passed, 0 failed, 2 ignored). A/B against
+        a release build of 280b1c2: ab_bench --matrix 24/24 identical; FAT32,
+        NTFS and E01, 19 option sets, identical exit, tree digest, file count,
+        leftovers and stripped report; --time-budget exits 3 and SIGINT 4 on
+        both. Timing, same machine: 0.436 s vs 0.426 s (E01, 9 runs), 0.031 s
+        vs 0.031 s (64 MiB random, 15 runs). clippy -D warnings on the host,
+        windows-gnu and apple-darwin; cargo check musl; cargo +1.85 check
+        --locked; A10 cast count 225, unchanged. The gate itself found a
+        rustdoc link error (an outer and an inner doc comment on pub mod ui)
+        and the stale fuzz lock; both fixed.
+Gate: scripts/gate.sh GREEN on the working tree. SKIPPED: actionlint,
+        cargo-deny, cargo-audit, coverage, fuzz smoke (not installed),
+        check_dist (stale dist, as before). Not run: Windows or macOS
+        execution, the msvc triple, cargo fuzz.
+Residual risk / next: the Windows console path (VT enable, console API
+        fallback) is compiled and linted, not run; a live terminal resize was
+        not exercised; --json lines are written after the scan, not live.
+```
