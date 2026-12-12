@@ -3995,3 +3995,20 @@ Gate: see the commit message.
 Residual risk / next: only the E01 reader polls the stop while opening; VHD,
         VMDK, split raw and a stdin spool do not (documented, D-125).
 ```
+
+### Part Q review follow-up 9 — D-125 tests: Linux only (2026-12-12)
+
+```text
+Task: cli_stop_while_opening was cfg(unix) but its helpers (child_pid,
+        sigint_handler_installed) are used only by a Linux-gated test, so a
+        macOS build (the CI test matrix has macos-latest) would carry dead
+        code, and the repository has broken a non-Linux build this way before
+        (e262b65).
+Change: the module is cfg(target_os = "linux") like double_sigint; strace and
+        /proc exist only there. No product code changes.
+Evidence: fmt, clippy --all-targets -D warnings and the e01_hostile tests pass
+        on Linux; the test count (326) is unchanged. The macOS and Windows
+        builds were not compiled here (no such targets installed).
+Gate: see the commit message.
+Residual risk / next: none known.
+```

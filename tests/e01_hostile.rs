@@ -217,8 +217,9 @@ fn h55_stopped_open_is_a_typed_error() {
 /// `strace` holds the image's first `openat` (made by the open phase; `-P`
 /// keeps the hold off every other file) for longer than the budget or the
 /// SIGINT delay, so the stop is already pending when the parser first polls it,
-/// whatever the machine speed or build profile. Skipped without `strace`.
-#[cfg(unix)]
+/// whatever the machine speed or build profile. `strace` and `/proc` are
+/// Linux-only, so the module is too; without `strace` the tests skip.
+#[cfg(target_os = "linux")]
 mod cli_stop_while_opening {
     use super::*;
     use std::io::Read;
@@ -372,7 +373,6 @@ mod cli_stop_while_opening {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn sigint_while_opening_exits_4_without_a_report() {
         if !strace_available() {
