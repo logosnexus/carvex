@@ -308,21 +308,35 @@ pass, so `--max-candidates` selection and `--threads` determinism are unchanged.
 Only a task whose quota exceeds its stored list is re-read. On the A.5 dense
 fixture the chunk reads fall from 504.0 to 252.0 MiB; the residual small reads
 are validator/write-stage re-reads of each candidate. `--sync {each,batch,none}`
-selects the output policy: `batch` (the default after §9 Q14) stages up to 256
-temporary files, flushes their data concurrently on the worker pool, renames
-the batch, then flushes each touched directory once; `each` keeps the
+selects the output policy: on Linux `batch` (the default after §9 Q14) stages
+up to 64 temporary files, issues one `syncfs` on the output file system,
+renames the batch, then flushes each touched directory once (H-56); non-Linux
+keeps one `fsync` per file before the renames. `each` keeps the
 historical flush-before-rename order for every file and `none` is an explicit
 opt-out. A crash can therefore lose only un-renamed batch temporaries, never
 publish a short renamed output. The manifest and atomic report share the same
 `publish_file` and policy. Directories are created once per distinct parent,
 POSIX `rename` replaces the destination without a preceding
 `exists()`/`remove_file()`, and a failed temporary-file cleanup emits
-`OUTPUT_CLEANUP_FAILED`. On the A.5 fixture the default issues 3,000 data and
-12 directory fsyncs; `--sync each` issues 3,000 and `--sync none` issues 0.
+`OUTPUT_CLEANUP_FAILED`. On the A.5 fixture `--sync each` issues 3,000 data
+fsyncs, the Linux default replaces them with one `syncfs` per 64-file batch,
+and `--sync none` issues 0.
 `mkdir` falls from 3,001 to 2 calls and `statx` from 6,005 to 6; on ext4 the
 four-worker batch flush takes 2.4 s versus 5.8 s for the serial mechanism. The
 output tree, manifest bytes and report rows are byte-identical across `each`,
 `batch` and `none`, and `--threads 1/2/8` select the same files.
+
+H-56 fixed the measurement and paid the batch durability point once. The
+benchmark records the work directory's file system as `workdir_fs`; a durable
+scenario on tmpfs, ramfs or an overlay is refused with exit 2 because those
+file systems do not pay for fsync, while an explicit `--sync none` is still
+timed and labelled. On ext4 the full raw scan now costs ≈ 1.29× `--sync none`
+(0.280 s vs 0.216 s, nine reps, one thread) instead of 3.2× with per-file
+fsync (0.694 s), with the same 254-file digest. One `syncfs` per batch flushes
+the whole file system, including unrelated dirty data and the previous run's
+deletions; that is accepted for an acquisition tool, and the data → rename →
+directory order and the manifest's own fsync are unchanged. Non-Linux builds
+keep the per-file flush; XFS, btrfs and NFS were not measured.
 
 H-58 removed the predictable temporary name from the write path. Every
 temporary file — carved output, `SHA256SUMS` manifest and JSON report — is now

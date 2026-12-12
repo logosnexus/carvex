@@ -3012,3 +3012,61 @@ decision, and the consequences.
   changes; no new `Need` variant or API; the exhaustive prefix test and the
   image differential are unchanged. No performance claim is made here; the
   Part O read gate is re-run with H-56.
+
+## D-111. H-56 adopts one `syncfs` per batch on Linux behind Q22 (2026-12-11)
+
+- **Context:** the durable default cost 2.8× `--sync none` on ext4
+  (0.709 s vs 0.248–0.268 s) while the repository reported 1.12× because
+  `bench_o.py` defaulted its work directory to `/tmp`, which is tmpfs here
+  and therefore does not pay for fsync. D-99's 64-file cadence did not change
+  that: per-file fsync and per-file-fsync batching measured the same on ext4.
+  Q22 required measuring the order *temp write → `syncfs` → rename →
+  directory fsync* before changing the policy, with adoption only if it is
+  ≤ 1.3× `--sync none` on ext4.
+- **Decision:**
+  1. `bench_o.py` records the work directory's file system as `workdir_fs`
+     from `/proc/mounts`. A durable scenario (anything except `--sync none`)
+     on `tmpfs`, `ramfs` or `overlay` is refused with exit 2 and a message
+     that asks for a disk work directory or `--sync none`; `--sync none` on
+     tmpfs stays allowed and is labelled. The image hash and digest protocol
+     are unchanged.
+  2. On Linux, `SyncMode::Batch` replaces the per-file `fsync` with one
+     `rustix::fs::syncfs` on an output-directory handle per batch, then
+     renames the batch, then flushes each touched directory once. The order
+     D-90 requires — data durable before its rename, directory flush after
+     the renames, manifest durable before it is published — is unchanged.
+     The manifest keeps its own per-file `fsync` before its rename.
+  3. `SyncMode::Each` keeps the serial per-file flush. Non-Linux `batch`
+     keeps the previous per-file `sync_all` fallback (the design note names
+     `FlushFileBuffers`/`F_FULLFSYNC`, but those paths are not built or
+     measured on this host); no `unsafe` code is added.
+  4. The dependency is `rustix = { version = "1", features = ["fs"] }`.
+     `rustix` 1.1.6 was already in `Cargo.lock` through another dependency;
+     only the direct declaration is new. `#![forbid(unsafe_code)]` stays.
+  5. `tests/write_durability.rs` now traces `syncfs(` as well. In `batch`
+     every data rename must follow a `syncfs` on the output directory, the
+     manifest rename must follow its own `fsync`, and a directory `fsync`
+     must follow the last rename; `each` and `none` keep their assertions
+     (no `syncfs`).
+- **Evidence:** the write-stage replay of the 254 outputs (64-file batches,
+  ext4) measured none 0.043 s, each 0.529 s, per-file-fsync batch 0.524 s and
+  one-`syncfs` batch 0.088 s. The full raw scan on ext4 (`--threads 1`,
+  `--reps 9`, three separated rounds) measured `none` 0.216/0.216/0.217 s and
+  `batch` 0.282/0.278/0.280 s — ratios 1.306/1.287/1.290, overall ≈ 1.29×,
+  inside the Q22 bar. `each` measured 0.694 s (3.2×). Every run wrote 254
+  files with digest
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (10,543,163 B). Protocol checks: tmpfs + durable → exit 2 with
+  `workdir_fs=tmpfs`; tmpfs + `--sync none` → rc 0, `workdir_fs=tmpfs`;
+  ext4 + durable → rc 0, `workdir_fs=ext4`. The strace order test passes in
+  all three sync modes, including the double-SIGINT test whose injected
+  delay now targets `syncfs`.
+- **Non-decisions:** `each` and `none` keep their meaning; the default stays
+  `batch`; no output byte, report field, warning code or exit code changes;
+  the 64-file cadence and D-99's rejected arms are unchanged. `syncfs`
+  flushes unrelated dirty data on the same file system, including the
+  previous run's deletions; that whole-filesystem behaviour is accepted for
+  an acquisition tool and documented in `docs/PERFORMANCE.md` and
+  `docs/REPORT.md`. XFS, btrfs and NFS were not measured, and no cross-file-
+  system ratio is claimed. Absolute wall times remain session-local under
+  D-96 rule 11; the ratio is the claim.
