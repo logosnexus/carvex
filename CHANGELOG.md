@@ -151,11 +151,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- H-53 follow-up (D-116): a `--repair` whose rebuilt file is larger than
-  `--max-memory` no longer leaks the carve permit. The candidate is still
-  skipped with `CANDIDATE_SKIPPED_BUDGET` (D-104), but before the fix the scan
-  then hung on its next reservation and neither `--time-budget` nor SIGINT
-  could end it; a PDF carved after the skipped one is now carved.
+- H-53 follow-up (D-116, D-120): a `--repair` whose rebuilt file is larger
+  than `--max-memory` no longer leaks its carve permit (the scan then hung on
+  its next reservation and neither `--time-budget` nor SIGINT could end it)
+  and no longer drops the file: the repair is declined and the file is carved
+  unrepaired with a `repair reason:` note, like every other repair failure.
+  This replaces the `CANDIDATE_SKIPPED_BUDGET` skip (exit 3) of D-104 clause 3.
 - H-58 follow-up (D-117): `OUTPUT_DIR_INSECURE` is reported only for a
   world-writable output directory (amends D-107), so a default run under
   `umask 002` (user-private groups) is no longer noisy and the identity matrix

@@ -3870,3 +3870,23 @@ Residual risk / next: L2 (repair working set ~600 MiB per repairing worker is
         justification); L8 (an interrupt or expired --time-budget while an E01
         opens exits 1 without a report).
 ```
+
+### Part Q review follow-up 2 — D-120: decline the repair, keep the file (2026-12-12)
+
+```text
+Task: the question D-116 left open (skip the candidate or decline the repair
+        when the rebuilt file cannot fit --max-memory). The maintainer asked
+        for the best-practice option.
+Change: src/scan.rs — the BudgetWaitError::TooLarge arm of attempt_repair
+        records the reason and falls through (the guard stays armed); no
+        SkippedBudget outcome for an oversized repair. README item 10, REPORT
+        item 11 and CHANGELOG describe the net effect.
+New test: tests/repair_budget.rs repair_that_cannot_fit_the_budget_keeps_the_file_and_does_not_hang
+        (replaces the skip variant; times out with the disarm() restored).
+Evidence: near-budget PDFs (16,777,100 / 16,777,200 B, --max-memory 16M
+        --repair, 1 and 2 threads): exit 0, one unrepaired file with the
+        note, 88364ff hangs, b620aa1 exits 3; composite image: 2 files.
+Gate: see the commit that follows the last item of this follow-up.
+Residual risk / next: the signal is per file only; a report-level warning for
+        a declined repair would need new plumbing (see D-120).
+```
