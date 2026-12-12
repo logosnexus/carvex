@@ -865,6 +865,11 @@ the first two signals by design. The second and third signals print a one-line
 notice on stderr that names what happens next. Only the handler exits;
 `Interrupt` and `dispatch_interrupt` merely count.
 
+The exit status is decided after the report is written, from the latch as it
+is then (D-123): 130 if a second signal arrived, else 4 after a single SIGINT,
+else 3 for an incomplete scan, else 0. The earlier single sample taken right
+after the scan now only gates the optional post-passes.
+
 Coverage accounting never claims work that did not finish (H-34, H-60). When
 SIGINT or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the
 sum of completely header-searched scan tasks (bounded by the planned bytes) and
