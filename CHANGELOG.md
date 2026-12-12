@@ -165,6 +165,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-47 follow-up (D-127): the PDF `smart` selection no longer depends on how
+  much of the image was read when the footer was judged. A `%%EOF` that follows
+  64 or more bytes which are no revision (stray text, another file's tail) is
+  not part of the document, in a short window or a long one. Before, the same
+  bytes were carved with that later footer or without it depending on where the
+  64 KiB carve window happened to end: one stray-text case came out 258 bytes
+  longer when its first revision ended at the window end, and as the first
+  revision alone when it ended 2 to 200 bytes before it. Three smaller members
+  of the same family are closed: more than 64 blank lines between a footer and
+  its update hid the update (a window ending inside it carved the first revision
+  only), a window that ended before the 64-byte revision window was shown was
+  judged final, and an object-less first revision was rejected before the guard
+  could ask for the update that followed. The note counts the footers that
+  belong to the document (`1 %%EOF candidate(s)` where it said 2). With
+  `--fragment-recovery`, a PDF carve that ends at a footer another `%%EOF`
+  follows (within 64 KiB, the candidate's extent and the next `%PDF-`) is handed
+  to B-06 as a carve with two footers was, so interleaved PDFs are still
+  stitched. That look reads up to 64 KiB past each PDF carve (+0.15% to +3.5%
+  bytes read in `--fragment-recovery` runs; a default run reads exactly what it
+  read before). On a synthetic volume of 326 PDFs where one in ten is an
+  incremental update, B-06 can now reach its default work limit
+  (`FRAGMENT_CANDIDATE_LIMIT`, exit 3; `--max-frag-candidates` raises it) where
+  it used 977 of 1,024 units, because two adjacent intact copies are no longer
+  replaced by a false `verified` join. This is the property test
+  `sampled_final_prefix_verdicts_are_stable` that failed twice in CI; the value
+  change is limited to that input shape (the corpus and the 10,000 mutations of
+  the pre-H-47 differential are identical), and `--pdf-eof first` and `last` are
+  unchanged.
 - H-53 follow-up (D-116, D-120): a `--repair` whose rebuilt file is larger
   than `--max-memory` no longer leaks its carve permit (the scan then hung on
   its next reservation and neither `--time-budget` nor SIGINT could end it)

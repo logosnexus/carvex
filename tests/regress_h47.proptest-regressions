@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 103e20caa7533cbddb7165d40a516f0e7cfca515a607f5d6667a728f110ef687 # shrinks to kind_index = 2, seed = 12465735876419909722, fraction = 937, second = 0
+cc 7186d7669583dc7c324abd368b990bd68fcfb8064d601994ce40dce3fb1ff6f4 # shrinks to kind_index = 2, seed = 3753486133321194020, fraction = 917, second = 0

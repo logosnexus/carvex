@@ -359,7 +359,7 @@ Candidates scoring below `--min-score` are discarded. This eliminates most accid
 
 - JPEG: the real EOI after walking through entropy data, not the thumbnail's EOI.
 - PNG: an IEND chunk with length 0 and a correct CRC.
-- PDF: the nearest `%%EOF` whose `startxref` points to an xref/object; `smart` prefers the last valid revision. For PDFs with multiple revisions, `--pdf-eof first/last` allows changing the strategy.
+- PDF: the nearest `%%EOF` whose `startxref` points to an xref/object; `smart` prefers the last valid revision among the footers that follow one another: a `%%EOF` that comes after 64 or more bytes which are no revision (D-127) is not part of the document, so the result does not depend on how much of the image was read. For PDFs with multiple revisions, `--pdf-eof first/last` allows changing the strategy (`first` and `last` keep their literal meaning).
 
 When `--repair` is enabled, CarveX attempts one of three bounded rebuilds:
 
@@ -614,7 +614,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 403 tests (154 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 6 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 419 tests (164 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated
