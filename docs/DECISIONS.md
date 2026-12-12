@@ -3127,3 +3127,51 @@ decision, and the consequences.
   kept as a second code path. The synthetic E01 is 64 MiB, not the 250 MiB
   sketch: it runs on every gate and already spans about 2,000 stored chunks,
   so it exercises the E01 path without adding minutes to CI.
+
+## D-113. H-61 fused discovery and parallel staging are measured rejections; the serial write path stays (2026-12-11)
+
+- **Context:** H-61 lists three throughput proposals and asks each one to
+  clear the Part O A/B protocol before adoption: the raw 4-thread wall must
+  reach ≥ 1.25× the pre-change binary, the output digest stays
+  `6b40d716…`, VmHWM stays ≤ 40 MiB raw / 100 MiB E01, and
+  `--max-memory` semantics must not change. Two of the three were built and
+  measured; the third (E01 inflate ahead of the scan) was not attempted after
+  the write-stage result.
+- **Decision:** reject the fused-discovery and parallel-staging proposals and
+  adopt no H-61 code change. Keep the three per-type header walks and the
+  serial stage/publish loop. Record the measured ceilings so the next attempt
+  starts from the phase split rather than from the estimate in the harness.
+- **Evidence — fused discovery:** one `memchr3` pass over the union of the
+  three first bytes (`FF`, `89`, `%`) replaced the three `memmem` passes. The
+  first version measured A 0.139 s / B 0.181 s (0.78×, 10 reps) and a version
+  with precomputed headers and a second-byte filter measured A 0.153 s /
+  B 0.178 s (0.84×). Both kept 254 files / 10,543,163 B / digest
+  `6b40d716…`. A standalone microbenchmark over the same 260 MB image found
+  471 headers in 44.3 ms with the three `memmem` passes and 119.2 ms with
+  `memchr3`: the first-byte union triples the candidate density (3/256 instead
+  of roughly 1/256 per pattern), so the fused scan is 2.7× slower in its hot
+  loop. The patch was reverted.
+- **Evidence — parallel staging:** the write stage staged 64-file windows on
+  the scan pool (write + SHA-256 per worker, ordered publish, `each` kept at
+  one file), with the same per-window `--max-output` selection and the H-57
+  failure cut. All 11 `tests/write_durability.rs` tests and all 5
+  `tests/memory_budget.rs` tests passed, and every A/B run kept 254 files /
+  10,543,163 B / `6b40d716…` at 30.4 MiB VmHWM. The A/B protocol nevertheless
+  measured A 0.137 s / B 0.148 s = 0.91× (10 reps, 4 threads, `--sync none`),
+  and a separate 8-rep phase split measured full 0.1246 → 0.1445 s,
+  scan-only (`--max-output 1`) 0.0867 → 0.0876 s, discovery-only
+  (`--max-candidates 1`) 0.0564 → 0.0602 s. The serial write stage therefore
+  grew from 0.038 s to 0.057 s: parallel creates and pool wakeups cost more
+  than the whole 10.5 MB stage, and the publish renames stay serial in every
+  design. The patch was reverted.
+- **Evidence — scaling and ceiling:** on the pre-change binary the raw twin
+  measured 1 → 4 threads full 0.2501 → 0.1433 s (0.573×), `--max-output 1`
+  0.1823 → 0.0849 s and discovery-only 0.1494 → 0.0621 s, so the proposed
+  4-thread ≤ 0.75× red test is already met. Discovery is about 60 % of the
+  1-thread wall and the serial write stage is 0.068 s at one thread / 0.038 s
+  at four: clearing 1.25× requires hiding the re-read, verify and write under
+  the carve stage, not parallelising it after carving has finished.
+- **Non-decisions:** no source, test, threshold, baseline or default-output
+  change; the H-59 matrix and digest oracle, D-110…D-112 and the frozen Part O
+  files stand. Revisit only with a measured design that overlaps staging with
+  carving and still clears the same A/B bar.

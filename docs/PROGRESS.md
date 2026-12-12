@@ -3745,3 +3745,37 @@ Residual risk / next: the matrix compares the current tree with the frozen
         exercises the E01 path and not compressed chunks. No default output,
         warning or exit code changed.
 ```
+
+### Part Q H-61 — the throughput proposals are measured rejections (2026-12-11)
+
+```text
+Task: H-61 — the fused first-byte discovery and parallel-staging proposals
+        estimated a raw 4-thread gain (0.117 -> ~0.09 s), but each needed the
+        Part O A/B protocol and a >= 1.25x result before adoption.
+Change: none adopted. Two implementations were built, tested and reverted:
+        a single memchr3 discovery pass over the union of the three header
+        first bytes, and staged 64-file write windows on the scan pool with
+        an ordered publish (write + SHA-256 per worker; --sync each kept one
+        file). The E01 inflate-ahead proposal was not attempted after the
+        write-stage measurement.
+Evidence: fused discovery 0.78x (A 0.139 / B 0.181 s), then 0.84x with
+        precomputed headers and a second-byte filter (A 0.153 / B 0.178 s);
+        microbenchmark 44.3 ms for three memmem passes against 119.2 ms for
+        memchr3 over 260 MB (471 headers), because the first-byte union
+        triples candidate density. Parallel staging passed all 11
+        write_durability and 5 memory_budget tests and kept 254 files /
+        10,543,163 B / digest 6b40d716... at 30.4 MiB VmHWM, but measured
+        0.91x (A 0.137 / B 0.148 s, 10 reps, 4 threads, --sync none). Phase
+        split (8 reps): full 0.1246 -> 0.1445 s, scan-only 0.0867 -> 0.0876 s,
+        discovery-only 0.0564 -> 0.0602 s, so the serial write stage grew
+        from 0.038 to 0.057 s. The pre-change 1 -> 4 thread scaling is
+        already 0.2501 -> 0.1433 s full (0.573x), 0.1823 -> 0.0849 s
+        scan-only and 0.1494 -> 0.0621 s discovery-only; discovery is ~60% of
+        the 1-thread wall and the write stage must overlap carving to matter.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h61.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: H-61 remains a proposal, not a regression: no code,
+        threshold or baseline changed. A future attempt should overlap the
+        re-read/verify/write of each output with the carve stage (the bytes
+        are produced there) and must beat the same 1.25x bar on raw and E01.
+```

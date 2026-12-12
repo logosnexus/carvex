@@ -247,6 +247,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- H-61 (Part Q): no performance change adopted. The fused first-byte
+  discovery (`memchr3`) and the parallel 64-file staging window were built,
+  passed the identity tests and measured 0.78×/0.84× and 0.91× against the
+  pre-change binary on the raw 4-thread `--sync none` A/B, so both were
+  reverted; the pre-change tree already scales 0.573× from 1 to 4 threads.
+  The measurements and the required overlap-with-carving direction are
+  recorded in D-113 and `docs/PERFORMANCE.md`.
 - H-38 (Part R): header discovery now reads the image once instead of once to
   count and again to scan. Each task keeps at most 4,096 candidate hits (charged
   to `--max-memory`); quotas are still assigned in task order, and only a task
