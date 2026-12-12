@@ -24,6 +24,15 @@ cargo clippy --all-targets --all-features --locked -- -D warnings
 echo "== clippy size and argument limits (H-22) =="
 cargo clippy --lib --locked -- -D clippy::too_many_lines -D clippy::too_many_arguments
 
+# An item-level allow overrides the -D flags above, so the lint alone cannot
+# keep the H-22 closure (no too_many_arguments allow) from eroding: H-44 and
+# H-56 each added some and the gate stayed green (D-124). Fail on the attribute.
+echo "== no too_many_arguments allow (H-22) =="
+if grep -rn --include='*.rs' 'allow(clippy::too_many_arguments' src tests examples fuzz/fuzz_targets; then
+    echo "FAIL: replace the allow with a parameter struct (H-22)"
+    exit 1
+fi
+
 # A10/H-45: numeric-cast lints are advisory until the staged cleanup of
 # pre-Part-R code is complete (D-95). They must never fail the gate, and the
 # count is printed so a regression is visible in the log.

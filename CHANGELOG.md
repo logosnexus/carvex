@@ -168,6 +168,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is decided after the report is written: 130 for a second signal, else 4, 3
   or 0 as before. Two signals sent while the report was being written used to
   exit 0 (or 4); they now exit 130.
+- H-22 follow-up (D-124): the five `#[allow(clippy::too_many_arguments)]`
+  that H-44 and H-56 had re-introduced were replaced by parameter structs
+  (`DetailInputs`, `XrefView`, the existing `WriteCtx`), and `scripts/gate.sh`
+  now fails on the attribute, because an item-level allow overrides the `-D`
+  flag that used to guard this. No behaviour change; the default digest is
+  unchanged.
 - H-58 follow-up (D-117, D-121): directories carvex creates (the output
   directory, its missing parents and per-volume sub-directories) are made
   `0755` before the umask instead of `0777`, so a default run under the

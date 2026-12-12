@@ -3138,18 +3138,33 @@ fn attempt_repair(ctx: RepairAttempt<'_, '_, '_>) -> Result<RepairState, CarveOu
     Ok(state)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validation_detail_for(
-    cand: &Candidate,
-    repair: &mut RepairState,
-    analysis: &Analysis,
-    prefix: &[u8],
+/// Inputs of the validation-detail step, grouped for H-22 (D-124): everything
+/// the step only reads. `repair` (whose detail is taken) and `work` (which is
+/// metered) stay explicit arguments because the step mutates them.
+struct DetailInputs<'a> {
+    cand: &'a Candidate,
+    analysis: &'a Analysis,
+    prefix: &'a [u8],
     end: usize,
-    opts: &ScanOptions,
+    opts: &'a ScanOptions,
     limits: ValidationLimits,
-    work: &mut WorkCounter,
     work_limit: u64,
+}
+
+fn validation_detail_for(
+    inputs: DetailInputs<'_>,
+    repair: &mut RepairState,
+    work: &mut WorkCounter,
 ) -> Result<ValidationDetail, CarveOutcome> {
+    let DetailInputs {
+        cand,
+        analysis,
+        prefix,
+        end,
+        opts,
+        limits,
+        work_limit,
+    } = inputs;
     if let Some(detail) = repair.detail.take() {
         return Ok(detail);
     }
@@ -3504,15 +3519,17 @@ fn finalize_analyzed_candidate<'a, 'b>(
         ));
     }
     let detail = match validation_detail_for(
-        cand,
+        DetailInputs {
+            cand,
+            analysis: &analysis,
+            prefix,
+            end,
+            opts,
+            limits,
+            work_limit,
+        },
         &mut repair,
-        &analysis,
-        prefix,
-        end,
-        opts,
-        limits,
         work,
-        work_limit,
     ) {
         Ok(detail) => detail,
         Err(outcome) => return Ok(outcome),
@@ -7594,17 +7611,18 @@ fn flush_pending_files(
 /// `batch` flushes every temporary (one `syncfs` on Linux) before any rename,
 /// then flushes the touched directories once; `none` skips both explicit
 /// flushes.
-#[allow(clippy::too_many_arguments)]
 fn flush_output_batch(
+    ctx: WriteCtx<'_>,
     pending: &mut Vec<PendingOutput>,
-    sync: SyncMode,
-    pool: &rayon::ThreadPool,
-    out_dir: &Path,
     records: &mut Vec<CarvedFile>,
     written: &mut u64,
     stats: &mut ScanStats,
     warnings: &mut Vec<Warning>,
 ) -> Result<()> {
+    // The durability policy, the pool and the output directory come from the
+    // write context (H-22, D-124); the four sinks stay explicit.
+    let WriteCtx(_, out_dir, _, _, _, opts, _, _, pool) = ctx;
+    let sync = opts.sync;
     if pending.is_empty() {
         return Ok(());
     }
@@ -7729,7 +7747,7 @@ struct WriteOutcome {
 }
 
 fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcome> {
-    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop, pool) = ctx;
+    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop, _) = ctx;
     // With more than one scanned volume each file goes into its own
     // `part<N>/` sub-directory so outputs of different partitions cannot be
     // confused (A-07 `--partition all`).
@@ -7757,10 +7775,8 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
     macro_rules! flush_pending {
         () => {
             flush_output_batch(
+                ctx,
                 &mut pending,
-                opts.sync,
-                pool,
-                out_dir,
                 &mut records,
                 &mut written,
                 stats,

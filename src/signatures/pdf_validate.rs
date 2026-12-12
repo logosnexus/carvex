@@ -313,47 +313,53 @@ fn validate_inner(
             entries.len()
         ),
     );
-    check_root(
-        &mut out, selected, &entries, &lookup, newest, limits, &mut cache, work,
-    )?;
+    let view = XrefView {
+        data: selected,
+        entries: &entries,
+        lookup: &lookup,
+        limits,
+    };
+    check_root(&mut out, view, newest, &mut cache, work)?;
     if require_readable_page && !out.failed {
-        check_page_tree(
-            &mut out, selected, &entries, &lookup, newest, limits, &mut cache, work,
-        )?;
+        check_page_tree(&mut out, view, newest, &mut cache, work)?;
     }
     Ok(out.finish())
+}
+
+/// H-22/D-124: the read-only xref view that every object lookup needs, so the
+/// helpers take one argument instead of four.
+#[derive(Clone, Copy)]
+struct XrefView<'a> {
+    data: &'a [u8],
+    entries: &'a [(u64, ObjEntry)],
+    lookup: &'a HashMap<u64, usize>,
+    limits: ValidationLimits,
 }
 
 /// Resolve one xref object to its dictionary body, using only bounded helpers.
 /// Missing or malformed objects are reported with the same check name as
 /// `check_root`; the page-tree walk treats them as unreadable pages.
 fn object_body_bytes(
-    data: &[u8],
-    entries: &[(u64, ObjEntry)],
-    lookup: &HashMap<u64, usize>,
+    view: XrefView<'_>,
     number: u64,
-    limits: ValidationLimits,
     cache: &mut StreamCache,
     work: Option<&WorkMeter>,
 ) -> Result<Vec<u8>, ValidatorAbort> {
-    let entry = lookup
+    let entry = view
+        .lookup
         .get(&number)
-        .and_then(|index| entries.get(*index))
+        .and_then(|index| view.entries.get(*index))
         .map(|(_, entry)| entry)
         .ok_or_else(|| Issue::fail("startxref_target", format!("object {number} is absent")))?;
-    object_bytes(data, entries, lookup, number, entry, limits, cache, work)
+    object_bytes(view, number, entry, cache, work)
 }
 
 /// Body bytes for one already-resolved xref entry (H-44: shared by the root,
 /// page-tree and compressed-entry checks).
-#[allow(clippy::too_many_arguments)]
 fn object_bytes(
-    data: &[u8],
-    entries: &[(u64, ObjEntry)],
-    lookup: &HashMap<u64, usize>,
+    view: XrefView<'_>,
     number: u64,
     entry: &ObjEntry,
-    limits: ValidationLimits,
     cache: &mut StreamCache,
     work: Option<&WorkMeter>,
 ) -> Result<Vec<u8>, ValidatorAbort> {
@@ -364,15 +370,22 @@ fn object_bytes(
         } => {
             let offset = usize::try_from(*offset)
                 .map_err(|_| Issue::fail("startxref_target", "object offset is out of range"))?;
-            let range = object_body(data, offset, number, *gen)?;
+            let range = object_body(view.data, offset, number, *gen)?;
             charge(work, range.len() as u64)?;
-            Ok(data.get(range).unwrap_or_default().to_vec())
+            Ok(view.data.get(range).unwrap_or_default().to_vec())
         }
         ObjEntry::Compressed {
             object_stream,
             index,
         } => {
-            let stream = cache.stream(data, entries, lookup, *object_stream, limits, work)?;
+            let stream = cache.stream(
+                view.data,
+                view.entries,
+                view.lookup,
+                *object_stream,
+                view.limits,
+                work,
+            )?;
             let range = object_stream_range(stream, *index, number)?;
             charge(work, range.len() as u64)?;
             Ok(stream.decoded.get(range).unwrap_or_default().to_vec())
@@ -384,21 +397,17 @@ fn object_bytes(
 /// tree claims no page and is left alone (the synthetic repair fixtures use it);
 /// otherwise at least one `/Type /Page` object must resolve inside the carved
 /// bytes. Nested `/Pages` nodes are followed one bounded level at a time.
-#[allow(clippy::too_many_arguments)]
 fn check_page_tree(
     out: &mut Collector,
-    data: &[u8],
-    entries: &[(u64, ObjEntry)],
-    lookup: &HashMap<u64, usize>,
+    view: XrefView<'_>,
     newest: &Section,
-    limits: ValidationLimits,
     cache: &mut StreamCache,
     work: Option<&WorkMeter>,
 ) -> Result<(), WorkExhausted> {
     let Some((number, _)) = newest.root else {
         return Ok(());
     };
-    let catalog = match object_body_bytes(data, entries, lookup, number, limits, cache, work) {
+    let catalog = match object_body_bytes(view, number, cache, work) {
         Ok(body) => body,
         Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
         Err(ValidatorAbort::Issue(_)) => return Ok(()),
@@ -407,7 +416,7 @@ fn check_page_tree(
         out.fail("page_tree", "catalog has no direct /Pages reference");
         return Ok(());
     };
-    let pages = match object_body_bytes(data, entries, lookup, pages_number, limits, cache, work) {
+    let pages = match object_body_bytes(view, pages_number, cache, work) {
         Ok(body) => body,
         Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
         Err(ValidatorAbort::Issue(_)) => {
@@ -442,7 +451,7 @@ fn check_page_tree(
             continue;
         }
         examined += 1;
-        let body = match object_body_bytes(data, entries, lookup, number, limits, cache, work) {
+        let body = match object_body_bytes(view, number, cache, work) {
             Ok(body) => body,
             Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
             Err(ValidatorAbort::Issue(_)) => continue,
@@ -510,14 +519,10 @@ fn check_size(out: &mut Collector, newest: &Section, sections: &[Section]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_root(
     out: &mut Collector,
-    data: &[u8],
-    entries: &[(u64, ObjEntry)],
-    lookup: &HashMap<u64, usize>,
+    view: XrefView<'_>,
     newest: &Section,
-    limits: ValidationLimits,
     cache: &mut StreamCache,
     work: Option<&WorkMeter>,
 ) -> Result<(), WorkExhausted> {
@@ -528,9 +533,10 @@ fn check_root(
         );
         return Ok(());
     };
-    let Some(entry) = lookup
+    let Some(entry) = view
+        .lookup
         .get(&number)
-        .and_then(|index| entries.get(*index))
+        .and_then(|index| view.entries.get(*index))
         .map(|(_, entry)| entry)
     else {
         out.fail(
@@ -539,7 +545,7 @@ fn check_root(
         );
         return Ok(());
     };
-    let body = match object_bytes(data, entries, lookup, number, entry, limits, cache, work) {
+    let body = match object_bytes(view, number, entry, cache, work) {
         Ok(body) => body,
         Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
         Err(ValidatorAbort::Issue(issue)) => {
