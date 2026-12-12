@@ -3661,3 +3661,45 @@ New test: tests/regress_h47.proptest-regressions replays the seed (committed);
 Evidence: the replayed seed passes; eight more 2,000-case runs pass; raw and
       E01 DeletedImage keep digest 6b40d716... (254 files, 10,543,163 B).
 ```
+
+### Part Q H-56 — the durable default is measured on a disk, and one `syncfs` per batch meets Q22 (2026-12-11)
+
+```text
+Task: H-56 — the durable default cost 2.8× --sync none on ext4, while the
+        repository reported 1.12× because bench_o.py defaulted its work
+        directory to /tmp (tmpfs here) and therefore did not pay for fsync.
+        Q22 asks for the order temp -> syncfs -> rename -> directory fsync to
+        be measured before the policy changes, adopted only if it is
+        <= 1.3× --sync none on ext4.
+Change: bench/perf/bench_o.py — records workdir_fs from /proc/mounts; a
+        durable scenario on tmpfs/ramfs/overlay is refused with exit 2 and a
+        message (an explicit --sync none is still timed and labelled); the
+        image-hash and digest protocol is unchanged. src/scan.rs — on Linux,
+        SyncMode::Batch issues one rustix::fs::syncfs on the output directory
+        per batch before the renames, then flushes each touched directory
+        once. Each and non-Linux batch keep per-file sync_all; the manifest
+        keeps its own fsync before its rename. Cargo.toml/Cargo.lock declare
+        the direct rustix 1 ("fs") dependency already present in the lock.
+        tests/write_durability.rs — the strace test traces syncfs( and pins
+        data rename after syncfs, manifest rename after fsync, directory
+        flush after the renames; each/none still assert no syncfs.
+Evidence: red protocol test — the old bench_o.py on tmpfs with a durable
+        scenario exited 0, reported no workdir_fs and timed 0.238 s. After
+        the change: tmpfs durable exits 2 with workdir_fs=tmpfs, tmpfs
+        --sync none exits 0 with workdir_fs=tmpfs, ext4 durable exits 0 with
+        workdir_fs=ext4. Write-stage replay (254 outputs, batch 64): none
+        0.043 s, each 0.529 s, per-file-fsync batch 0.524 s, one-syncfs
+        0.088 s. Full raw scan, ext4, one thread, 9 reps x 3 rounds: none
+        0.216/0.216/0.217 s, batch 0.282/0.278/0.280 s = 1.306/1.287/1.290,
+        overall ≈ 1.29× (each 0.694 s = 3.2×). Every run wrote 254 files,
+        10,543,163 B, digest 6b40d716...; the double-SIGINT test now delays
+        syncfs and still exits 130 with a report and no temps. cargo fmt,
+        clippy (all targets), the write_durability tests and the full suite
+        pass.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h56b.log: exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: syncfs flushes unrelated dirty data on the same file
+        system, including the previous run's deletions; this whole-file-system
+        behaviour is documented and accepted. XFS, btrfs, NFS, Windows and
+        macOS were not measured; non-Linux keeps per-file flushes. No output
+        byte, report field, warning or exit code changed.
+```

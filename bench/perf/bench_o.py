@@ -10,8 +10,11 @@ the output tree (name + SHA-256 of every output file).  One JSON line per case
 is printed and, with --out, appended to a JSONL file.
 
 The image hash is verified before any run when --expect-sha256 is given: a
-mismatch is an error, never a benchmark result.  Absolute seconds are always
-session-local; compare ratios produced by scripts/perf_gate_o.py.
+mismatch is an error, never a benchmark result.  The work directory's file
+system type is recorded as workdir_fs; a durable sync mode on tmpfs/ramfs/
+overlay is refused so that fsync-free measurements cannot be reported as
+durable defaults (H-56).  Absolute seconds are always session-local; compare
+ratios produced by scripts/perf_gate_o.py.
 """
 import argparse
 import hashlib
@@ -44,6 +47,46 @@ def fadvise(path: str) -> None:
         os.close(fd)
     except (AttributeError, OSError):
         pass
+
+
+def _unescape_mount(field: str) -> str:
+    return (
+        field.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def fs_type(path: str) -> str:
+    """File system type of PATH via /proc/mounts ("?" when unknown)."""
+    try:
+        with open("/proc/mounts") as fh:
+            mounts = fh.readlines()
+    except OSError:
+        return "?"
+    real = os.path.realpath(path)
+    best = ("", "?")
+    for line in mounts:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount = _unescape_mount(parts[1])
+        if real == mount or real.startswith(mount.rstrip("/") + "/"):
+            if len(mount) > len(best[0]):
+                best = (mount, parts[2])
+    return best[1]
+
+
+def durable_sync(args) -> bool:
+    """True unless the scan args select `--sync none` (the default is durable)."""
+    durable = True
+    for index, arg in enumerate(args):
+        if arg == "--sync" and index + 1 < len(args):
+            durable = args[index + 1] != "none"
+        elif arg.startswith("--sync="):
+            durable = arg.split("=", 1)[1] != "none"
+    return durable
 
 
 def tree_digest(root: str):
@@ -126,6 +169,17 @@ def main() -> int:
 
     workdir = a.workdir or tempfile.mkdtemp(prefix="carvex-bench-")
     os.makedirs(workdir, exist_ok=True)
+    workdir_fs = fs_type(workdir)
+    print(f"workdir_fs={workdir_fs}", file=sys.stderr)
+    if workdir_fs in ("tmpfs", "ramfs", "overlay") and durable_sync(args):
+        if a.workdir is None:
+            shutil.rmtree(workdir, ignore_errors=True)
+        print(
+            f"refusing to time durable writes on {workdir_fs}: "
+            "pass --workdir on a disk file system or --sync none",
+            file=sys.stderr,
+        )
+        return 2
     image_bytes = os.path.getsize(a.image)
     walls, cpus, rss = [], [], []
     digests = set()
@@ -169,6 +223,7 @@ def main() -> int:
             "image": os.path.abspath(a.image),
             "image_sha256": image_sha,
             "image_bytes": image_bytes,
+            "workdir_fs": workdir_fs,
             "args": args,
             "reps": a.reps,
             "wall_median_s": round(med, 3),
