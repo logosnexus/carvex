@@ -3703,3 +3703,45 @@ Residual risk / next: syncfs flushes unrelated dirty data on the same file
         macOS were not measured; non-Linux keeps per-file flushes. No output
         byte, report field, warning or exit code changed.
 ```
+
+### Part Q H-59 — the read counter survives thread splits, the identity oracle covers options and CI runs an E01 (2026-12-11)
+
+```text
+Task: H-59 — strace_reads.py matched only complete pread64 records and
+        under-counted at --threads > 1 (0.495x on DeletedImage.raw at 2
+        threads where the new scanner reads 1.119x); the A/B oracle compared
+        defaults and files only; CI skipped every real-image E01 scenario.
+        peak_rss_mib returned KiB.
+Change: bench/perf/strace_reads2.py replaces strace_reads.py — parses the
+        <unfinished ...> and <... pread64 resumed> forms and self-tests a
+        known total at 1/2/4 threads; perf_gate_o.py runs the self-test
+        unconditionally and counts with the new scanner. bench/perf/
+        ab_bench.py --matrix runs 24 option rows (threads 2, --sync none)
+        against the frozen parent, comparing exit code, files, tree digest,
+        leftovers and the timing/path-stripped report; differences need an
+        entry in identity-exceptions.toml. bench/perf/mk_e01.py generates a
+        deterministic 64 MiB stored-chunk E01 and raw twin from committed
+        corpus heads; O-SYNTH-E01 always runs, pins both hashes and the tree
+        digest, checks E01/raw identity and bounds container reads. bench_o.py
+        renames peak_rss_mib to peak_rss_kib.
+Evidence: self-test 409,600/819,200/1,638,400 B at 1/2/4 threads, all
+        attributed. On the 64 MiB fixture the old counter reports 0.762x
+        (raw t2) and 0.101x (raw t4) against the new 1.109x at 1/2/4; on the
+        E01 container 0.461x/0.316x against 1.083x/1.056x. On
+        DeletedImage.raw t2 the old counter reports 0.495x against 1.119x.
+        Matrix: 24 rows, 22 identical, 2 recorded exceptions
+        (--max-work-per-candidate 1M: A 229 files/41 WORK_LIMIT, B 267/2;
+        --max-memory 16M: A 217 files/exit 3, B 254/exit 0), 0 unrecorded,
+        about 40 s. Generated E01 sha256 96070a1d..., raw 9965032f...,
+        40 files, 1,974,295 B, digest d9836d9d...; raw 1.109x at 1/2/4
+        threads, E01 1.095x/1.083x/1.056x; e01raw.py extracts the same raw
+        twin. DeletedImage defaults keep digest 6b40d716....
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h59.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the matrix compares the current tree with the frozen
+        8d98a3c parent, so H-47-era output differences under non-default
+        limits are recorded rather than treated as regressions; the real E01
+        image stays an optional job, while the generated stored-chunk fixture
+        exercises the E01 path and not compressed chunks. No default output,
+        warning or exit code changed.
+```

@@ -3070,3 +3070,60 @@ decision, and the consequences.
   `docs/REPORT.md`. XFS, btrfs and NFS were not measured, and no cross-file-
   system ratio is claimed. Absolute wall times remain session-local under
   D-96 rule 11; the ratio is the claim.
+
+## D-112. H-59 replaces the split-blind read counter, adds a 24-row identity matrix and generates the CI E01 fixture (2026-12-11)
+
+- **Context:** `bench/perf/strace_reads.py` matched only complete one-line
+  `pread64(...) = n` records. With `strace -f` and `--threads 2/4` a blocking
+  call is written as `<unfinished ...>` plus `<... pread64 resumed>`, so the
+  script under-counted: on `DeletedImage.raw` at 2 threads it reported 0.495×
+  where `strace_reads2.py` reads 1.119×, and on the 64 MiB synthetic fixture it
+  reported 0.762×/0.101× for raw at 2/4 threads and 0.461×/0.316× for the E01
+  container. The A/B oracle compared only the default output files, not the
+  report or non-default options, and CI skipped every real-image E01 scenario
+  because `DeletedImage.e01` is untracked. The helper named `peak_rss_mib`
+  returned KiB.
+- **Decision:**
+  1. `bench/perf/strace_reads2.py` replaces `strace_reads.py`. It parses the
+     complete, `<unfinished ...>` and `<... pread64 resumed>` forms, keeps the
+     image descriptor selection (largest `pread64` total) and the
+     hash/digest protocol, and adds `--self-test`: synthetic readers with a
+     known total at 1, 2 and 4 threads must attribute every byte and call.
+     `scripts/perf_gate_o.py` runs that self-test unconditionally and uses the
+     new scanner for O-SYNTH, O-SYNTH-E01, O-RAW and O-E01 counters.
+  2. `bench/perf/ab_bench.py` gains `--matrix`: the H-59 option set (24 rows,
+     threads 2, `--sync none`) runs against the frozen parent and compares
+     exit code, file count, tree digest, leftover temporaries and the report
+     JSON with timing/path keys stripped. A difference exits 1 unless the row
+     is named in `bench/perf/identity-exceptions.toml`; the matrix runs in
+     about 40 s. The two recorded rows are `--max-work-per-candidate 1M` and
+     `--max-memory 16M`, both consequences of H-47: B carves 267 files with 2
+     `WORK_LIMIT` where A carved 229 with 41, and B fits all 254 files in
+     16 MiB where A skipped a PNG needing 32.0 MiB. These are improvements
+     under non-default limits; default output is unchanged.
+  3. `bench/perf/mk_e01.py` generates a deterministic 64 MiB logical E01 with
+     32 KiB stored chunks plus its raw twin from committed corpus files and
+     the fixed xorshift filler of `tests/read_amplification.rs`. The container
+     and raw hashes and the output-tree digest are pinned in
+     `thresholds_o.toml`; `perf_gate_o.py` always runs O-SYNTH-E01 (threads 2),
+     checks E01/raw identity, and bounds container reads by both a 1.2× ratio
+     and the raw twin's read bytes. The independent `e01raw.py` parser
+     extracts the same raw twin, so the fixture is not self-certified.
+  4. `bench_o.py` renames `peak_rss_mib` to `peak_rss_kib`; the caller still
+     divides by 1024. No report field or default output changes.
+- **Evidence:** the self-test returns 409,600/819,200/1,638,400 bytes for
+  1/2/4 threads × 100 reads × 4,096 bytes, all calls attributed. The old
+  scanner reported 0.762× (raw, 2 threads) and 0.101× (4 threads) on the
+  synthetic fixture against the new 1.109× at 1/2/4 threads; on its E01
+  container the old scanner reported 0.461×/0.316× against 1.095×/1.083×/
+  1.056×. The 24-row matrix is 22 identical, 2 recorded exceptions, 0
+  unrecorded differences (about 40 s). The generated E01 has container
+  sha256 `96070a1d…` (67,126,645 B), raw sha256 `9965032f…` (67,108,864 B),
+  40 files, 1,974,295 B and digest `d9836d9d…`; the raw twin produces the
+  same tree. `DeletedImage` defaults stay at `6b40d716…`.
+- **Non-decisions:** no scoring, carving, report schema (apart from the
+  separately decided H-62 field), warning or exit code changes; the real
+  image remains an optional job; the old scanner is deleted rather than
+  kept as a second code path. The synthetic E01 is 64 MiB, not the 250 MiB
+  sketch: it runs on every gate and already spans about 2,000 stored chunks,
+  so it exercises the E01 path without adding minutes to CI.
