@@ -955,6 +955,93 @@ mod double_sigint {
         }
     }
 
+    /// The pid of the only child of `parent` (the traced carvex under strace).
+    fn child_pid(parent: u32) -> Option<u32> {
+        let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).ok()?;
+        children.split_whitespace().next()?.parse().ok()
+    }
+
+    /// D-123: a second SIGINT that lands after the scan has finished, while
+    /// the report is being written, still makes the exit status 130. The exit
+    /// status used to follow a single `forced()` sample taken right after the
+    /// scan, so these two signals gave 0. `strace` holds the report's rename
+    /// (the fourth: the three outputs come first) so that the signals land in
+    /// that window deterministically; they go to carvex only, not to strace.
+    #[test]
+    fn second_sigint_while_the_report_is_written_exits_130() {
+        if !strace_available() {
+            eprintln!("SKIP late double SIGINT: strace is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("image.img");
+        fs::write(&image, jpeg_grid(3, 4096)).unwrap();
+        let out = dir.path().join("out");
+        let report_path = dir.path().join("report.json");
+        let mut cmd = Command::new("strace");
+        cmd.args([
+            "-f",
+            "-o",
+            "/dev/null",
+            "-e",
+            "trace=rename",
+            "-e",
+            "inject=rename:delay_enter=3000000:when=4+",
+            env!("CARGO_BIN_EXE_carvex"),
+            "scan",
+            image.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--types",
+            "jpeg",
+            "--min-size",
+            "1",
+            "--threads",
+            "1",
+            "--sync",
+            "none",
+            "--quiet",
+            "--json-report",
+            report_path.to_str().unwrap(),
+        ]);
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("spawn carvex under strace");
+        let strace_pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let carvex_pid = loop {
+            if let Some(pid) = child_pid(strace_pid) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "strace never started carvex");
+            sleep(Duration::from_millis(10));
+        };
+        // The scan of this tiny image ends within ~100 ms; from then on the
+        // report rename is held for 3 s.
+        sleep(Duration::from_millis(1_000));
+        for _ in 0..2 {
+            let status = Command::new("kill")
+                .args(["-s", "INT", &carvex_pid.to_string()])
+                .status()
+                .expect("run kill");
+            assert!(status.success(), "carvex was gone before the second SIGINT");
+            sleep(Duration::from_millis(300));
+        }
+        let status = wait_with_deadline(&mut child, Duration::from_secs(30));
+        assert_eq!(
+            status.code(),
+            Some(130),
+            "two SIGINTs before the exit decision must exit 130"
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+        assert_eq!(report["files"].as_array().unwrap().len(), 3, "{report}");
+        assert_no_temps(&collect_files(&out));
+    }
+
     #[test]
     fn two_sigints_write_a_report_and_leave_no_temps() {
         if !strace_available() {

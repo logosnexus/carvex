@@ -3489,3 +3489,31 @@ decision, and the consequences.
   run that is not interrupted three times. No handler-time filesystem work.
   Windows behaviour is the `ctrlc` event handler calling the same function
   (source-level claim only).
+
+## D-123. H-60 follow-up: the exit status reads the SIGINT latch after the report is written (2026-12-12)
+
+- **Context:** D-109 made a second SIGINT return 130 after the report, but
+  `scan()` sampled `forced()` once, right after the scan, to skip the optional
+  passes, and handed that `bool` to `finish_scan_report`. A second signal that
+  landed afterwards (during `--free-stream`, `--metadata`, the summary or the
+  report write) was missed. The review measured exit 4, 130 and 4 for the same
+  two signals sent 0.25 s apart at three start delays, and with `strace`
+  holding the report's rename two SIGINTs gave exit 0 in 3 of 3 runs.
+- **Decision:** `finish_scan_report` takes the `&Interrupt` and the pure
+  `scan_exit_code(interrupted, incomplete, interrupt)` reads `forced()` after
+  `write_reports`: 130 if forced, else 4 if interrupted, else 3 if incomplete,
+  else 0 (the documented precedence). The early sample stays only as the gate
+  of the optional passes. The status therefore reflects every signal received
+  before the decision; a signal after it is too late by definition.
+- **Evidence:** unit tests `cli::exit_code_tests` (the precedence table and a
+  second signal after the sample) and `tests/write_durability.rs`
+  `double_sigint::second_sigint_while_the_report_is_written_exits_130`:
+  `strace` holds the report's rename for 3 s, two SIGINTs go to carvex only,
+  the status must be 130. With the latch read replaced by the old early value
+  the test fails (`left: Some(0), right: Some(130)`); a hand run of the same
+  probe gave 0, 0, 0 on `f638c88` and 130, 130, 130 after the change.
+- **Non-decisions:** no report field, warning, output byte or flag changes. The
+  report may say `interrupted: false` while the exit is 130 when both signals
+  arrive after the scan: the report describes the scan, the exit describes the
+  process (this was already possible when two signals arrived before a scan
+  noticed the first).

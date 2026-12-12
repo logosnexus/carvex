@@ -163,6 +163,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs (a read of a hung mount or pipe, a stalled flush). The README exit-code
   table gains the missing 130 row and no longer says a second signal exits
   immediately.
+- H-60 follow-up (D-123): the exit status after two SIGINTs no longer depends
+  on whether the second landed before or after a single post-scan sample. It
+  is decided after the report is written: 130 for a second signal, else 4, 3
+  or 0 as before. Two signals sent while the report was being written used to
+  exit 0 (or 4); they now exit 130.
 - H-58 follow-up (D-117, D-121): directories carvex creates (the output
   directory, its missing parents and per-volume sub-directories) are made
   `0755` before the umask instead of `0777`, so a default run under the
