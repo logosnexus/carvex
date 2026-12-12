@@ -1610,4 +1610,87 @@ mod tests {
         );
         assert_eq!(detail.validated_bytes, 0);
     }
+
+    /// H-62: the end of a corrupt zlib stream is decoder-internal. The fixed
+    /// fixture is 256 five-hundred-byte rows compressed at level 1 with one
+    /// bit flipped at compressed byte 452. Reference zlib rejects that byte
+    /// ("invalid distance too far back"); `miniz_oxide` 0.9.1 instead consumes
+    /// 2189 of the 2195 bytes and stops at the last row boundary, which is why
+    /// the four corrupt PNGs of the default image depend on the decoder. A
+    /// back-end change must update this pin deliberately; the report names the
+    /// decoder in `tool_info.inflate_backend` (D-114).
+    #[test]
+    fn h62_corrupt_stream_pin_is_backend_specific() {
+        const H62_CORRUPT_ZLIB_HEX: &str = concat!(
+            "7801ed9d67dfcf7518860f898c90195214299591919595c8de23c908898a54561965144503c9",
+            "48464a5156468a06b22a11451221ab21a3501ef5d4f72d38ae9770df9ffbfeff7fe7ef38afe3",
+            "841c856faa58a759c75e0346be3263fecaf5dbf7fd7e3e6b81e2e56a346adfe3f1e1e3a6bef3",
+            "e1e7dfec39fa77a63c456fab5abf75d73e4f8f796dcea2d59b7f38743243ce6b6eae7457f3fb",
+            "7b0f1cf5ea9b0b3efaf2bbfd7ffc9bedea12b7d76c7cef834f3c337edabc655f6cfde9d83f99",
+            "f3162b5ded9e360ff41d3276f25b8bd76cd9f5eba9cb7215297547dd169d1e1e347ac2ccf757",
+            "6dd8f1cb9fff652f7863f95a4d3af47cf2d997a6bfbb7cedb77b8f9fbd22dff565aa3768dbed",
+            "b1a12fbc3e77c9a75fed3e7c3ae355d7de52f9ee969d1f19fcdcc4591f7cbc71e7811317ae2c",
+            "54b242eda6f73dd47fc4cb6fbcb762ddb69f7f3b9725ff0d65ef6cd8ae7bbf612f4e797be967",
+            "5fff78e4cce5b9afbbb54abd565d1e7deaf949b3177eb2e9fb837f597f74e217abfb9b22fe59",
+            "759f53c4a7a0ee0b80f866d53d54104f6bba0755e2315897008868a54b954466d5c575e23d88",
+            "ee1510f16e4df75a917869a97b5f4bbc08d7310002aee8b8123ac210c00e1d6108088d8e3004",
+            "5d474718a2b1818e30440b081d61887a153ac210953d748421ba90e80843f46bd11186e86ca3",
+            "230c5186474718e2c0021d6188a31de22448770d459c99e92eec88fb3ddde9227113aa3b8725",
+            "ee8c7527d6c401b7ee769d9002e87c08686d0b5ed10461f0d0c94b082b8c4e8843e87674a621",
+            "42e1a4b357115a309d110d1d6108d51c3ac210fa42748421bc90e80843b846d11186f0d7a223",
+            "0c210646471842364d58bc750273748421ccf0e80843ac0da0230c31e3808e30c434083ac210",
+            "7333c4988d6ec7871848d26d43a15f9ef27521893533dd901bb190a71b0724a60775ab8bc49c",
+            "a56ec9131d61887558627b5637bb4bec19eba69c89a168dd4636313eaedb5d2706ed6fb3d540",
+            "d11186969d1f9173257484e1de079f9073250e8668c256034547187a3ef9ac9c2ba1230c7d9e",
+            "1e23e74ae80843ff112fcbb9123ac23064ec643957226b88266c35507484e105bd68021d6178",
+            "552f9a404718a6e84513e808c34cbd68021d6178472f9aa04288266c719d6a219ab0c575ead8",
+            "08c3279b7c972b5d1e7deaa27b251a8468c25603a57988266c3550da8568c25603a55388266c",
+            "35507ad808c33ebd68027b21f0039f17127b217099cf0bc9c5c1ad70dcef8d7c65c6257fb589",
+            "bd10b8d6e785c45e08dcecf342622f046ef37921b1170277f9bc905cfa8f2cad52c2100faacc",
+            "b51186ebcb5497732516d808c3cd95ee92732596da0843d93b1bcab912ab6c84e18eba2de45c",
+            "89cf433461ab81b2314413b61a285b433461ab81622f040ae33a7b4334618beb1c0ad1842dae",
+            "f35b88266c719d53219ab0c575ce8768c25603256388266c3550b28568c25603257788266c35",
+            "500a8668c25603a5a88d304cd58b262869230cb384972b772702734adb08c33ce1e54ae34460",
+            "4ec5104dd86aa0d80b81437d5e48ec85c0513e2f24f642e08b3e2f24f642e0049f1792f636c2",
+            "b05d2f9a40bf3ce58bebe897a77c719dc410282c042ef47921d12f4ff94413e897a77ca209f4",
+            "cb533ed104fae5299f6802811b2b4413e9832afae5a9c3a76d3550f4cb537ffc6bab81a25f9e",
+            "3a73b9ad068a7e79eabfecb61a28fae5a94c796c35507c2aebb41078e1ca42b61a283e95755a",
+            "08cc9cb798ad068a7e79cac795f0a9ac3bf49473257c2aebae7de45c099fcafaa1fe72ae844f",
+            "65dd77889c2ba15f9eaad1c856034547181e135eaee44b04e6e808c340e1e5ca3589c01c1d61",
+            "1826bc5cb9211198a3230ca385972ba51281393ac2304e2f9a40471826ea4513e808c334bd68",
+            "829848354ca4a63550fdf2942faea35f9ef2c575f4cb53beb88e7e79ca17d7d11186f57ad104",
+            "892150580814c6751243a0b010288cebc450b44e3481bd10f8ee729d68027b2170d16a9d6802",
+            "7b2170c53a9d68027b2170cd169d68021f61c8e1bb5c999d8826f0a9acd342e057bb75a2097c",
+            "2aebb410f8dd7e9d68029fca3a2d04fe7844279ac0a7b24e0b81bffca9134da05f9efa5b279a",
+            "c0a7b2ae6c174de05359d7b48b26d011862af5d242a02faea3230cb59ad84513e80843fdd676",
+            "d1043ac2d0f43ebb68021d6168f3805d34817e79aa9c4e34818e3074d38b26d01186de7ad104",
+            "3ac2d04f2f9a40471806e94513e808c370bd68029fca5a78b9724bc295f0a9ac85972bb7275c",
+            "097b21b063af01b61a28892150580814c6751243a0b010288ceb24864061215018d7490c81c2",
+            "42a030aea3230c2bf5a209ec85c0e77c711d7b2170bc2fae632f044e4aeff70c711d7b2170ba",
+            "4f3481bd1038c7279ac05e087ccf279ac05e085cec134da0230c7fe1bb5c491f54f1a9acafb0",
+            "8b26f0a9ac73da4513f854d6f9eda2097c2aeb2276d104fae5a9a33ad104fae5a9133a8139fa",
+            "e5a97f7402731243a08130dcaa174de05359eb4513f854d67ad1043e95b55e34814f65ad174d",
+            "a05f9e2aae134de053590b2f57ce265c099fca5a78b99221e14af854d6c2cb952c0957c2a7b2",
+            "165eaee44ab8123ac2f0b85e34818e300c165eae5c9b8826d011866784972b2512d184be10d8",
+            "ccc795b01702dbfae23af642e0fdbeb88ebd10d8dd17d7b117021ff6c575748461be5e344162",
+            "083ce02b040ae33a8921f098af10288cebe897a7d2fb3d435c47bf3ce5134da05f9ef28926d0",
+            "2f4ff94413e897a77ca2097c2a6bbd6802fdf2d4a73a8139fae5a92f750273f4cb535feb04e6",
+            "e897a776e804e6e897a7f6e84413f854d6692170a78f2be15359a785c09f7c5c099fca5a2f9a",
+            "c0a7b22e6f174de0535957b58b26f0a9ac6bdb4513f854d6f7d84513e897a70ae84413e80843",
+            "03e1e5caf14434818e3034175eae9c4c4413e808433be1e5cab94434818e3074125eae5c9688",
+            "26d011861e7ad10471b9a28bebc4e58a2eae13a2099d6882c410b8c4570814c6751243e047be",
+            "42a030ae9318023ff3150285719dc410b8c1570814c6f5ff01a148b27c",
+        );
+        let bytes: Vec<u8> = H62_CORRUPT_ZLIB_HEX
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let text = std::str::from_utf8(pair).unwrap();
+                u8::from_str_radix(text, 16).unwrap()
+            })
+            .collect();
+        assert_eq!(bytes.len(), 2195, "the fixture must stay pinned");
+        let (index, consumed) = zlib_prefix_valid_rows(&[&bytes], 1 << 20, Some(500)).unwrap();
+        assert_eq!((index, consumed), (0, 2189));
+    }
 }

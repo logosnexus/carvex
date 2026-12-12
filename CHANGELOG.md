@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-62 (Part Q): schema-2 reports now include
+  `tool_info.inflate_backend` (`miniz_oxide 0.9.1 (flate2 1.1.11)`, read from
+  `Cargo.lock` at build time) and a unit test pins the current decoder's cut
+  on a corrupt zlib stream. The four backend-dependent PNG sizes and the
+  structural alternative are recorded in D-114; the default output digest
+  `6b40d716…` is unchanged and `zlib-rs` stays rejected.
 - H-59 (Part Q): `bench/perf/strace_reads2.py` replaces the split-blind
   `strace_reads.py` and counts `<unfinished ...>` / `<... pread64 resumed>`
   records; its known-total self-test runs unconditionally in the Part O gate.
