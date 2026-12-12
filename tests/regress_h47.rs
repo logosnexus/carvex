@@ -12,6 +12,11 @@
 //! (c) **Differential.** The corpus plus 10,000 mutations analysed at the read
 //! limit must reproduce the pre-H-47 analysis oracle. The H-47 edits only
 //! change *when* a final verdict is emitted, never its value.
+//! (d) **Revision rule (D-127).** The one exception to "never its value": a
+//! `%%EOF` that follows 64 or more bytes which are no revision is not reached
+//! by the smart selection any more, in a short window or in a long one. The
+//! corpus and the 10,000 mutations of (c) do not contain that shape, so (c)
+//! still holds for them unchanged.
 
 use lazare::signatures::{
     analyze_with_limits, Analysis, FileType, Need, PdfEofMode, ValidationLimits,
@@ -566,4 +571,32 @@ fn corpus_and_10000_mutations_match_the_pre_h47_oracle() {
         sha256_hex(analysis_text(true).as_bytes()),
         "7bdbecbd84ca2451985a19efef6dcaf3812f3f7ec5e8313c9a2c086c26fa2098"
     );
+}
+
+/// D-127: inputs whose final prefix verdict used to differ from the verdict of
+/// the whole input. Every prefix of each one is checked, not a sample.
+#[test]
+fn d127_every_prefix_of_the_known_violating_pdf_inputs_is_stable() {
+    const SEEDS: [(u64, &str); 4] = [
+        (
+            3_753_486_133_321_194_020,
+            "CI run 48972752296: 227 stray bytes, then an update with its own footer",
+        ),
+        (
+            66_920_225_152_164_658,
+            "stray text of 80 bytes before the revision marker",
+        ),
+        (
+            60_913_420_958_372_658,
+            "marker inside 64 bytes of the footer, window cut before it",
+        ),
+        (
+            10_595_458_534_430_886_781,
+            "first revision without objects, update follows",
+        ),
+    ];
+    for (seed, shape) in SEEDS {
+        let full = mutated_input(FileType::Pdf, seed);
+        check_every_prefix(FileType::Pdf, &format!("Pdf:seed={seed}:{shape}"), &full);
+    }
 }

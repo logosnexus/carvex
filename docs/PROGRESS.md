@@ -4053,3 +4053,61 @@ Residual risk / next: the Windows console path (VT enable, console API
         fallback) is compiled and linted, not run; a live terminal resize was
         not exercised; --json lines are written after the scan, not live.
 ```
+
+### H-47 follow-up — D-127: a footer after bytes that are no revision (2026-12-12)
+
+```text
+Task: tests/regress_h47.rs::sampled_final_prefix_verdicts_are_stable (a
+        proptest with a fresh seed per run) failed in two CI runs (Linux on
+        a1b8725, macOS on 576e53c) and passed on rerun. Replayed from its
+        seed it fails every time: a PDF with 227 stray bytes between its first
+        revision and an update got a final verdict at revision 1 from a short
+        window and revision 2 from the whole input.
+Change: src/signatures/pdf.rs and src/scan.rs. In smart mode only the footers
+        that follow one another count: a revision marker (xref, startxref,
+        trailer, obj) or another %%EOF within 64 bytes after the previous
+        footer, leading whitespace skipped (attached_footer_count). The guard
+        and the choice use the same test, and the guard asks about the last
+        footer of the chain; a window that shows fewer than 64 bytes after the
+        footer is not final; the "no object headers" rejection moved after the
+        guard. A value change for one input shape (a later footer after 64 or
+        more bytes that are no revision is no longer reached; the note counts
+        the chain). first and last are unchanged. B-06 (--fragment-recovery):
+        a PDF carve that ends at a footer another %%EOF follows (within 64 KiB,
+        the extent and the next %PDF-) is handed to B-06 as a carve with two
+        footers was (footer_follows_carve); without it
+        s12_interleaved_fragments_are_recovered_exactly failed in the gate.
+        README, CHANGELOG and D-127 say so.
+New tests: 16 (403 -> 419 registered): 7 unit tests in signatures::pdf, 3 unit
+        tests for footer_follows_carve, the deterministic
+        d127_every_prefix_of_the_known_violating_pdf_inputs_is_stable in
+        regress_h47, 3 scanner tests in tests/pdf_window_independence.rs and 2
+        B-06 tests in tests/pdf_interleaved_footers.rs; the CI seed is saved as
+        a cc line. Red probe: with the 576e53c logic swapped back in, 6 of the
+        7 pdf unit tests, the seed test, the cc line, 2 of the 3 scanner tests
+        and 1 of the 2 B-06 tests fail (the others pin behaviour that must not
+        change); with the analyzer change alone the other B-06 test fails. No
+        existing test was edited.
+Evidence: see D-127. 3,000,000 generated PDFs: 159 violations on 576e53c, 0 on
+        the fix; 300,000 other PDFs with every prefix (1,133,458,764): 0;
+        pre-H-47 oracle hashes unchanged; 27 of 1,000,000 full verdicts changed
+        (all revision 2 or 3 to 1); ab_bench --matrix 120/120 identical against
+        the 11092be dist; DeletedImage digest 6b40d716 unchanged; timing
+        within noise.
+Gate: see the commit message.
+Residual risk / next: the value change is deliberate and limited to PDFs with a
+        later footer after 64 or more unrelated bytes. A real PDF whose update
+        starts after more than 64 bytes that are neither whitespace nor a
+        revision marker is now carved up to its first footer, as docs/guide.md
+        A-01 prescribes. The generator-based search found no other hole in the
+        property for PDF, JPEG or PNG; it samples prefixes at footers and
+        every 191 bytes (exhaustive for 300,000 PDFs), it is not a proof. B-06
+        cannot tell two interleaved PDFs apart when only their second
+        fragments differ (both tails validate); that was so before D-127 and
+        is unchanged. With --fragment-recovery the new look reads up to 64 KiB
+        past each PDF carve (+3.5% bytes on a 326-PDF volume, +0.15% to +0.26%
+        on the benchmark images), and on that volume (35 incremental PDFs, 977
+        of 1,024 B-06 work units before) the run now reaches
+        FRAGMENT_CANDIDATE_LIMIT (exit 3) because two adjacent intact copies
+        are no longer replaced by a false verified join; D-127 has the numbers.
+```

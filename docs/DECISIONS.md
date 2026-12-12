@@ -3716,3 +3716,152 @@ decision, and the consequences.
   terminal, and stays one line in the log file); `-vv` signature-match lines are
   printed after the scan sorts its candidates, not as the parallel loop finds
   them.
+
+## D-127. H-47 follow-up: a footer after bytes that are no revision is not part of the document (2026-12-12)
+
+- **Context:** the proptest `sampled_final_prefix_verdicts_are_stable` in
+  `tests/regress_h47.rs` failed in two CI runs (Linux on `a1b8725`, macOS on
+  `576e53c`) and passed when rerun; 40 local runs (80,000 cases) never failed,
+  because a case needs one particular shape. Replayed from its seed
+  (`kind_index = 2, seed = 3753486133321194020, fraction = 917, second = 0`)
+  it fails every time. The input is a PDF whose first revision ends at byte
+  6,450, then 227 bytes of stray page text, then an incremental update with its
+  own `%%EOF` at 7,037. Every prefix from 6,455 to 6,920 bytes got a final
+  verdict (end 6,450, score 100, "selected revision 1"); the whole input got
+  another (end 7,038, score 75, "2 %%EOF candidate(s), selected revision 2").
+  `smart` took the last plausible footer anywhere in the window, while the
+  guard that lets the window stop growing looks only at the 64 bytes after the
+  chosen footer. With 64 or more unrelated bytes in between, the verdict
+  depends on how far the window reached, and so does the carved file: on
+  `576e53c` the same bytes were carved 258 bytes longer (stray text and update
+  included) when the first revision ended at the window end or one byte before
+  it, as the first revision alone (65,534 to 65,336 bytes) when it ended 2 to
+  200 bytes before it, and 258 bytes longer again at 300 bytes or more. A
+  search of 3,000,000 generated PDFs on `576e53c` (67,072,748 prefixes: every
+  footer end plus 0..4,096 bytes, and every 191 bytes) found 159 that break the
+  property, and they are three members of one family:
+  1. 102 of them are the shape above (a later footer after 64 or more bytes
+     that are no revision);
+  2. 57 have the marker inside the 64 bytes after the footer and a window that
+     ends before it is seen. Either the cut falls in front of the marker (for
+     example `\n8` + backtick + `0 obj`: the marker is at byte 5 and the prefix
+     ends at byte 3) and the guard called the footer final, or the first
+     revision has no objects and `PDF has no object headers` was returned
+     before the guard looked, so a window that ended right after it rejected a
+     file whose update came next;
+  3. the generator does not produce this one, reading the guard shows it: the
+     64 bytes were counted from the footer, whitespace included, so a window
+     ending inside an update that follows more than 64 blank lines kept the
+     first revision only (65,216 of 65,674 bytes with the footer 320 bytes
+     before the window end).
+- **Decision:** in `smart` mode (`src/signatures/pdf.rs`) a `%%EOF` belongs to
+  the document only while the footer before it is followed, after any amount of
+  ASCII whitespace, by a revision marker (`xref`, `startxref`, `trailer`,
+  ` obj`, or another `%%EOF`) within the next 64 bytes. This is the test the
+  guard already used (`looks_like_more_revision`), now also skipping leading
+  whitespace and counting a following `%%EOF`, and it is used for both the
+  choice and the guard, so they cannot disagree. The footers that follow one
+  another form a chain (`attached_footer_count`); `smart` takes the last
+  plausible footer of the chain, and the note counts the chain's footers
+  (`1 %%EOF candidate(s)` where it used to say 2). The guard asks about the last
+  footer of the chain, not the chosen one: only a longer chain can change the
+  choice, and when the chosen footer is an earlier, plausible one (the later
+  footers are not plausible) its own tail holds the attached update by
+  construction, so a guard keyed to it would answer "more" at every window size
+  up to the extent or `--max-size`. A window that shows fewer than 64 bytes
+  after the footer's whitespace is not final until the image or the extent ends,
+  and the object-less rejection comes after the guard. This changes a value, not
+  only when it is emitted, for one input shape: a later footer that follows 64
+  or more bytes that are no revision is not reached, in a short window or a long
+  one. That is what `docs/guide.md` A-01 and Appendix B say ("conclude only when
+  what follows is not PDF continuation (zeros, other signature, garbage)").
+  `first` and `last` keep their literal meaning. B-06 (`--fragment-recovery`
+  only): `smart` used to carve the head of an interleaved PDF through another
+  file's footer and the slack after it to the head's own footer, and the two
+  footers inside that carve were what made `classify_fragment_heads` look for
+  the real tail (H-29, `contiguous_range_has_multiple_footers`). The carve now
+  ends at the first footer, so `footer_follows_carve` flags a PDF carve when
+  another `%%EOF` follows it before the next `%PDF-` header, within 64 KiB (the
+  initial window, the distance `smart` could see) and the candidate's extent.
+  The first version of this change did not have it and failed
+  `s12_interleaved_fragments_are_recovered_exactly` in the gate; the test is
+  unchanged and passes.
+- **Evidence:** of 3,000,000 generated PDFs, 159 break the property on `576e53c`
+  (67,072,748 sampled prefixes); the same prefixes give 0 violations on the fix.
+  Every prefix of 300,000 other generated PDFs (1,133,458,764 prefixes) gives 0,
+  and JPEG and PNG, whose code is untouched, give 0 for 100,000 inputs each
+  (391,910,762 prefixes each). The CI seed runs as the saved `cc` line and, with
+  three more failing inputs, as
+  `d127_every_prefix_of_the_known_violating_pdf_inputs_is_stable` (every
+  prefix); both fail on `576e53c`. Seven unit tests in `signatures::pdf` (six
+  fail on `576e53c`; the seventh pins that a footer repeated straight away is
+  still the end; one of the six, the later-revision probe below, also fails with
+  a guard keyed to the chosen footer), `tests/pdf_window_independence.rs` (the
+  scanner, one first revision at 17 distances before the 64 KiB window end; two
+  of its three tests fail on `576e53c`, the third, an update right after the
+  footer, pins that real updates are still carved),
+  `tests/pdf_interleaved_footers.rs` (B-06 on `A0 B0 A1 B1`: the test for a head
+  that runs into another file's footer fails with the analyzer change alone, the
+  test for the carve that ends at the first footer fails on `576e53c`) and three
+  unit tests for `footer_follows_carve` (reach, next header, extent). The value
+  change, measured: the corpus oracle and the 10,000-mutation differential
+  against the 7a712a7 parsers
+  (`corpus_and_10000_mutations_match_the_pre_h47_oracle`, run with `--ignored`)
+  pass with their hashes unchanged; of 1,000,000 generated PDFs analysed at the
+  limit, 27 changed, all from revision 2 or 3 to revision 1 (none to or from a
+  rejection). B-06, three interleaved layouts (the files differ in the first
+  fragment, in the second, in both): with `--fragment-recovery` the exact
+  recoveries are the same on `576e53c` and on the fix (A and B for the first and
+  the third; A only for the second, where the head's carve and the real file
+  validate alike); without it the carve at B's head is one 4,342-byte document
+  where `576e53c` wrote 8,438 bytes holding two. B-06 cost
+  (`--fragment-recovery` only; the default scan reads exactly what it read
+  before): `footer_follows_carve` reads up to 64 KiB past each PDF carve. On a
+  64 MiB FAT32 volume holding 326 deleted corpus PDFs back to back, bytes read
+  go from 539,509,637 to 558,580,613 (+3.5%, all of it from this look; a binary
+  with only the `smart` change reads the old amount) and interleaved wall time
+  (15 runs) from 2.738 s to 2.786 s (+1.8%); on `mixed_fat32.img` 139,107,701 to
+  139,312,415 bytes (+0.15%) and 0.287 s to 0.284 s, on `all-deleted_fat32.img`
+  182,083,246 to 182,563,612 (+0.26%) and 0.362 s to 0.358 s. On the dense
+  volume the exit code goes from 0 to 3: 35 of its PDFs are the corpus's
+  incremental PDF (two footers joined by an update), which
+  `contiguous_range_has_multiple_footers` flags before and after this change,
+  and B-06 spent 977 of its 1,024 default work units on the previous dist. Two
+  of those heads, intact adjacent copies of the same 6,812-byte file, used to be
+  replaced by a join that is no copy of the file (10,547 and 8,212 bytes,
+  labelled `verified`: the copy, its zero fill and the tail of another copy);
+  they now carve exactly the 6,812 bytes (`structural`), B-06 accepts no join
+  for them, and the run's work passes 1,024 (`FRAGMENT_CANDIDATE_LIMIT`;
+  `--max-frag-candidates 1500` completes with exit code 0). A binary with only
+  the `smart` change shows this; one with only the B-06 look does not. Reads of
+  the guard (`strace_reads2.py`, a 6 MiB image: a first revision with a valid
+  xref and no `/Root`, a later footer that is not plausible, 6 MiB of `B`): with
+  the guard keyed to the chosen footer this input read 12,651,820 bytes (2.011x)
+  where the previous dist read 6,425,431; with no blank line before the later
+  footer the previous dist already read 12,651,420, because the same hole was
+  there. The fix reads 6,425,231 and 6,425,431 (1.021x). Through the binary,
+  against the previous dist (`11092be`): 120 of 120 `ab_bench.py --matrix` rows
+  identical on the four benchmark images and on a 64 MiB image of 325 corpus
+  PDFs; tree digest `6b40d716...` (254 files, 10,543,163 bytes) unchanged for
+  `DeletedImage.e01` and its raw twin; on an image of 48 PDFs in the shapes
+  above the old binary carves 9 with a size other than the new rule gives, the
+  new one none. Timing, interleaved, 15 runs each: the 64 MiB PDF image 0.288 s
+  versus 0.284 s (same digest), `--types pdf` 0.241 s versus 0.245 s,
+  `DeletedImage.e01` 0.427 s versus 0.425 s. Bytes read from the image:
+  230,073,618 for both on the 64 MiB PDF image; 11,409,659 versus 11,933,057
+  (+4.6%) on the 48-PDF image, where the window grows once more because the
+  verdict now needs the whole revision window.
+- **Non-decisions:** the fix does not read ahead to the next footer, which would
+  be unbounded (H-07) and is the only way a value could be preserved; the B-06
+  look past a carve is bounded the same way and is not a search for the next
+  footer. It is a signal, not a proof, and it also fires where the
+  multiple-footer test did not: after a plausible first revision whose attached
+  update is not plausible, and for a PDF followed within 64 KiB and before any
+  `%PDF-` by other data that holds `%%EOF` (a PostScript file ends with it).
+  Such a head costs B-06 one more probe and its carve is kept when no join
+  validates. The look reads its 64 KiB whole instead of stopping at the first
+  header or footer in cluster-sized steps; the measured cost is above.
+  `looks_like_partial_revision` (the cut-token guard of D-119), the JPEG and PNG
+  parsers, labels and scores are unchanged; the proptest keeps its fresh seed
+  per run (the CI case is saved as a `cc` line and as a deterministic test). No
+  existing test was changed.

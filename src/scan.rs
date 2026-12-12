@@ -3986,6 +3986,48 @@ fn contiguous_range_has_multiple_footers(
     false
 }
 
+/// D-127: how far past the end of a PDF carve B-06 looks for another footer.
+/// `smart` ends a carve at the first footer that no revision follows, so it no
+/// longer reaches a later footer across unrelated bytes by itself; that is how
+/// an interleaved splice used to show two footers. The reach is the initial
+/// PDF carve window, the distance `smart` could see.
+const TRAILING_FOOTER_REACH: u64 = 64 * 1024;
+
+/// D-127: true when another `%%EOF` follows the carve before the next `%PDF-`
+/// header, within [`TRAILING_FOOTER_REACH`] and the candidate's extent. The
+/// carve then ends at a footer that another fragment may continue, the same
+/// signal as a second footer inside the carve.
+fn footer_follows_carve(
+    source: &dyn ImageSource,
+    cand: &Candidate,
+    carve_end: u64,
+    stop: &Stop,
+) -> bool {
+    let end = carve_end
+        .saturating_add(TRAILING_FOOTER_REACH)
+        .min(cand.extent_end)
+        .min(source.len());
+    let Some(len) = end.checked_sub(carve_end).filter(|len| *len > 0) else {
+        return false;
+    };
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    if stop.check() {
+        return false;
+    }
+    let mut buf = vec![0u8; len];
+    if read_exact_at(source, &mut buf, carve_end).is_err() {
+        return false;
+    }
+    // The next document header ends the reach: what follows belongs to it.
+    let reach = match memchr::memmem::find(&buf, b"%PDF-") {
+        Some(header) => buf.get(..header).unwrap_or(&buf),
+        None => &buf,
+    };
+    memchr::memmem::find(reach, b"%%EOF").is_some()
+}
+
 fn cluster_base(fs: &FsInfo) -> u64 {
     fs.data_start.max(fs.offset)
 }
@@ -5406,13 +5448,18 @@ fn classify_fragment_heads(
                 file.output_len,
                 stop,
             ) || (file.candidate.kind == FileType::Pdf
-                && contiguous_range_has_multiple_footers(
+                && (contiguous_range_has_multiple_footers(
                     source,
                     file.candidate.kind,
                     file.candidate.offset,
                     file.output_len,
                     stop,
-                ));
+                ) || footer_follows_carve(
+                    source,
+                    &file.candidate,
+                    file.candidate.offset.saturating_add(file.output_len),
+                    stop,
+                )));
             (suspicious, suspicious)
         };
         required.insert(key, needs_probe);
@@ -9079,5 +9126,63 @@ mod d121_tests {
         fs::write(&file, b"x").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(insecure_output_dir_warning(&file).is_none());
+    }
+}
+
+/// D-127: B-06 looks past a PDF carve for another footer.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod d127_tests {
+    use super::*;
+    use crate::io::tests::MemSource;
+
+    const CARVE_END: u64 = 100;
+
+    /// A 100-byte carve with `after` behind it; the candidate's extent ends at
+    /// `extent_end`, or at the end of the data.
+    fn follows(after: &[u8], extent_end: Option<u64>) -> bool {
+        let mut data = vec![b'x'; usize::try_from(CARVE_END).unwrap()];
+        data.extend_from_slice(after);
+        let extent_end = extent_end.unwrap_or(data.len() as u64);
+        let candidate = Candidate {
+            offset: 0,
+            extent_end,
+            extent_id: 0,
+            kind: FileType::Pdf,
+        };
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        footer_follows_carve(&MemSource::new(data), &candidate, CARVE_END, &stop)
+    }
+
+    #[test]
+    fn another_footer_after_the_carve_is_seen() {
+        assert!(follows(b"\0\0\0\0 more of the file %%EOF\n", None));
+        assert!(!follows(b"\0\0\0\0 nothing that ends a file", None));
+        assert!(!follows(b"", None));
+    }
+
+    #[test]
+    fn the_next_document_header_ends_the_reach() {
+        assert!(
+            !follows(b"\0\0%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n", None),
+            "a footer behind the next header belongs to that document"
+        );
+        assert!(follows(b"\0..%%EOF\n\0%PDF-1.4\n", None));
+    }
+
+    #[test]
+    fn the_reach_and_the_extent_bound_the_look() {
+        let mut far = vec![0u8; usize::try_from(TRAILING_FOOTER_REACH).unwrap()];
+        far.extend_from_slice(b"%%EOF\n");
+        assert!(
+            !follows(&far, None),
+            "a footer beyond the reach is not seen"
+        );
+        let mut near = vec![0u8; usize::try_from(TRAILING_FOOTER_REACH).unwrap() - 8];
+        near.extend_from_slice(b"%%EOF\n");
+        assert!(follows(&near, None), "a footer inside the reach is seen");
+        // The footer is there, but the extent ends before it.
+        assert!(!follows(b"\0\0\0%%EOF\n", Some(CARVE_END + 2)));
+        assert!(follows(b"\0\0\0%%EOF\n", Some(CARVE_END + 8)));
     }
 }

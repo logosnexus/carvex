@@ -79,7 +79,7 @@ pub(super) fn analyze_with_meter(
         return Need::Reject("PDF document is empty".into());
     }
 
-    let Ok(eofs) = find_eofs(data.get(..search_end).unwrap_or(data), work) else {
+    let Ok(mut eofs) = find_eofs(data.get(..search_end).unwrap_or(data), work) else {
         return Need::WorkLimit;
     };
     if eofs.is_empty() {
@@ -107,6 +107,14 @@ pub(super) fn analyze_with_meter(
         return need;
     }
 
+    // D-127: in Smart mode only the footers that follow one another count. A
+    // later `%%EOF` after bytes that are not a continuation is not part of
+    // this document, so the choice cannot depend on how far the window reads.
+    if mode == PdfEofMode::Smart {
+        let attached = attached_footer_count(data, search_end, &eofs);
+        eofs.truncate(attached);
+    }
+
     let chosen_idx = match mode {
         PdfEofMode::First => 0,
         PdfEofMode::Last => eofs.len() - 1,
@@ -118,16 +126,20 @@ pub(super) fn analyze_with_meter(
     let Some(chosen) = eofs.get(chosen_idx) else {
         return Need::Reject("PDF internal EOF selection error".into());
     };
-    if chosen.objects == 0 {
-        return Need::Reject("PDF has no object headers".into());
-    }
-
-    // The initial read window is deliberately small.  If the selected footer
-    // touches the end of the buffer, or the bytes immediately after it look
-    // like an incremental update, ask for more before declaring completion.
+    // The initial read window is deliberately small.  If the last footer of
+    // the document touches the end of the buffer, or the bytes immediately
+    // after it look like an incremental update, ask for more before declaring
+    // completion.
     if mode == PdfEofMode::Smart && !at_limit {
-        let at_buffer_end = chosen.end >= data.len().saturating_sub(1);
-        let tail = data.get(chosen.end..search_end).unwrap_or(&[]);
+        // D-127: only a longer chain can change the choice, so the guard asks
+        // about the last footer of the chain. The chosen footer can sit
+        // earlier (the later ones are not plausible); its own tail is attached
+        // by construction and would answer `More` for every window size.
+        let Some(last) = eofs.last() else {
+            return Need::Reject("PDF internal EOF selection error".into());
+        };
+        let at_buffer_end = last.end >= data.len().saturating_sub(1);
+        let tail = data.get(last.end..search_end).unwrap_or(&[]);
         // Only ASCII whitespace up to the end of the current window means the
         // document may continue beyond it (linearized files put page 1 before
         // the rest of the document).  NUL padding, JPEG bytes or other data
@@ -138,13 +150,23 @@ pub(super) fn analyze_with_meter(
         // L6/D-119: a cut token can only sit at the window end, so a tail that
         // a document boundary already ended (`search_end < data.len()`) is not
         // cut at all.
+        // D-127: the same holds for the revision window. Until `REVISION_WINDOW`
+        // bytes past the footer's whitespace are visible, a marker could still
+        // arrive inside it, so the footer is not final.
         if at_buffer_end
             || whitespace_to_window_end
             || looks_like_more_revision(tail)
-            || (search_end == data.len() && looks_like_partial_revision(tail))
+            || (search_end == data.len()
+                && (!revision_window_is_complete(tail) || looks_like_partial_revision(tail)))
         {
             return Need::More;
         }
+    }
+
+    // D-127: an object-less footer is rejected only after the guard above, so
+    // a revision that could still follow it is not cut off by a final verdict.
+    if chosen.objects == 0 {
+        return Need::Reject("PDF has no object headers".into());
     }
 
     complete_analysis(data, &version, &eofs, chosen, chosen_idx)
@@ -266,16 +288,60 @@ fn document_boundaries(data: &[u8]) -> Vec<usize> {
     out
 }
 
+/// D-127: how many bytes after a footer (past its leading whitespace) decide
+/// whether a revision follows. Revision markers appear immediately after
+/// `%%EOF` (H-07), so nothing beyond this window can change that decision, and
+/// a window the buffer has not yet shown completely is not a decision yet.
+const REVISION_WINDOW: usize = 64;
+
+/// The part of `tail` that decides whether a revision follows: the tail without
+/// its leading ASCII whitespace (blank lines between revisions are skipped,
+/// however many), capped at `REVISION_WINDOW` bytes.
+fn revision_window(tail: &[u8]) -> &[u8] {
+    let start = tail
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(tail.len());
+    let rest = tail.get(start..).unwrap_or_default();
+    rest.get(..REVISION_WINDOW).unwrap_or(rest)
+}
+
+/// D-127: true once the buffer shows the whole revision window of a footer.
+fn revision_window_is_complete(tail: &[u8]) -> bool {
+    revision_window(tail).len() >= REVISION_WINDOW
+}
+
 fn looks_like_more_revision(tail: &[u8]) -> bool {
     // Bounded window (H-07): revision markers appear immediately after %%EOF;
-    // keep the scan small to avoid per-candidate overhead.
-    let window = tail.get(..tail.len().min(64)).unwrap_or(tail);
-    if window.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
-        return false;
+    // keep the scan small to avoid per-candidate overhead. D-127: leading
+    // whitespace is skipped, and a following `%%EOF` counts as a continuation.
+    let window = revision_window(tail);
+    [
+        b"xref".as_slice(),
+        b"startxref",
+        b"trailer",
+        b" obj",
+        b"%%EOF",
+    ]
+    .iter()
+    .any(|needle| memchr::memmem::find(window, needle).is_some())
+}
+
+/// D-127: how many footers, counted from the first, belong to one document. A
+/// footer is followed by the next one only while a revision continues right
+/// after it (`looks_like_more_revision`). Anything else after a footer (junk,
+/// zeros, another file) ends the document there: a `%%EOF` that follows such
+/// bytes is not part of it, in a short window and in a long one alike.
+fn attached_footer_count(data: &[u8], search_end: usize, eofs: &[EofCandidate]) -> usize {
+    let mut count = 1;
+    while let (Some(footer), Some(_)) = (eofs.get(count - 1), eofs.get(count)) {
+        let tail = data.get(footer.end..search_end).unwrap_or_default();
+        if !looks_like_more_revision(tail) {
+            break;
+        }
+        count += 1;
     }
-    [b"xref".as_slice(), b"startxref", b"trailer", b" obj"]
-        .iter()
-        .any(|needle| memchr::memmem::find(window, needle).is_some())
+    count.min(eofs.len())
 }
 
 /// H-47: a footer is not final while the buffer ends inside a marker that can
@@ -1014,5 +1080,188 @@ mod tests {
             analyze(d, true, PdfEofMode::Smart),
             Need::Reject(_)
         ));
+    }
+
+    /// What a verdict says, so a prefix can be compared with the whole input.
+    /// `More` and `WorkLimit` are not verdicts.
+    fn verdict(need: &Need) -> Option<String> {
+        match need {
+            Need::Analyzed(a) => Some(format!(
+                "end={} complete={} score={} notes={:?}",
+                a.end, a.complete, a.score, a.notes
+            )),
+            Need::Reject(reason) => Some(format!("reject: {reason}")),
+            Need::More | Need::WorkLimit => None,
+        }
+    }
+
+    /// H-47 / D-127: every prefix that is answered (not `More`) must be
+    /// answered as the whole input is. Returns the verdict of the whole input.
+    fn assert_every_final_prefix_matches_the_whole(data: &[u8]) -> String {
+        let whole = verdict(&analyze(data, true, PdfEofMode::Smart))
+            .expect("the whole input at the limit is decided");
+        for len in 0..=data.len() {
+            if let Some(early) = verdict(&analyze(&data[..len], false, PdfEofMode::Smart)) {
+                assert_eq!(early, whole, "prefix of {len} of {} bytes", data.len());
+            }
+        }
+        whole
+    }
+
+    fn stray_text(len: usize) -> Vec<u8> {
+        // Page-description text, as found between revisions of damaged files.
+        let line = b"(signature cluster) Tj\nT*\n";
+        line.iter().copied().cycle().take(len).collect()
+    }
+
+    #[test]
+    fn a_footer_after_unrelated_bytes_is_not_part_of_the_document() {
+        // D-127: a later `%%EOF` that follows 64 or more bytes which are no
+        // revision belongs to something else. Whether the window was long
+        // enough to reach it must not change which footer ends the document.
+        let base = base_pdf();
+        for junk_len in [64usize, 65, 100, 227, 1000] {
+            let mut with_junk = base.clone();
+            with_junk.extend_from_slice(&stray_text(junk_len));
+            let d = incremental(&with_junk);
+            let whole = assert_every_final_prefix_matches_the_whole(&d);
+            assert!(
+                whole.starts_with(&format!("end={} ", base.len())),
+                "junk {junk_len}: {whole}"
+            );
+            assert!(
+                whole.contains("1 %%EOF candidate(s), selected revision 1"),
+                "junk {junk_len}: {whole}"
+            );
+            // `last` and `first` keep their literal meaning.
+            match analyze(&d, true, PdfEofMode::Last) {
+                Need::Analyzed(a) => assert_eq!(a.end, d.len(), "junk {junk_len}"),
+                _ => panic!("expected the last footer"),
+            }
+            match analyze(&d, true, PdfEofMode::First) {
+                Need::Analyzed(a) => assert_eq!(a.end, base.len(), "junk {junk_len}"),
+                _ => panic!("expected the first footer"),
+            }
+        }
+    }
+
+    #[test]
+    fn blank_lines_between_revisions_do_not_detach_the_update() {
+        // D-127: leading whitespace is not "other bytes", however long the
+        // run is (L6 judges a cut token after any whitespace run the same way).
+        for blanks in [1usize, 63, 64, 65, 300] {
+            let mut with_blanks = base_pdf();
+            with_blanks.extend_from_slice(&vec![b'\n'; blanks]);
+            let d = incremental(&with_blanks);
+            let whole = assert_every_final_prefix_matches_the_whole(&d);
+            assert!(
+                whole.starts_with(&format!("end={} ", d.len())),
+                "blanks {blanks}: {whole}"
+            );
+            assert!(
+                whole.contains("2 %%EOF candidate(s), selected revision 2"),
+                "blanks {blanks}: {whole}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_footer_repeated_right_away_is_still_the_end_of_the_document() {
+        // D-127: a second `%%EOF` straight after the first continues it.
+        let mut d = base_pdf();
+        d.extend_from_slice(b"%%EOF\n");
+        let whole = assert_every_final_prefix_matches_the_whole(&d);
+        assert!(whole.starts_with(&format!("end={} ", d.len())), "{whole}");
+        assert!(whole.contains("2 %%EOF candidate(s)"), "{whole}");
+    }
+
+    #[test]
+    fn a_short_tail_of_unrelated_bytes_keeps_the_window_open_until_it_is_complete() {
+        // D-127: a marker could still arrive inside the 64-byte revision
+        // window, so a window that ends before the whole of it is shown is
+        // not final; once it is shown, it is.
+        let mut d = base_pdf();
+        d.extend_from_slice(&stray_text(30));
+        assert!(matches!(analyze(&d, false, PdfEofMode::Smart), Need::More));
+        assert!(matches!(
+            analyze(&d, true, PdfEofMode::Smart),
+            Need::Analyzed(ref a) if a.complete
+        ));
+        d.extend_from_slice(&stray_text(40));
+        assert!(matches!(
+            analyze(&d, false, PdfEofMode::Smart),
+            Need::Analyzed(ref a) if a.complete
+        ));
+    }
+
+    #[test]
+    fn a_marker_inside_the_revision_window_is_found_whatever_the_cut() {
+        // D-127: an update that starts a few bytes after the footer (here 20
+        // bytes of text first) is attached. A window cut inside those bytes
+        // has not shown the whole revision window, so it must not be final.
+        let mut with_text = base_pdf();
+        with_text.extend_from_slice(&stray_text(20));
+        let d = incremental(&with_text);
+        let whole = assert_every_final_prefix_matches_the_whole(&d);
+        assert!(whole.starts_with(&format!("end={} ", d.len())), "{whole}");
+        assert!(
+            whole.contains("2 %%EOF candidate(s), selected revision 2"),
+            "{whole}"
+        );
+    }
+
+    #[test]
+    fn a_later_revision_that_is_not_plausible_does_not_keep_the_window_growing() {
+        // D-127: the first revision is the plausible one (a valid xref; there
+        // is no /Root anywhere) and an update with a bad startxref follows
+        // it. The chain ends at the update, so a long tail after it is final.
+        // A guard that asked about the chosen (first) footer would see its
+        // attached update and answer `More` at every window size, up to the
+        // hard limit.
+        for gap in [0usize, 200] {
+            let mut d = b"%PDF-1.4\n".to_vec();
+            let o1 = d.len();
+            d.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            let xref = d.len();
+            d.extend_from_slice(
+                format!(
+                    "xref\n0 2\n0000000000 65535 f \n{o1:010} 00000 n \n\
+                     trailer\n<< /Size 2 >>\nstartxref\n{xref}\n%%EOF\n"
+                )
+                .as_bytes(),
+            );
+            let first_end = d.len();
+            d.extend_from_slice(&vec![b'\n'; gap]);
+            d.extend_from_slice(b"3 0 obj\n<<>>\nendobj\nstartxref\n999999\n%%EOF\n");
+            d.extend_from_slice(&vec![b'B'; 4096]);
+            match analyze(&d, false, PdfEofMode::Smart) {
+                Need::Analyzed(a) => {
+                    assert!(a.complete, "gap {gap}");
+                    assert_eq!(a.end, first_end, "gap {gap}: the plausible revision wins");
+                }
+                _ => panic!("gap {gap}: the tail after the last footer is final"),
+            }
+            assert_every_final_prefix_matches_the_whole(&d);
+        }
+    }
+
+    #[test]
+    fn an_object_less_first_revision_is_not_rejected_before_the_update_is_seen() {
+        // D-127: the footer without objects is rejected only when nothing can
+        // follow it. A window that ends at it, or right before an object
+        // header, is not final.
+        let mut d = b"%PDF-1.4\nxref\n0 0\ntrailer\n<< /Size 1 >>\nstartxref\n9\n%%EOF\n".to_vec();
+        assert!(matches!(analyze(&d, false, PdfEofMode::Smart), Need::More));
+        d.extend_from_slice(b"\n3 0 obj\n<< /Type /Catalog >>\nendobj\n");
+        let xref = d.len();
+        d.extend_from_slice(
+            format!(
+                "xref\n3 1\n0000000064 00000 n \ntrailer\n<< /Size 4 /Root 3 0 R /Prev 9 >>\n\
+                 startxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let whole = assert_every_final_prefix_matches_the_whole(&d);
+        assert!(whole.starts_with(&format!("end={} ", d.len())), "{whole}");
     }
 }
