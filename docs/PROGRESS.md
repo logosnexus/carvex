@@ -3960,3 +3960,19 @@ Evidence: clippy and the H-22 lint clean, guard silent on the repo and
 Gate: see the commit message.
 Residual risk / next: none; a new allow now fails the gate.
 ```
+
+### Part Q review follow-up 7 — D-123 test: pick the traced carvex by its executable (2026-12-12)
+
+```text
+Task: the D-123 strace test took the first child of strace as carvex. strace
+        forks short-lived helpers while it starts and the tracee is a copy of
+        strace until its exec, so the first child is carvex only most of the
+        time (a probe of 8 starts saw a first child that was already gone
+        once), and the later `kill -s INT` then fails.
+Change: tests/write_durability.rs child_pid() returns the child whose
+        /proc/<pid>/exe is the carvex binary. No product code changes.
+Evidence: 15 consecutive runs of the test pass; the whole write_durability
+        suite passes (15 tests).
+Gate: see the commit message.
+Residual risk / next: none; the L8 tests (next entry) use the same helper.
+```

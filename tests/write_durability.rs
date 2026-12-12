@@ -955,10 +955,24 @@ mod double_sigint {
         }
     }
 
-    /// The pid of the only child of `parent` (the traced carvex under strace).
+    /// The pid of the traced carvex among the children of `parent` (strace).
+    /// strace forks short-lived helper processes while it starts, and the
+    /// tracee is still a copy of strace until its `exec`, so the first child
+    /// is not necessarily carvex: choose the child whose executable is.
     fn child_pid(parent: u32) -> Option<u32> {
         let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).ok()?;
-        children.split_whitespace().next()?.parse().ok()
+        let carvex = Path::new(env!("CARGO_BIN_EXE_carvex"))
+            .file_name()?
+            .to_owned();
+        children
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<u32>().ok())
+            .find(|pid| {
+                fs::read_link(format!("/proc/{pid}/exe"))
+                    .ok()
+                    .and_then(|exe| exe.file_name().map(std::ffi::OsStr::to_owned))
+                    .is_some_and(|name| name == carvex)
+            })
     }
 
     /// D-123: a second SIGINT that lands after the scan has finished, while
