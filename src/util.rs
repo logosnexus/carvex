@@ -67,6 +67,30 @@ fn random_u64() -> u64 {
     std::hash::RandomState::new().build_hasher().finish()
 }
 
+/// D-121: create `path` and any missing parents with mode `0o755` (before the
+/// umask is applied).
+///
+/// `create_dir_all` asks for `0o777`, so under the user-private-group
+/// `umask 002` of Debian, Ubuntu, Kali and Fedora every directory a run created
+/// was `0775` and tripped its own `OUTPUT_DIR_INSECURE` warning. A umask can
+/// still narrow the mode (`077` gives `0700`); it can no longer leave a
+/// directory that carvex created group-writable. An existing directory is left
+/// as it is.
+pub fn create_output_dir_all(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
 /// Encode bytes as lowercase hexadecimal.
 pub fn hex(data: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

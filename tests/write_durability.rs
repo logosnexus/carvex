@@ -650,28 +650,122 @@ fn world_writable_output_directory_warns_but_runs() {
     drop(out);
 }
 
-/// D-117: a group-writable directory is what `umask 002` creates on
-/// user-private-group systems; it must not make every default run warn.
+/// D-107 clause 5 (restored by D-121): a group-writable directory the caller
+/// chose is reported too; another group member can plant names in it.
 #[cfg(unix)]
 #[test]
-fn group_writable_output_directory_does_not_warn() {
+fn group_writable_output_directory_warns() {
     use std::os::unix::fs::PermissionsExt;
 
     let out = tempfile::tempdir().unwrap();
     fs::set_permissions(out.path(), fs::Permissions::from_mode(0o775)).unwrap();
     let mut opts = raw_jpeg_options(SyncMode::None);
     opts.manifest = false;
-    let (out, report) = run_in_dir(jpeg_grid(1, 4096), &opts, out, "private-group.img");
+    let (out, report) = run_in_dir(jpeg_grid(1, 4096), &opts, out, "group.img");
     assert_eq!(report.files.len(), 1);
     assert!(
-        !report
+        report
             .warnings
             .iter()
-            .any(|w| w.code == "OUTPUT_DIR_INSECURE"),
-        "unexpected warning for a 0775 directory: {:?}",
+            .any(|w| w.code == "OUTPUT_DIR_INSECURE" && !w.incomplete()),
+        "missing non-incomplete OUTPUT_DIR_INSECURE for 0775: {:?}",
         report.warnings
     );
     drop(out);
+}
+
+/// D-121: a directory carvex creates is `0755` at most whatever the umask, so
+/// a default run under the user-private-group `umask 002` (Debian, Ubuntu,
+/// Kali, Fedora) neither leaves group-writable directories nor warns about its
+/// own. The umask is set by a shell around the child: it is process-global and
+/// must not be changed inside the test process.
+#[cfg(unix)]
+mod created_output_directory {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// Returns the output directory and the parsed report of a CLI run under
+    /// `umask <umask>` into a directory (and parent) that do not exist yet.
+    fn scan_under_umask(umask: &str, root: &Path) -> (PathBuf, serde_json::Value) {
+        let image = root.join("image.img");
+        fs::write(&image, jpeg_grid(2, 4096)).unwrap();
+        let out = root.join("new-parent").join("out");
+        let report = root.join("report.json");
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask {umask} && exec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_carvex"))
+            .args([
+                "scan",
+                image.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--types",
+                "jpeg",
+                "--min-size",
+                "1",
+                "--threads",
+                "1",
+                "--sync",
+                "none",
+                "--quiet",
+                "--json-report",
+                report.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn sh");
+        assert!(
+            matches!(status.code(), Some(0 | 3)),
+            "carvex failed under umask {umask}: {status:?}"
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        (out, report)
+    }
+
+    fn warning_codes(report: &serde_json::Value) -> Vec<String> {
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| w["code"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn umask_002_does_not_leave_group_writable_directories_or_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, report) = scan_under_umask("002", dir.path());
+        assert_eq!(mode_of(&out), 0o755, "the output directory");
+        assert_eq!(
+            mode_of(out.parent().unwrap()),
+            0o755,
+            "a parent created on the way"
+        );
+        assert!(
+            !warning_codes(&report).contains(&"OUTPUT_DIR_INSECURE".to_string()),
+            "the run warned about a directory it created itself: {report}"
+        );
+        assert!(!collect_files(&out).is_empty(), "no output was written");
+    }
+
+    #[test]
+    fn a_stricter_umask_still_narrows_the_created_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, report) = scan_under_umask("077", dir.path());
+        assert_eq!(mode_of(&out), 0o700, "umask 077 must still apply");
+        assert!(!warning_codes(&report).contains(&"OUTPUT_DIR_INSECURE".to_string()));
+    }
 }
 
 /// H-57: a write failure must not discard the index of files already

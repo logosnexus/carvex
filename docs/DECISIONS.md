@@ -3293,6 +3293,9 @@ decision, and the consequences.
 
 ## D-117. Q23 follow-up: only a world-writable output directory warns (2026-12-12)
 
+> **Superseded by D-121:** the rule below is reverted to D-107 clause 5 and the
+> noise is removed at its source (carvex creates its directories `0755`).
+
 - **Context:** D-107 clause 5 warned on any group/world write bit (`0o022`).
   On user-private-group systems (Debian, Ubuntu, Kali, Fedora; `umask 002`) the
   directory the run creates itself is `0775`, so every default scan printed
@@ -3413,3 +3416,42 @@ decision, and the consequences.
   need a new `CarveData` field and aggregation and is left to the maintainer
   if operators need it. A run that used to exit 3 only because of this skip
   now exits 0.
+
+## D-121. H-58 follow-up 2: create output directories 0755 and restore the group/world rule (2026-12-12)
+
+- **Context:** D-117 silenced `OUTPUT_DIR_INSECURE` on default runs under the
+  user-private-group `umask 002` by narrowing the rule to the world-write
+  bit. The noise came from the other side of the check:
+  `prepare_output_dir` (and `ensure_output_parent` for per-volume
+  sub-directories) called `create_dir_all`, which asks for `0o777`, so
+  `umask 002` produced `0775`, a directory carvex created itself that failed
+  carvex's own check (22 of 24 identity-matrix rows differed on `warnings`).
+  Narrowing the rule hid that and opened D-117's known gap: a pre-existing
+  setgid team directory (`2775`) passed with `-o` no longer warned although
+  its group has other members. The maintainer asked for the best-practice
+  option on 2026-12-12.
+- **Decision:** (amends D-117, restores D-107 clause 5) `util::create_output_dir_all`
+  creates the directory and every missing parent with
+  `DirBuilder::recursive(true).mode(0o755)` on Unix (`create_dir_all`
+  elsewhere); `prepare_output_dir` and `ensure_output_parent` use it. A
+  umask can only remove bits, so `umask 002` gives `0755` and `umask 077`
+  gives `0700`. `insecure_output_dir_warning` tests `mode & 0o022` again and
+  its message is the one of D-107. An existing directory keeps its mode. The
+  warning stays non-incomplete and the run continues.
+- **Evidence:** `d121_tests` (0700, 0750, 0755 and 0555 are silent; 0770, 0775,
+  0707, 0757, 0777, 1777 and 2775 warn; a nested directory created for the
+  run is never wider than `0755`; an existing `0775` directory keeps its
+  mode). CLI tests `created_output_directory::*` run the binary through
+  `sh -c 'umask 002 && exec ...'` into a missing nested path: the directory
+  and its created parent are `0755`, there is no `OUTPUT_DIR_INSECURE` and the
+  outputs are written; under `umask 077` the directory is `0700`. With
+  `create_dir_all` put back the `umask 002` test fails (`left: 509, right:
+  493`) and so does the unit test. `group_writable_output_directory_warns`
+  (a chosen `0775` directory warns, not incomplete) replaces D-117's
+  `..._does_not_warn`.
+- **Non-decisions:** a directory the user made with `mkdir` under `umask 002`
+  (`0775`) still warns on each run; that is a true statement about a directory
+  the caller chose, and `chmod 755` silences it. A team that relied on
+  carvex creating group-writable output directories must pre-create them.
+  Output files keep mode `0644`; the manifest, report and CSV parents are
+  created as before.

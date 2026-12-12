@@ -7673,7 +7673,7 @@ fn ensure_output_parent(paths: &OutputPaths, created_dirs: &mut HashSet<PathBuf>
     if created_dirs.contains(parent) {
         return Ok(());
     }
-    fs::create_dir_all(parent)
+    crate::util::create_output_dir_all(parent)
         .with_context(|| format!("cannot create output directory '{}'", parent.display()))?;
     created_dirs.insert(parent.to_path_buf());
     Ok(())
@@ -8008,15 +8008,15 @@ fn start_progress(
     }))
 }
 
-/// H-58/Q23: an output directory any user can create entries in is reported,
-/// not refused; the temporary-name fix still prevents a plant from being
-/// followed.
+/// H-58/Q23: an output directory another user can create entries in is
+/// reported, not refused; the temporary-name fix still prevents a plant from
+/// being followed.
 ///
-/// Only the world-write bit counts (D-117). On user-private-group systems
-/// (Debian, Ubuntu, Kali, Fedora: `umask 002`) every directory the run
-/// creates itself is `0775` and its group holds only the invoking user, so
-/// warning on the group bit made every default run noisy and failed the
-/// byte-identity matrix (`ab_bench.py --matrix`) on those machines.
+/// Any group or world write bit counts (D-107 clause 5). A directory the run
+/// creates itself is made `0o755` whatever the umask (D-121), so under the
+/// user-private-group `umask 002` of Debian, Ubuntu, Kali and Fedora a default
+/// run does not trip this on its own directory; only a directory the caller
+/// chose that is writable by others does.
 #[cfg(unix)]
 fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
     use std::os::unix::fs::PermissionsExt;
@@ -8025,14 +8025,14 @@ fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
         return None;
     }
     let mode = metadata.permissions().mode();
-    if mode & 0o002 == 0 {
+    if mode & 0o022 == 0 {
         return None;
     }
     Some(Warning::new(
         "OUTPUT_DIR_INSECURE",
         format!(
-            "output directory '{}' is world-writable (mode {:04o}); \
-             any user can create entries there",
+            "output directory '{}' is group/world-writable (mode {:04o}); \
+             another user can create entries there",
             out_dir.display(),
             mode & 0o7777
         ),
@@ -8063,7 +8063,7 @@ fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {
             );
         }
     } else {
-        fs::create_dir_all(out_dir)
+        crate::util::create_output_dir_all(out_dir)
             .with_context(|| format!("cannot create '{}'", out_dir.display()))?;
     }
     Ok(())
@@ -8931,10 +8931,11 @@ mod h50_tests {
     }
 }
 
-/// D-117: the output-directory warning follows the world-write bit only.
+/// D-121: the output-directory warning follows any group or world write bit
+/// again, and a directory the run creates is never wider than `0o755`.
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
-mod d117_tests {
+mod d121_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -8944,16 +8945,43 @@ mod d117_tests {
         insecure_output_dir_warning(dir.path()).is_some()
     }
 
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
     #[test]
-    fn only_a_world_writable_output_directory_is_reported() {
-        // `umask 002` (user-private groups) creates 0775: no warning.
-        for mode in [0o700, 0o750, 0o755, 0o770, 0o775] {
+    fn a_group_or_world_writable_output_directory_is_reported() {
+        for mode in [0o700, 0o750, 0o755, 0o555] {
             assert!(!warns(mode), "mode {mode:04o} must not warn");
         }
-        // Any user can create entries: warn, sticky or not.
-        for mode in [0o707, 0o757, 0o777, 0o1777] {
+        // Another user (group member or anyone) can create entries: warn,
+        // sticky or setgid or not.
+        for mode in [0o770, 0o775, 0o707, 0o757, 0o777, 0o1777, 0o2775] {
             assert!(warns(mode), "mode {mode:04o} must warn");
         }
+    }
+
+    #[test]
+    fn a_directory_created_for_the_run_is_never_group_or_world_writable() {
+        // Whatever umask this test process runs under: the requested mode is
+        // 0o755 and a umask only removes bits.
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a").join("b");
+        prepare_output_dir(&nested, false).unwrap();
+        for created in [dir.path().join("a"), nested.clone()] {
+            let mode = mode_of(&created);
+            assert_eq!(mode & 0o022, 0, "{created:?} is {mode:04o}");
+            assert_eq!(mode & !0o755, 0, "{created:?} is wider than 0755");
+        }
+        assert!(insecure_output_dir_warning(&nested).is_none());
+    }
+
+    #[test]
+    fn an_existing_output_directory_keeps_its_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        prepare_output_dir(dir.path(), false).unwrap();
+        assert_eq!(mode_of(dir.path()), 0o775);
     }
 
     #[test]
