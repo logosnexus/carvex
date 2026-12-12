@@ -157,6 +157,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and no longer drops the file: the repair is declined and the file is carved
   unrepaired with a `repair reason:` note, like every other repair failure.
   This replaces the `CANDIDATE_SKIPPED_BUDGET` skip (exit 3) of D-104 clause 3.
+- H-60 follow-up (D-122): a third SIGINT/Ctrl-C now exits 130 at once (no
+  report, `*.tmp*` files may remain), and the second and third print a notice.
+  Since H-60 no number of Ctrl-C could end a run blocked where no stop check
+  runs (a read of a hung mount or pipe, a stalled flush). The README exit-code
+  table gains the missing 130 row and no longer says a second signal exits
+  immediately.
 - H-58 follow-up (D-117, D-121): directories carvex creates (the output
   directory, its missing parents and per-volume sub-directories) are made
   `0755` before the umask instead of `0777`, so a default run under the

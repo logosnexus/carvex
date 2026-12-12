@@ -3455,3 +3455,37 @@ decision, and the consequences.
   carvex creating group-writable output directories must pre-create them.
   Output files keep mode `0644`; the manifest, report and CSV parents are
   created as before.
+
+## D-122. H-60 follow-up (L5): the third SIGINT exits at once (2026-12-12)
+
+- **Context:** D-109 removed the exit from the second SIGINT so that a double
+  Ctrl-C still finishes the report and the cleanup (the frozen A probe left 171
+  temporary files and no report). It also removed every SIGINT way to end a
+  run that is blocked where no stop check can run: a blocking read of a hung
+  mount or pipe, a stalled `syncfs`. Reproduction on `88364ff` (equivalent to
+  the red probe of the test below): `carvex scan -` with a stdin pipe nobody
+  writes to; after three SIGINTs the process is still alive 15 s later and
+  printed nothing. Only SIGTERM or SIGQUIT (not caught) and SIGKILL
+  still end it, and an operator at a terminal pressing Ctrl-C does not think
+  of them. The maintainer asked for the best-practice option on 2026-12-12.
+- **Decision:** (amends the D-109 non-decisions) the third SIGINT of a scan
+  calls `process::exit(130)` from the handler registered with `ctrlc`
+  (`on_sigint`), after the second printed a notice naming the escape. The
+  first SIGINT stays silent. `Interrupt::request` returns its saturating
+  signal count and `dispatch_interrupt` forwards it; neither exits, so the
+  library API and the unit tests that dispatch repeatedly are unaffected, and
+  the `u8` counter no longer wraps. The escape gives up what D-109
+  guarantees: no report, and `*.tmp*` files may remain (no temporary registry
+  was added; the next run's `--force` handles them). A handler thread never
+  panics on a closed stderr.
+- **Evidence:** `scan::interrupt::tests` (count, saturation, only the third
+  signal asks for the escape, notices) and `tests/sigint_escape.rs`: the binary
+  reads its image from a stdin pipe that stays open and silent, two SIGINTs
+  leave it running for 800 ms, the third ends it with exit 130 and both
+  notices on stderr. With the `exit` removed the test fails after 16 s ("the
+  third SIGINT did not end the run").
+- **Non-decisions:** one SIGINT still exits 4 and two exit 130 after the
+  report; exit codes, report fields and output bytes are unchanged for every
+  run that is not interrupted three times. No handler-time filesystem work.
+  Windows behaviour is the `ctrlc` event handler calling the same function
+  (source-level claim only).

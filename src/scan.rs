@@ -8450,12 +8450,15 @@ mod h38_tests {
     fn interrupt_handler_targets_only_the_latest_scan() {
         let first = install_interrupt_handler().unwrap();
         let second = install_interrupt_handler().unwrap();
-        super::interrupt::dispatch_interrupt();
+        assert_eq!(super::interrupt::dispatch_interrupt(), 1);
         assert!(!first.requested(), "the replaced scan was interrupted");
         assert!(second.requested(), "the current scan was not interrupted");
         assert!(!second.forced(), "one signal must only request a stop");
-        super::interrupt::dispatch_interrupt();
+        assert_eq!(super::interrupt::dispatch_interrupt(), 2);
         assert!(second.forced(), "the second signal must force the exit");
+        // D-122: dispatching only counts; the exit of the third signal lives
+        // in the ctrlc handler, so this call must return.
+        assert_eq!(super::interrupt::dispatch_interrupt(), 3);
     }
 
     /// H-38: a failed temporary-file cleanup is visible as a warning instead
