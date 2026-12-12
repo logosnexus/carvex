@@ -625,11 +625,11 @@ fn planted_symlink_at_temp_name_is_never_followed() {
     assert_no_temps(&files);
 }
 
-/// H-58/Q23: a group- or world-writable output directory is reported (the
-/// attacker can plant names there) but the run still writes the evidence.
+/// H-58/Q23: a world-writable output directory is reported (any user can
+/// plant names there) but the run still writes the evidence.
 #[cfg(unix)]
 #[test]
-fn group_writable_output_directory_warns_but_runs() {
+fn world_writable_output_directory_warns_but_runs() {
     use std::os::unix::fs::PermissionsExt;
 
     let out = tempfile::tempdir().unwrap();
@@ -646,6 +646,30 @@ fn group_writable_output_directory_warns_but_runs() {
     assert!(
         !warning.incomplete(),
         "the insecure-directory warning must not change the exit code"
+    );
+    drop(out);
+}
+
+/// D-117: a group-writable directory is what `umask 002` creates on
+/// user-private-group systems; it must not make every default run warn.
+#[cfg(unix)]
+#[test]
+fn group_writable_output_directory_does_not_warn() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let out = tempfile::tempdir().unwrap();
+    fs::set_permissions(out.path(), fs::Permissions::from_mode(0o775)).unwrap();
+    let mut opts = raw_jpeg_options(SyncMode::None);
+    opts.manifest = false;
+    let (out, report) = run_in_dir(jpeg_grid(1, 4096), &opts, out, "private-group.img");
+    assert_eq!(report.files.len(), 1);
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|w| w.code == "OUTPUT_DIR_INSECURE"),
+        "unexpected warning for a 0775 directory: {:?}",
+        report.warnings
     );
     drop(out);
 }

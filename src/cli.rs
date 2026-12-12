@@ -150,8 +150,9 @@ struct ScanArgs {
     max_truncated_size: u64,
     /// Maximum concurrent working memory for carve, join and write buffers;
     /// carved output is streamed from the source, not retained in RAM. The
-    /// E01 chunk table and per-thread inflate buffers are outside this bound:
-    /// it is not a total-RSS cap.
+    /// E01 chunk table (checked against this value when the image opens) and
+    /// per-thread inflate buffers are not part of that pool: it is not a
+    /// total-RSS cap.
     #[arg(long, value_parser = parse_size, default_value = "1G")]
     max_memory: u64,
     /// Maximum sections in one container segment (0 = unlimited)
