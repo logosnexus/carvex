@@ -372,6 +372,10 @@ without an offset vector, and the output length must equal the declared size
 exactly. The full compressed IDAT payload, decoded image and row-offset vector
 are never materialized. JPEG and PDF use their own bounded checks and are not
 covered by the PNG-specific inflation bound; neither renders payload content.
+The PNG/PDF zlib back-end chosen by `flate2` is recorded in
+`tool_info.inflate_backend`. On a corrupt stream the cut is the decoder's
+first error, so that end is back-end-dependent; H-62 pins the current
+`miniz_oxide` answer instead of hiding it (D-114).
 
 H-44 made the measured PDF validator paths linear and put every analyzer,
 validator and repair loop under the same deterministic per-candidate work

@@ -1022,6 +1022,27 @@ pub struct ToolInfo {
     pub commit: String,
     /// Rust compiler version used to build this binary.
     pub rustc: String,
+    /// zlib back-end selected by flate2 at build time (H-62).
+    pub inflate_backend: String,
+}
+
+impl ToolInfo {
+    /// H-62: the values are fixed at build time; `inflate_backend` comes from
+    /// `Cargo.lock` through `build.rs`, so a report states which decoder made
+    /// the corrupt-stream cut decisions.
+    fn current() -> Self {
+        Self {
+            name: "Lazare".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            commit: option_env!("LAZARE_GIT_COMMIT").unwrap_or("unknown").into(),
+            rustc: env!("LAZARE_RUSTC").into(),
+            inflate_backend: format!(
+                "miniz_oxide {} (flate2 {})",
+                option_env!("LAZARE_MINIZ_OXIDE_VERSION").unwrap_or("unknown"),
+                option_env!("LAZARE_FLATE2_VERSION").unwrap_or("unknown")
+            ),
+        }
+    }
 }
 
 /// Configuration/data structure.
@@ -2187,12 +2208,7 @@ fn assemble_scan_report(assembly: ScanReportAssembly<'_>) -> ScanReport {
     ScanReport {
         schema_version: SCHEMA_VERSION,
         tool: format!("Lazare {}", env!("CARGO_PKG_VERSION")),
-        tool_info: ToolInfo {
-            name: "Lazare".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            commit: option_env!("LAZARE_GIT_COMMIT").unwrap_or("unknown").into(),
-            rustc: env!("LAZARE_RUSTC").into(),
-        },
+        tool_info: ToolInfo::current(),
         image: image.to_string(),
         input,
         image_size: image_len,
@@ -2396,12 +2412,7 @@ pub fn partial_report(
     ScanReport {
         schema_version: SCHEMA_VERSION,
         tool: format!("Lazare {}", env!("CARGO_PKG_VERSION")),
-        tool_info: ToolInfo {
-            name: "Lazare".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            commit: option_env!("LAZARE_GIT_COMMIT").unwrap_or("unknown").into(),
-            rustc: env!("LAZARE_RUSTC").into(),
-        },
+        tool_info: ToolInfo::current(),
         image: input.image.to_string(),
         input: input_info,
         image_size: input.image_len,

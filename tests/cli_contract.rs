@@ -355,6 +355,31 @@ fn emitted_report_matches_the_published_schema() {
 
     assert_schema_keys("", &report, false);
     assert_schema_keys("/properties/tool_info", &report["tool_info"], false);
+    // H-62: four corrupt PNG ends depend on the inflater that stops first, so
+    // every schema-2 report names the locked back-end and its versions.
+    let lock =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock")).unwrap();
+    let lock_version = |package: &str| -> String {
+        let needle = format!("name = \"{package}\"");
+        for block in lock.split("[[package]]") {
+            if block.lines().any(|line| line.trim() == needle) {
+                for line in block.lines() {
+                    if let Some(value) = line.trim().strip_prefix("version = \"") {
+                        return value.trim_end_matches('"').to_string();
+                    }
+                }
+            }
+        }
+        panic!("{package} missing from Cargo.lock");
+    };
+    assert_eq!(
+        report["tool_info"]["inflate_backend"],
+        format!(
+            "miniz_oxide {} (flate2 {})",
+            lock_version("miniz_oxide"),
+            lock_version("flate2")
+        )
+    );
     assert_schema_keys("/properties/input", &report["input"], false);
     assert!(
         schema
