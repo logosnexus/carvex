@@ -50,6 +50,9 @@ cargo build --release
 cargo test
 ```
 
+`rust-toolchain.toml` pins Rust 1.100.0 for build, test and lint; every
+schema-2 report records the compiler that actually ran in `tool_info.rustc`.
+
 ### 2. Inspect a disk image
 
 ```bash
@@ -131,7 +134,7 @@ Main options:
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
 | `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |
 | `--max-truncated-size <MAX_TRUNCATED_SIZE>` | `16M` | Maximum size of a truncated file written without --repair (0 = unlimited) |
-| `--max-memory <MAX_MEMORY>` | `1G` | Maximum concurrent working memory for carve, join and write buffers; carved output is streamed from the source, not retained in RAM |
+| `--max-memory <MAX_MEMORY>` | `1G` | Maximum concurrent working memory for carve, join and write buffers; carved output is streamed from the source, not retained in RAM. The E01 chunk table and per-thread inflate buffers are outside this bound: it is not a total-RSS cap |
 | `--max-container-sections <MAX_CONTAINER_SECTIONS>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
 | `--max-validator-memory <MAX_VALIDATOR_MEMORY>` | `268435456` | Maximum working memory for one decode validator (0 = default) (alias: `--max-decode-bytes`) |
 | `--max-candidates <MAX_CANDIDATES>` | `1000000` | Deterministic limit on header candidates evaluated (0 = default limit) |
@@ -514,7 +517,7 @@ not supported, so those still require conversion with another forensic tool.
 7. **Performance** depends on cache, disk, and CPU count. The figures in the report are from a 4-CPU machine, 64 MiB images, and a warm cache.
 8. **No real-world Windows testing.** The PE binary was built and format-checked but has not been run on Windows in the development environment.
 9. **Fixture-level container coverage.** The B-04 readers were verified with generated images, not `ewfacquire`/`ewfexport` output. The dynamic VHD reader uses the block allocation table but does not interpret the per-sector presence bitmap inside an allocated block.
-10. **Resource-budget scope.** `--max-memory` bounds concurrent carve, B-06 join and write buffers, not total process RSS. `--max-candidates`, `--max-work-per-candidate` and `--max-output` are deterministic work-unit limits; `--time-budget` is a wall-clock safety net and flags its partial report as `nondeterministic_stop: true`. All four emit coded warnings and exit 3 on excess. Carved bytes are re-read from the read-only source and verified by SHA-256 before an output is renamed into place. Decode validation has its own `--max-validator-memory` bound and streams PNG inflation; JPEG/PDF decoder internals are not fully instrumented.
+10. **Resource-budget scope.** `--max-memory` bounds concurrent carve, B-06 join and write buffers, not total process RSS: the E01 chunk table (40 bytes per chunk), the per-thread inflate buffers (at most 1 MiB each) and allocator/page-table overhead are outside it. `--max-candidates`, `--max-work-per-candidate` and `--max-output` are deterministic work-unit limits; `--time-budget` is a wall-clock safety net and flags its partial report as `nondeterministic_stop: true`. All four emit coded warnings and exit 3 on excess. Carved bytes are re-read from the read-only source and verified by SHA-256 before an output is renamed into place. Decode validation has its own `--max-validator-memory` bound and streams PNG inflation; JPEG/PDF decoder internals are not fully instrumented.
 11. **Panic containment.** A panic in one candidate's analysis/validation or one B-06 join attempt is recorded as an `internal_errors[]` entry (offset, type, message), counted in `stats.internal_errors`, reported by `CANDIDATE_PANIC` and exits 3; other candidates continue. A panic while opening a container becomes a typed error. Profiles keep `panic = "unwind"` so containment can work. This is defence in depth, not a substitute for parser tests, and no fuzzing claim is made here.
 
 ## Project structure

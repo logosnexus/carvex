@@ -253,6 +253,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- H-63 (Part Q): the SIGINT state moved verbatim to `src/scan/interrupt.rs`
+  (re-exported as `scan::Interrupt` / `scan::install_interrupt_handler`), the
+  `FileType`, `ScanMode` and `PdfEofMode` variants now have real `--help`
+  descriptions, and the docs state that the E01 chunk table, per-thread
+  inflate buffers and allocator overhead are outside `--max-memory`, plus the
+  Rust 1.100.0 build/test/lint pin. No output, budget accounting, warning or
+  exit-code change; the remaining H-63 module splits and repository debt are
+  recorded as open (D-115).
 - H-61 (Part Q): no performance change adopted. The fused first-byte
   discovery (`memchr3`) and the parallel 64-file staging window were built,
   passed the identity tests and measured 0.78×/0.84× and 0.91× against the

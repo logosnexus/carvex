@@ -3209,3 +3209,33 @@ decision, and the consequences.
 - **Non-decisions:** no PNG end, default digest, dependency, feature, warning
   or exit-code change; `zlib-rs` stays rejected. The structural chunk-boundary
   cut remains open for a future digest-version decision.
+
+## D-115. H-63 partial debt cleanup: interrupt module, real value help, documented budget scope (2026-12-11)
+
+- **Context:** H-63 lists seven architectural smells. The 8 k-line `scan.rs`
+  split, the 77.9 MiB of `dist/` history, the untracked fuzz corpus and
+  lock-file churn each need separate work. The interrupt seam is
+  self-contained, the placeholder enum help is user-visible in `scan --help`,
+  and the E01/thread-inflate memory exclusions were undocumented next to
+  `--max-memory`.
+- **Decision:** move `InterruptInner`, `Interrupt`, the handler statics,
+  `dispatch_interrupt` and `install_interrupt_handler` verbatim into
+  `src/scan/interrupt.rs`; `scan` re-exports `Interrupt` and
+  `install_interrupt_handler`, so `cli.rs` and library users see no API
+  change. Give every `FileType`, `ScanMode` and `PdfEofMode` variant a real
+  `#[value(help)]` string so `scan --help` no longer prints "The `First`
+  variant of ..." placeholders. Document that `--max-memory` excludes the E01
+  chunk table (40 bytes per chunk), the per-thread inflate buffers (at most
+  1 MiB each) and allocator/page-table overhead, and that the 1.100.0 pin is
+  the build/test/lint toolchain while every report carries the compiler that
+  actually ran in `tool_info.rustc`.
+- **Evidence:** the move adds no test and changes no test count (299 before
+  and after); the help text was checked from the built binary; the golden
+  digest stays `6b40d716…` and `clippy -D warnings`, `fn_len.py` and the gate
+  stay green. The interrupt-target unit test still runs, now through the
+  child module's dispatcher.
+- **Non-decisions:** no `MemoryBudget::charge_fixed` call, no split of the
+  budget/write/repair sections, no history rewrite, no fuzz-corpus move and no
+  dependency change. Those H-63 directions stay open; the pure move follows
+  the one-module-per-commit rule and is the only H-63 change with an identity
+  oracle that does not need a product decision.
