@@ -3779,3 +3779,29 @@ Residual risk / next: H-61 remains a proposal, not a regression: no code,
         re-read/verify/write of each output with the carve stage (the bytes
         are produced there) and must beat the same 1.25x bar on raw and E01.
 ```
+
+### Part Q H-62 — the inflate back-end is named and its corrupt-stream cut is pinned (2026-12-11)
+
+```text
+Task: H-62 — four truncated PNG sizes depend on the inflate back-end; Q20's
+        zlib-rs digest c4c32469... differed from the required 6b40d716...
+        without an explanation.
+Change: no output change. tool_info now carries inflate_backend, built from
+        Cargo.lock as "miniz_oxide 0.9.1 (flate2 1.1.11)"; the schema, the
+        contract test and docs/REPORT.md describe it. A unit test pins one
+        corrupt zlib stream to the current decoder's cut so a future back-end
+        change cannot be silent. The structural PNG-end fix was rejected for
+        this run because it would change four default files and the digest.
+Evidence: zlib-rs differs in exactly four PNGs (offsets 26,272,069 /
+        26,352,874 / 135,526,115 / 136,621,582; miniz/zlib sizes 2,656/665,
+        4,509/4,504, 16,499/16,478, 414/428). The pinned 2195-byte fixture
+        has a bit flipped at byte 452: reference zlib rejects it there,
+        miniz_oxide 0.9.1 consumes 2,189 bytes and stops at the last complete
+        row. The contract test also checks the exact Cargo.lock versions.
+Gate: GATE GREEN (scripts/gate.sh, 2026-12-11; /home/kali/gate-logs/h62.log:
+      exit 0; dist stale outside CI as expected until the Part Q final rebuild).
+Residual risk / next: the four sizes still move if flate2's backend changes;
+        the report now says which decoder ran, and the pin forces a deliberate
+        update. A structural cut can only land with a new default-digest
+        decision (D-114).
+```

@@ -39,13 +39,14 @@
     "tool": { "type": "string" },
     "tool_info": {
       "type": "object",
-      "required": ["name", "version", "commit", "rustc"],
+      "required": ["name", "version", "commit", "rustc", "inflate_backend"],
       "additionalProperties": false,
       "properties": {
         "name": { "type": "string" },
         "version": { "type": "string" },
         "commit": { "type": "string" },
-        "rustc": { "type": "string", "description": "Rust compiler version used to build the binary" }
+        "rustc": { "type": "string", "description": "Rust compiler version used to build the binary" },
+        "inflate_backend": { "type": "string", "description": "zlib back-end selected by flate2 at build time (H-62)" }
       }
     },
     "image": { "type": "string" },

@@ -3175,3 +3175,37 @@ decision, and the consequences.
   change; the H-59 matrix and digest oracle, D-110…D-112 and the frozen Part O
   files stand. Revisit only with a measured design that overlaps staging with
   carving and still clears the same A/B bar.
+
+## D-114. H-62 names the inflate back-end and pins its corrupt-stream cut; the default digest stays (2026-12-11)
+
+- **Context:** Q20 (D-98) rejected `zlib-rs` because the carved digest changed
+  to `c4c32469…`, but left the cause unexplained. H-62 shows exactly four
+  files differ, all PNGs with corrupt IDAT streams: offset 26,272,069
+  (miniz_oxide 2,656 B / zlib-rs 665 B), 26,352,874 (4,509 / 4,504),
+  135,526,115 (16,499 / 16,478) and 136,621,582 (414 / 428). The labels are
+  identical; only the end of the truncated candidate moves. `png_inflate_end`
+  maps `zlib_prefix_valid_rows`' consumed count back to a file offset, so the
+  cut is the decoder's own error position. The harness offers two fixes: make
+  the end structural (chunk CRC / IEND / next chunk) or fix the back-end in
+  the report and test that intact streams are back-end-independent.
+- **Decision:** keep the locked `miniz_oxide 0.9.1` back-end through
+  `flate2 1.1.11` and keep the default digest `6b40d716…`. Record the decoder
+  in every schema-2 report as `tool_info.inflate_backend =
+  "miniz_oxide 0.9.1 (flate2 1.1.11)"`, derived from `Cargo.lock` by
+  `build.rs`, and pin the current corrupt-stream cut in a unit test. A
+  back-end change must update that pin deliberately and re-derive the four
+  PNG sizes. The structural fix is not taken in this run because it would
+  change four default outputs and the frozen digest, which needs its own
+  Q-decision and a legacy-digest record.
+- **Evidence:** the pinned fixture is 256 five-hundred-byte rows compressed
+  at level 1 with one bit flipped at compressed byte 452. Reference zlib
+  rejects that byte ("invalid distance too far back"); the current
+  miniz_oxide consumes 2,189 of the 2,195 bytes and stops at the last complete
+  row. The contract test compares `tool_info.inflate_backend` with the versions
+  read from `Cargo.lock`, so a lock bump cannot silently keep the old label.
+  Intact-stream output is unchanged: every A/B run and the H-62 focused tests
+  keep 254 files / 10,543,163 B / `6b40d716…`. This resolves the unexplained
+  part of D-98's Q20 result.
+- **Non-decisions:** no PNG end, default digest, dependency, feature, warning
+  or exit-code change; `zlib-rs` stays rejected. The structural chunk-boundary
+  cut remains open for a future digest-version decision.

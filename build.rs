@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/heads");
     println!("cargo:rerun-if-env-changed=CARVEX_REQUIRE_MKNTFS");
+    println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rustc-check-cfg=cfg(carvex_has_mkntfs)");
 
     // H-29: the five mkntfs-dependent integration tests are visible SKIPs by
@@ -19,6 +20,14 @@ fn main() {
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=CARVEX_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=CARVEX_RUSTC={}", rustc_version());
+    println!(
+        "cargo:rustc-env=CARVEX_FLATE2_VERSION={}",
+        lock_version("flate2").unwrap_or_else(|| "unknown".into())
+    );
+    println!(
+        "cargo:rustc-env=CARVEX_MINIZ_OXIDE_VERSION={}",
+        lock_version("miniz_oxide").unwrap_or_else(|| "unknown".into())
+    );
 }
 
 fn require_mkntfs() -> bool {
@@ -38,6 +47,29 @@ fn rustc_version() -> String {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// H-62: the locked version of a dependency. Reports name the zlib
+/// back-end because the end of a corrupt stream depends on it.
+fn lock_version(package: &str) -> Option<String> {
+    let root = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    let lock = std::fs::read_to_string(std::path::Path::new(&root).join("Cargo.lock")).ok()?;
+    for block in lock.split("[[package]]").skip(1) {
+        let mut name = None;
+        let mut version = None;
+        for line in block.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("name = \"") {
+                name = Some(value.trim_end_matches('"'));
+            } else if let Some(value) = line.strip_prefix("version = \"") {
+                version = Some(value.trim_end_matches('"'));
+            }
+        }
+        if name == Some(package) {
+            return version.map(str::to_string);
+        }
+    }
+    None
 }
 
 fn env_commit() -> Option<String> {
