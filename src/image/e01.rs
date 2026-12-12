@@ -37,9 +37,11 @@ const INFLATE_WINDOW: usize = 64 * 1024;
 const CACHE_BYTES: usize = 256 * 1024;
 /// Hard cap on a declared EWF chunk (H-11).  Real images use 32 KiB or 64 KiB.
 const MAX_EWF_CHUNK: u64 = 64 * 1024 * 1024;
-/// H-55: hard caps on open-time metadata. 2^26 chunks x 32 KiB is a 2 TiB
-/// logical acquisition; a real image with more needs an explicit larger
-/// `--max-container-sections`/`--max-memory`.
+/// H-55: absolute chunk cap for a caller that supplies no byte budget (the
+/// library default, `ContainerLimits::max_bytes == 0`). 2^26 chunks x 32 KiB is
+/// a 2 TiB logical acquisition. With a byte budget the budget is the limit
+/// (D-118, L4): the CLI always passes `--max-memory`, so a larger acquisition
+/// opens once the user allows ~48 B of metadata per chunk.
 const MAX_EWF_CHUNKS: u64 = 1 << 26;
 
 /// H-55: resident metadata estimated per chunk: the `ChunkRef` plus the
@@ -48,12 +50,21 @@ fn chunk_table_bytes(chunks: u64) -> u64 {
     chunks.saturating_mul((size_of::<ChunkRef>() + size_of::<u64>()) as u64)
 }
 
+/// H-55/D-118: a table's entries must physically exist in the segment (the
+/// caller checks the range before reserving), so the table can never claim
+/// more chunks than the file can hold. The byte budget therefore bounds the
+/// metadata exactly; the absolute cap only guards a caller with no budget.
 fn check_chunk_budget(projected: u64, limits: &ContainerLimits) -> Result<()> {
-    if projected > MAX_EWF_CHUNKS {
-        bail!("E01 declares {projected} chunks (limit {MAX_EWF_CHUNKS})");
+    if limits.max_bytes == 0 {
+        if projected > MAX_EWF_CHUNKS {
+            bail!(
+                "E01 declares {projected} chunks (limit {MAX_EWF_CHUNKS} when no byte budget is set)"
+            );
+        }
+        return Ok(());
     }
     let bytes = chunk_table_bytes(projected);
-    if limits.max_bytes != 0 && bytes > limits.max_bytes {
+    if bytes > limits.max_bytes {
         bail!(
             "E01 chunk table needs {} (> --max-memory {})",
             human_size(bytes),
@@ -1002,6 +1013,47 @@ mod tests {
         assert!(cache.data.contains_key(&1));
         assert_eq!(cache.bytes, 32 * 1024);
     }
+
+    fn limits_with(max_bytes: u64) -> ContainerLimits {
+        ContainerLimits {
+            max_bytes,
+            ..ContainerLimits::default()
+        }
+    }
+
+    #[test]
+    fn d118_without_a_byte_budget_the_absolute_chunk_cap_applies() {
+        let limits = limits_with(0);
+        assert!(check_chunk_budget(MAX_EWF_CHUNKS, &limits).is_ok());
+        let Err(error) = check_chunk_budget(MAX_EWF_CHUNKS + 1, &limits) else {
+            panic!("the absolute cap must reject {} chunks", MAX_EWF_CHUNKS + 1);
+        };
+        assert!(error.to_string().contains("no byte budget"), "{error}");
+    }
+
+    #[test]
+    fn d118_a_byte_budget_not_the_absolute_cap_limits_a_large_acquisition() {
+        // 70M chunks (a 2.1 TiB acquisition at 32 KiB) is rejected by the
+        // default 1 GiB budget, naming the need and the limit...
+        let chunks = MAX_EWF_CHUNKS + 3_000_000;
+        let default_budget = limits_with(1 << 30);
+        let Err(error) = check_chunk_budget(chunks, &default_budget) else {
+            panic!("the default 1 GiB budget must reject {chunks} chunks");
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("chunk table needs") && message.contains("--max-memory"),
+            "{message}"
+        );
+        // ...and opens once the operator grants the metadata it needs.
+        let needed = chunk_table_bytes(chunks);
+        assert!(check_chunk_budget(chunks, &limits_with(needed)).is_ok());
+        assert!(check_chunk_budget(chunks, &limits_with(needed - 1)).is_err());
+        // A 4 TB acquisition (131M chunks at 32 KiB) needs about 6 GiB.
+        let four_tb = 4_000_000_000_000u64 / (32 * 1024);
+        assert!(check_chunk_budget(four_tb, &limits_with(8 << 30)).is_ok());
+    }
+
     #[test]
     fn h55_partition_point_matches_linear_boundary_search() {
         // H-55 replaced a linear `find` per chunk with `partition_point` on

@@ -3832,3 +3832,41 @@ Residual risk / next: the move is mechanical, but the other module splits are
         inflate buffers would change --max-memory accounting and needs its own
         measured decision.
 ```
+
+### Part Q review follow-up — leftovers of H-47/H-53/H-55/H-58 (2026-12-12)
+
+```text
+Task: verify the Part Q commits (8510385..88364ff) and fix what the review
+        found: L1 (H-53), L3 (H-58), L4 (H-55), L6 (H-47). Findings not fixed
+        here: L2/L5/L7/L8 (see below).
+Change: src/scan.rs — exchange documents that TooLarge consumes nothing;
+        attempt_repair keeps the carve guard armed on TooLarge and still
+        returns the D-104 CANDIDATE_SKIPPED_BUDGET outcome (D-116);
+        insecure_output_dir_warning tests mode & 0o002 (D-117).
+        src/image/e01.rs — the 2^26 chunk cap applies only without a byte
+        budget (D-118); the scan --max-memory help and README name the E01
+        chunk-table check. src/signatures/pdf.rs — the partial-revision guard
+        reads the window end, requires search_end == data.len() and bounds the
+        token length (D-119).
+New test: tests/repair_budget.rs repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit
+        (times out on 88364ff); scan.rs unit tests exchange_too_large_* /
+        exchange_interrupted_*; d117_tests; tests/write_durability.rs
+        group_writable_output_directory_does_not_warn (the old test is renamed
+        world_writable_...); e01.rs d118_* ; pdf.rs three window-end tests.
+Evidence: H-53 matrix (16/20/24/28/32M, 2 threads) 10/10 exit 0 with 2 repaired
+        files on 88364ff; 8d98a3c hangs at 32M. closed-object PDF at 16 MiB-116
+        B: 88364ff hangs (--time-budget and SIGINT ignored), the fix exits 3
+        with one CANDIDATE_SKIPPED_BUDGET and carves a PDF placed after it. ab_bench --matrix vs 8d98a3c: 22 identical + 2 exceptions
+        under umask 002 (22 DIFF on 88364ff, warnings only). PDF window: 2.002x
+        -> 1.003x. 70M-chunk E01: rejected at 8G on 88364ff, opens past the
+        cap now. Default digest 6b40d716... (254 files) unchanged on raw and
+        E01.
+Gate: see the run log of this session; dist/ is stale (built from e262b65).
+Residual risk / next: L2 (repair working set ~600 MiB per repairing worker is
+        outside --max-memory; identical on 8d98a3c/4bcc09c); L5 (no escape
+        hatch after H-60: a stuck scan can only be killed with SIGKILL; a third
+        SIGINT exit would partly reverse D-109 and needs its own decision);
+        L7 (the flush_output_batch too_many_arguments allow has no
+        justification); L8 (an interrupt or expired --time-budget while an E01
+        opens exits 1 without a report).
+```
