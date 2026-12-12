@@ -3814,13 +3814,13 @@ decision, and the consequences.
   recoveries are the same on `576e53c` and on the fix (A and B for the first and
   the third; A only for the second, where the head's carve and the real file
   validate alike); without it the carve at B's head is one 4,342-byte document
-  where `576e53c` wrote 8,438 bytes holding two. B-06 cost
-  (`--fragment-recovery` only; the default scan reads exactly what it read
-  before): `footer_follows_carve` reads up to 64 KiB past each PDF carve. On a
-  64 MiB FAT32 volume holding 326 deleted corpus PDFs back to back, bytes read
-  go from 539,509,637 to 558,580,613 (+3.5%, all of it from this look; a binary
-  with only the `smart` change reads the old amount) and interleaved wall time
-  (15 runs) from 2.738 s to 2.786 s (+1.8%); on `mixed_fat32.img` 139,107,701 to
+  where `576e53c` wrote 8,438 bytes holding two. B-06 cost (the look runs with
+  `--fragment-recovery` only; the reads of a default scan are given below):
+  `footer_follows_carve` reads up to 64 KiB past each PDF carve. On a 64 MiB
+  FAT32 volume holding 326 deleted corpus PDFs back to back, bytes read go from
+  539,509,637 to 558,580,613 (+3.5%, all of it from this look; a binary with
+  only the `smart` change reads the old amount) and interleaved wall time (15
+  runs) from 2.738 s to 2.786 s (+1.8%); on `mixed_fat32.img` 139,107,701 to
   139,312,415 bytes (+0.15%) and 0.287 s to 0.284 s, on `all-deleted_fat32.img`
   182,083,246 to 182,563,612 (+0.26%) and 0.362 s to 0.358 s. On the dense
   volume the exit code goes from 0 to 3: 35 of its PDFs are the corpus's
@@ -3847,10 +3847,14 @@ decision, and the consequences.
   above the old binary carves 9 with a size other than the new rule gives, the
   new one none. Timing, interleaved, 15 runs each: the 64 MiB PDF image 0.288 s
   versus 0.284 s (same digest), `--types pdf` 0.241 s versus 0.245 s,
-  `DeletedImage.e01` 0.427 s versus 0.425 s. Bytes read from the image:
-  230,073,618 for both on the 64 MiB PDF image; 11,409,659 versus 11,933,057
-  (+4.6%) on the 48-PDF image, where the window grows once more because the
-  verdict now needs the whole revision window.
+  `DeletedImage.e01` 0.427 s versus 0.425 s. Bytes read from the image in a
+  default scan (`strace_reads2.py`, one thread): the same for the previous dist
+  and the fix on `mixed_fat32.img` (72,986,421), `all-deleted_fat32.img`
+  (100,324,819), the 326-PDF FAT32 volume above (336,366,648) and the 64 MiB
+  image of 325 PDFs (230,073,618, `--mode raw --no-fs --types pdf`); 11,409,659
+  versus 11,933,057 (+4.6%) on the 48-PDF image, whose first revisions end 0 to
+  4,096 bytes before the 64 KiB window end, where the window grows once more
+  because the verdict now needs the 64 bytes after the footer.
 - **Non-decisions:** the fix does not read ahead to the next footer, which would
   be unbounded (H-07) and is the only way a value could be preserved; the B-06
   look past a carve is bounded the same way and is not a search for the next
