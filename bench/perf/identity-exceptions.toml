@@ -1,0 +1,14 @@
+# A/B identity exceptions for `ab_bench.py --matrix` (H-59).
+#
+# Rows are the H-59 option set on the raw twin of DeletedImage, threads 2 and
+# --sync none.  A difference is accepted only with a decision recorded in
+# docs/DECISIONS.md (D-112).  Default rows need no entry: an unrecorded
+# difference makes the matrix exit 1.
+
+[[exception]]
+row = "max-work-per-candidate-1m"
+reason = "D-112: H-47 no longer charges carve-window growth re-reads to --max-work-per-candidate, so B carves 267 files with 2 WORK_LIMIT where A carved 229 with 41. Default output is unchanged; the limit now measures analysis work."
+
+[[exception]]
+row = "max-memory-16m"
+reason = "D-112: H-47 no longer holds a doubling carve window, so B fits all 254 files in 16 MiB where A skipped one PNG needing 32.0 MiB (217 files, exit 3). Default output is unchanged."

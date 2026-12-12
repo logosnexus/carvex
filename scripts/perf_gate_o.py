@@ -3,14 +3,16 @@
 
 Runs deterministic counters and ratios, never absolute seconds as a CI gate:
 
-  O-SYNTH    bench/perf/mk_trunc.py 64 20, --mode raw --no-fs --threads 1
-  O-RAW-T1   DeletedImage.raw, one thread
-  O-E01-T1   DeletedImage.e01, one thread (container read ratio)
-  O-E01-T2   DeletedImage.e01, two threads (identity / VmHWM only)
+  O-SYNTH      bench/perf/mk_trunc.py 64 20, --mode raw --no-fs --threads 1
+  O-SYNTH-E01  bench/perf/mk_e01.py 64 40, E01 + raw twin, threads 2
+  O-RAW-T1     DeletedImage.raw, one thread
+  O-E01-T1     DeletedImage.e01, one thread (container read ratio)
+  O-E01-T2     DeletedImage.e01, two threads (identity / VmHWM only)
 
 The image files are not in the repository.  The image scenarios print
 `SKIP: image not available` (exit 0) unless --require is given.  The synthetic
-fixture always runs, so the gate is useful on every PR.
+fixtures always run, so the gate is useful on every PR.  The read-counter
+self-test runs unconditionally before any scenario (H-59).
 
 Hard gates: output-tree digest, file count, image/container read ratio and
 VmHWM.  Wall time is advisory unless --strict and an interleaved baseline is
@@ -92,7 +94,7 @@ def count(binary, image, logical_bytes, args, expect_sha):
     cmd = [
         sys.executable,
         "-I",
-        os.path.join(BENCH, "strace_reads.py"),
+        os.path.join(BENCH, "strace_reads2.py"),
         "--expect-sha256",
         expect_sha,
         os.path.abspath(binary),
@@ -102,6 +104,30 @@ def count(binary, image, logical_bytes, args, expect_sha):
     ] + args
     result, _ = run_json(cmd)
     return result
+
+
+def self_test_counter():
+    """The read counter must attribute a known total at 1, 2 and 4 threads."""
+    cmd = [
+        sys.executable,
+        "-I",
+        os.path.join(BENCH, "strace_reads2.py"),
+        "--self-test",
+        "--reads",
+        "100",
+        "--size",
+        "4096",
+    ]
+    result, _ = run_json(cmd)
+    if result.get("status") == "SKIP":
+        print(f"SELF-CHECK: read counter SKIP ({result.get('reason')})")
+        return True
+    if result.get("status") != "OK":
+        print(f"FAIL: read counter self-test: {json.dumps(result)}")
+        return False
+    totals = ", ".join(str(row.get("bytes")) for row in result.get("results", []))
+    print(f"SELF-CHECK: read counter attributes known totals at 1/2/4 threads ({totals} B)")
+    return True
 
 
 def check_digest(name, result, expected_files, expected_digest, failures, notes):
@@ -215,6 +241,9 @@ def main() -> int:
     notes = []
     rows = []
 
+    if not self_test_counter():
+        failures.append("read counter self-test failed")
+
     # ---- O-SYNTH: no image required -------------------------------------
     synth_dir = os.path.join(workdir, "synth")
     os.makedirs(synth_dir, exist_ok=True)
@@ -300,6 +329,144 @@ def main() -> int:
                 fmt(wall_ratio),
             )
         )
+
+    # ---- O-SYNTH-E01: generated E01 + raw twin, no image required --------
+    se = th["synthetic_e01"]
+    se_dir = os.path.join(workdir, "synth-e01")
+    os.makedirs(se_dir, exist_ok=True)
+    container = os.path.join(se_dir, "synth64.E01")
+    raw_twin = os.path.join(se_dir, "synth64.raw")
+    gen = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            os.path.join(BENCH, "mk_e01.py"),
+            container,
+            str(se["size_mib"]),
+            str(se["candidates"]),
+            raw_twin,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if gen.returncode != 0:
+        failures.append(f"O-SYNTH-E01: mk_e01.py failed: {gen.stderr.strip()[-400:]}")
+    else:
+        container_sha = sha256_file(container)
+        raw_sha = sha256_file(raw_twin)
+        if container_sha != se["container_sha256"]:
+            failures.append(
+                f"O-SYNTH-E01: fixture sha256 {container_sha} != "
+                f"pinned {se['container_sha256']}"
+            )
+        if raw_sha != se["raw_sha256"]:
+            failures.append(
+                f"O-SYNTH-E01: raw twin sha256 {raw_sha} != "
+                f"pinned {se['raw_sha256']}"
+            )
+        args = ["--mode", "raw", "--no-fs", "--threads", "2", "--sync", "none"]
+        se_e01 = bench(
+            a.carvex,
+            container,
+            args,
+            os.path.join(se_dir, "e01"),
+            se["container_sha256"],
+            1,
+            "O-SYNTH-E01",
+        )
+        check_digest(
+            "O-SYNTH-E01",
+            se_e01,
+            se["expected_files"],
+            se["expected_digest"],
+            failures,
+            notes,
+        )
+        se_raw = bench(
+            a.carvex,
+            raw_twin,
+            args,
+            os.path.join(se_dir, "raw"),
+            se["raw_sha256"],
+            1,
+            "O-SYNTH-E01 raw",
+        )
+        check_digest(
+            "O-SYNTH-E01 raw",
+            se_raw,
+            se["expected_files"],
+            se["expected_digest"],
+            failures,
+            notes,
+        )
+        if se_e01.get("rss_peak_mib", 0) > se["max_vmhwm_mib_t2"]:
+            failures.append(
+                f"O-SYNTH-E01: VmHWM {se_e01.get('rss_peak_mib')} MiB > "
+                f"{se['max_vmhwm_mib_t2']} MiB"
+            )
+        c_e01 = count(
+            a.carvex,
+            container,
+            se["size_mib"] * 1024 * 1024,
+            args,
+            se["container_sha256"],
+        )
+        c_raw = count(
+            a.carvex,
+            raw_twin,
+            se["size_mib"] * 1024 * 1024,
+            args,
+            se["raw_sha256"],
+        )
+        if c_e01.get("status") != "OK":
+            notes.append(f"O-SYNTH-E01: read counter SKIP ({c_e01.get('reason')})")
+        else:
+            if c_e01.get("rc") != 0:
+                failures.append(
+                    f"O-SYNTH-E01: counted run exited {c_e01.get('rc')}: "
+                    f"{c_e01.get('stderr_tail')}"
+                )
+            container_ratio = c_e01.get("read_bytes", 0) / float(
+                se["container_bytes"]
+            )
+            if container_ratio > se["max_container_read_ratio"]:
+                failures.append(
+                    f"O-SYNTH-E01: container read ratio {container_ratio:.2f}x > "
+                    f"{se['max_container_read_ratio']:.2f}x"
+                )
+            if c_raw.get("status") == "OK":
+                raw_ratio = c_raw.get("read_ratio")
+                if raw_ratio is not None and raw_ratio > se["max_raw_read_ratio"]:
+                    failures.append(
+                        f"O-SYNTH-E01 raw: read ratio {raw_ratio:.2f}x > "
+                        f"{se['max_raw_read_ratio']:.2f}x"
+                    )
+                if c_e01.get("read_bytes", 0) > c_raw.get("read_bytes", 0):
+                    failures.append(
+                        "O-SYNTH-E01: container reads "
+                        f"{c_e01.get('read_bytes')} B > raw twin reads "
+                        f"{c_raw.get('read_bytes')} B"
+                    )
+                rows.append(
+                    (
+                        "O-SYNTH-E01 raw",
+                        raw_ratio,
+                        se["max_raw_read_ratio"],
+                        se_raw.get("rss_peak_mib"),
+                        se["max_vmhwm_mib_t2"],
+                        se_raw.get("wall_median_s"),
+                    )
+                )
+            rows.append(
+                (
+                    "O-SYNTH-E01",
+                    container_ratio,
+                    se["max_container_read_ratio"],
+                    se_e01.get("rss_peak_mib"),
+                    se["max_vmhwm_mib_t2"],
+                    se_e01.get("wall_median_s"),
+                )
+            )
 
     # ---- image scenarios -------------------------------------------------
     e01, raw = image_paths(a, workdir, failures, notes)

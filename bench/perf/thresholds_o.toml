@@ -33,6 +33,24 @@ max_read_ratio = 1.10
 read_allowance_per_candidate = 262144
 max_vmhwm_mib = 32
 
+[synthetic_e01]
+name = "O-SYNTH-E01"
+# bench/perf/mk_e01.py 64 40 OUT.E01 OUT.raw.  Unlike O-SYNTH the fixture is
+# pure Python over committed corpus heads, so these hashes are hard pins.
+size_mib = 64
+candidates = 40
+container_sha256 = "96070a1d7cf738308a9e08ef0633556393f84fe50728967cc711af760d7241a6"
+raw_sha256 = "9965032f4a9f2f4849d12e509a1bd441e50152c5e747000f8293e91525fe2cb7"
+container_bytes = 67126645
+expected_files = 40
+expected_digest = "d9836d9d694a9e72ea8e03a8102a77dba939756c8ce73b76ce7d83b61140ba94"
+# H-59 measured raw 1.109x at 1, 2 and 4 threads; E01 container reads were
+# 1.095x / 1.083x / 1.057x.  The gate runs threads 2 and additionally requires
+# the container bytes not to exceed the raw twin's read bytes.
+max_raw_read_ratio = 1.15
+max_container_read_ratio = 1.20
+max_vmhwm_mib_t2 = 64
+
 [raw]
 name = "O-RAW-T1"
 image_sha256 = "9a416974637b00dc0163b868a83b4651eb07f0f083e4584a325cb9c5ae84199b"

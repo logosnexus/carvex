@@ -106,7 +106,7 @@ def tree_digest(root: str):
     return h.hexdigest(), len(entries), total
 
 
-def peak_rss_mib(pid: int) -> int:
+def peak_rss_kib(pid: int) -> int:
     try:
         with open(f"/proc/{pid}/status") as fh:
             for line in fh:
@@ -133,10 +133,10 @@ def one(carvex, image, args, workdir, cold):
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     peak = 0
     while proc.poll() is None:
-        peak = max(peak, peak_rss_mib(proc.pid))
+        peak = max(peak, peak_rss_kib(proc.pid))
         time.sleep(0.01)
     wall = time.monotonic() - t0
-    peak = max(peak, peak_rss_mib(proc.pid))
+    peak = max(peak, peak_rss_kib(proc.pid))
     err = proc.stderr.read().decode(errors="replace")
     return wall, peak, proc.returncode, err, out, rep
 
