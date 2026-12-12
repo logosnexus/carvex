@@ -3890,3 +3890,22 @@ Gate: see the commit that follows the last item of this follow-up.
 Residual risk / next: the signal is per file only; a report-level warning for
         a declined repair would need new plumbing (see D-120).
 ```
+
+### Part Q review follow-up 3 — D-121: create output directories 0755 (2026-12-12)
+
+```text
+Task: the D-117 trade-off (a narrowed rule leaves a gap for shared-group
+        directories). The maintainer asked for the best-practice option.
+Change: src/util.rs create_output_dir_all (DirBuilder, mode 0o755 on Unix);
+        src/scan.rs prepare_output_dir and ensure_output_parent use it, and
+        insecure_output_dir_warning tests mode & 0o022 again with D-107's
+        message. REPORT, CHANGELOG describe the net effect.
+New test: scan.rs d121_tests (replaces d117_tests); tests/write_durability.rs
+        group_writable_output_directory_warns (replaces ..._does_not_warn) and
+        created_output_directory::* (umask 002 and 077 through sh -c); the
+        umask 002 test and the unit test fail with create_dir_all put back.
+Evidence: see D-121; ab_bench --matrix vs 8d98a3c under umask 002 is recorded
+        in the commit message.
+Residual risk / next: a directory the user pre-creates under umask 002 (0775)
+        still warns on every run (true, chmod 755 silences it).
+```

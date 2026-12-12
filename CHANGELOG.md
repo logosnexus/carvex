@@ -157,10 +157,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and no longer drops the file: the repair is declined and the file is carved
   unrepaired with a `repair reason:` note, like every other repair failure.
   This replaces the `CANDIDATE_SKIPPED_BUDGET` skip (exit 3) of D-104 clause 3.
-- H-58 follow-up (D-117): `OUTPUT_DIR_INSECURE` is reported only for a
-  world-writable output directory (amends D-107), so a default run under
-  `umask 002` (user-private groups) is no longer noisy and the identity matrix
-  passes; a pre-existing setgid team directory no longer warns.
+- H-58 follow-up (D-117, D-121): directories carvex creates (the output
+  directory, its missing parents and per-volume sub-directories) are made
+  `0755` before the umask instead of `0777`, so a default run under the
+  user-private-group `umask 002` (Debian, Ubuntu, Kali, Fedora) no longer
+  creates a `0775` directory that trips its own `OUTPUT_DIR_INSECURE` warning
+  (22 of 24 identity-matrix rows differed on `warnings`). The warning rule is
+  unchanged: any group or world write bit on a directory the caller chose.
+  A directory carvex used to create group-writable under `umask 002` is now
+  `0755`; a team that relied on that must pre-create the directory.
 - H-55 follow-up (D-118): the 2^26-chunk E01 cap applies only to a caller with
   no byte budget; `--max-memory` bounds the chunk table, so images above 2 TiB
   open once enough memory is allowed.
