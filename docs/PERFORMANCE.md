@@ -185,9 +185,10 @@ rejected: `Cargo.toml` and `Cargo.lock` keep `flate2`'s default
 ## 9. H-51 write cadence and thread scaling (2026-12-10)
 
 The write stage now publishes 64 staged files per batch instead of 256
-(`src/scan.rs`, `SYNC_BATCH`). Each file is still fsynced before its rename
-and the touched directory is flushed once per batch (D-90); `each` stays
-serial and `batch` stays the default.
+(`src/scan.rs`, `SYNC_BATCH`). At the time of H-51 each file was still fsynced
+before its rename and the touched directory was flushed once per batch (D-90);
+`each` stays serial and `batch` stays the default. H-56 later replaced the
+Linux per-file data fsync with one `syncfs` per batch (below).
 
 Measured on ext4 (`/dev/sda1`, VMware, 4 vCPUs) with the raw twin of
 `DeletedImage` (261,628,416 bytes), `bench/perf/bench_o.py --reps 5`,
@@ -226,6 +227,44 @@ journal commits) and made the frozen strace order test flaky, and
 `File::sync_data` is blocked by that test's `fsync(`-only trace under the
 Part O no-test-edit rule. No durability, warning, exit-code or output byte
 changes.
+
+### H-56: disk work directories and one `syncfs` per batch (Q22, 2026-12-11)
+
+The 1.12× figure above was a tmpfs measurement: `bench_o.py` defaulted its
+work directory to `/tmp`, which does not pay for fsync. The script now
+records `workdir_fs` from `/proc/mounts` and refuses a durable scenario on
+`tmpfs`, `ramfs` or `overlay` with exit 2; an explicit `--sync none` is still
+timed and labelled. On ext4 the per-file-fsync default measured 0.694 s
+against 0.216 s for `--sync none` = 3.2×, matching the harness's 2.8×
+finding.
+
+The write stage was replayed with the 254 real outputs, 64-file batches, on
+ext4 (`--sync none` is the bare write stage):
+
+| stage order | median | ratio to none |
+|---|---|---|
+| write only (`none`) | 0.043 s | 1.00× |
+| write + fsync per file (`each`) | 0.529 s | 12.2× |
+| write all, fsync each, rename (`batch`, old) | 0.524 s | 12.1× |
+| write all, one `syncfs`, rename, dir fsync | 0.088 s | 2.04× |
+
+The full raw scan (one thread, `--reps 9`, three separated rounds) then
+measured:
+
+| round | `batch` (`syncfs`) | `--sync none` | ratio |
+|---|---|---|---|
+| 1 | 0.282 s | 0.216 s | 1.306× |
+| 2 | 0.278 s | 0.216 s | 1.287× |
+| 3 | 0.280 s | 0.217 s | 1.290× |
+
+The overall ratio is ≈ 1.29×, inside Q22's 1.3× bar; `--sync each` measured
+0.694 s (3.2×). Every run wrote 254 files, 10,543,163 B and digest
+`6b40d716…`. The order temp-write → `syncfs` → rename → directory fsync is
+pinned by `tests/write_durability.rs`; the manifest keeps its own fsync
+before its rename. `syncfs` flushes the whole file system, so unrelated
+dirty data and the previous run's deletions are included in the cost; that
+whole-filesystem behaviour is accepted for an acquisition tool. Non-Linux
+builds keep per-file flushes, and XFS, btrfs and NFS were not measured.
 
 ## 10. H-48 delta windows and the 16 KiB PNG first window (2026-12-10)
 

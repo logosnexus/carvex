@@ -106,6 +106,7 @@ dependencies = [
  "jpeg-decoder",
  "memchr",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

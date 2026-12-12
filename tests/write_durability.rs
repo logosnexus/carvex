@@ -406,7 +406,7 @@ mod strace_order {
             .is_ok_and(|status| status.success())
     }
 
-    fn record(dir: &Path, sync: SyncMode) -> (String, usize) {
+    fn record(dir: &Path, sync: SyncMode) -> (String, usize, std::path::PathBuf) {
         let image = dir.join("image.img");
         fs::write(&image, jpeg_grid(6, 8192)).unwrap();
         let out = dir.join(format!("out-{sync:?}"));
@@ -418,7 +418,7 @@ mod strace_order {
                 "-o",
                 log.to_str().unwrap(),
                 "-e",
-                "trace=openat,fsync,rename",
+                "trace=openat,fsync,syncfs,rename",
                 env!("CARGO_BIN_EXE_carvex"),
                 "scan",
                 image.to_str().unwrap(),
@@ -447,11 +447,13 @@ mod strace_order {
             "{sync:?}: scan failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        (fs::read_to_string(&log).unwrap(), 6)
+        (fs::read_to_string(&log).unwrap(), 6, out)
     }
 
-    /// Every `rename` of a temporary output must follow that file's `fsync`.
-    /// `none` must issue no data flush at all.
+    /// Every data `rename` must follow the durability point of its file: an
+    /// `fsync` in `each` mode or one `syncfs` per batch in `batch` mode. The
+    /// directory must be flushed after the renames, and `none` must issue no
+    /// data flush at all (H-38, H-56/Q22).
     #[test]
     fn data_flush_precedes_rename() {
         if !strace_available() {
@@ -460,7 +462,7 @@ mod strace_order {
         }
         for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
             let dir = tempfile::tempdir().unwrap();
-            let (log, outputs) = record(dir.path(), mode);
+            let (log, outputs, out) = record(dir.path(), mode);
             // File descriptors are process-wide, so the fd→path map ignores
             // the tracer's thread id: batch data flushes run on rayon workers
             // while the openat happened on the writer thread.
@@ -468,7 +470,11 @@ mod strace_order {
             let mut flushed: std::collections::HashSet<String> = Default::default();
             let mut renames = 0usize;
             let mut flushes = 0usize;
-            for line in log.lines() {
+            let mut syncfs_count = 0usize;
+            let mut first_syncfs_line: Option<usize> = None;
+            let mut last_rename_line = 0usize;
+            let mut dir_flush_after_rename = false;
+            for (line_no, line) in log.lines().enumerate() {
                 let Some((_pid, rest)) = line.trim_start().split_once(' ') else {
                     continue;
                 };
@@ -487,10 +493,25 @@ mod strace_order {
                     if let Some(fd) = rest.rsplit_once("= ").and_then(|(_, fd)| fd.parse().ok()) {
                         open.insert(fd, path.to_string());
                     }
+                } else if let Some(args) = rest.strip_prefix("syncfs(") {
+                    let fd = args.split(')').next().unwrap_or_default();
+                    if let Ok(fd) = fd.parse::<i32>() {
+                        let path = open.get(&fd).cloned().unwrap_or_default();
+                        assert_eq!(
+                            path,
+                            out.to_str().unwrap(),
+                            "{mode:?}: syncfs on an unexpected descriptor: {line}"
+                        );
+                        syncfs_count += 1;
+                        first_syncfs_line.get_or_insert(line_no);
+                    }
                 } else if let Some(args) = rest.strip_prefix("fsync(") {
                     let fd = args.split(')').next().unwrap_or_default();
                     if let Ok(fd) = fd.parse::<i32>() {
                         if let Some(path) = open.get(&fd) {
+                            if path == out.to_str().unwrap() && line_no > last_rename_line {
+                                dir_flush_after_rename = true;
+                            }
                             flushed.insert(path.clone());
                         }
                         flushes += 1;
@@ -501,21 +522,49 @@ mod strace_order {
                         .and_then(|args| args.split('"').next())
                         .unwrap_or_default()
                         .to_string();
-                    if mode != SyncMode::None {
-                        assert!(
+                    let destination = args
+                        .find("\", \"")
+                        .and_then(|at| args.get(at + 4..))
+                        .and_then(|args| args.split('"').next())
+                        .unwrap_or_default()
+                        .to_string();
+                    let manifest = destination.ends_with("SHA256SUMS");
+                    match mode {
+                        SyncMode::Each => assert!(
                             flushed.remove(&source),
                             "{mode:?}: rename before fsync: {line}"
-                        );
+                        ),
+                        SyncMode::Batch if manifest => assert!(
+                            flushed.remove(&source),
+                            "{mode:?}: manifest rename before fsync: {line}"
+                        ),
+                        SyncMode::Batch => assert!(
+                            first_syncfs_line.is_some_and(|first| first < line_no),
+                            "{mode:?}: data rename before syncfs: {line}"
+                        ),
+                        SyncMode::None => {}
                     }
                     renames += 1;
+                    last_rename_line = line_no;
                 }
             }
             assert_eq!(renames, outputs + 1, "{mode:?}: missing renames");
             match mode {
-                SyncMode::Each | SyncMode::Batch => {
+                SyncMode::Each => {
                     assert!(flushes > outputs, "{mode:?}: missing data fsyncs");
+                    assert_eq!(syncfs_count, 0, "each must not call syncfs");
                 }
-                SyncMode::None => assert_eq!(flushes, 0, "none must not fsync"),
+                SyncMode::Batch => {
+                    assert!(syncfs_count >= 1, "batch must call syncfs");
+                    assert!(
+                        dir_flush_after_rename,
+                        "batch must flush the directory after the renames"
+                    );
+                }
+                SyncMode::None => {
+                    assert_eq!(flushes, 0, "none must not fsync");
+                    assert_eq!(syncfs_count, 0, "none must not syncfs");
+                }
             }
         }
     }
@@ -799,17 +848,18 @@ mod double_sigint {
         fs::write(&image, jpeg_grid(24, 16_384)).unwrap();
         let out = dir.path().join("out");
         let report_path = dir.path().join("report.json");
-        // Hold the data fsyncs long enough to land both signals inside the
-        // batch flush, as sigint_probe2.py does.
+        // Hold the batch durability point long enough to land both signals in
+        // it, as sigint_probe2.py does. With H-56 the batch flush is one
+        // syncfs, so that is the syscall to delay.
         let mut cmd = Command::new("strace");
         cmd.args([
             "-f",
             "-o",
             "/dev/null",
             "-e",
-            "trace=fsync",
+            "trace=fsync,syncfs",
             "-e",
-            "inject=fsync:delay_enter=100000",
+            "inject=syncfs:delay_enter=2000000",
             env!("CARGO_BIN_EXE_carvex"),
             "scan",
             image.to_str().unwrap(),

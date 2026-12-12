@@ -648,8 +648,9 @@ pub enum AlignMode {
 pub enum SyncMode {
     /// Flush each file before it is renamed into place.
     Each,
-    /// Flush a bounded batch of files concurrently, rename the batch, then
-    /// flush the touched directories once (the default after §9 Q14).
+    /// Flush a bounded batch of files (one `syncfs` on Linux), rename the
+    /// batch, then flush the touched directories once (the default after
+    /// §9 Q14).
     #[default]
     Batch,
     /// Do not flush data or directories (explicit opt-out).
@@ -7579,26 +7580,47 @@ struct PendingOutput {
     file: Option<File>,
 }
 
-/// H-38/Q14: close and, for the durable modes, flush every staged temporary
-/// file before any rename. Batch mode issues the data flushes concurrently on
-/// the scan's worker pool; `each` mode keeps the historical serial order.
+/// H-38/Q22: close and, for the durable modes, flush every staged temporary
+/// file before any rename. `each` keeps the historical serial per-file flush;
+/// Linux `batch` issues one `syncfs` for the whole batch, which is safe for
+/// evidence because the order data -> rename -> directory flush is unchanged.
 fn flush_pending_files(
     pending: &mut [PendingOutput],
     sync: SyncMode,
     pool: &rayon::ThreadPool,
+    out_dir: &Path,
 ) -> Result<()> {
     match sync {
         SyncMode::Batch => {
-            pool.install(|| {
-                pending.par_iter().try_for_each(|item| -> Result<()> {
-                    if let Some(file) = item.file.as_ref() {
-                        file.sync_all().with_context(|| {
-                            format!("cannot flush temporary file '{}'", item.paths.tmp.display())
-                        })?;
-                    }
-                    Ok(())
-                })
-            })?;
+            #[cfg(target_os = "linux")]
+            {
+                let _ = pool;
+                let dir = File::open(out_dir).with_context(|| {
+                    format!("cannot open output directory '{}'", out_dir.display())
+                })?;
+                rustix::fs::syncfs(&dir).with_context(|| {
+                    format!(
+                        "cannot flush the output file system at '{}'",
+                        out_dir.display()
+                    )
+                })?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                pool.install(|| {
+                    pending.par_iter().try_for_each(|item| -> Result<()> {
+                        if let Some(file) = item.file.as_ref() {
+                            file.sync_all().with_context(|| {
+                                format!(
+                                    "cannot flush temporary file '{}'",
+                                    item.paths.tmp.display()
+                                )
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })?;
+            }
         }
         SyncMode::Each => {
             for item in pending.iter() {
@@ -7619,14 +7641,17 @@ fn flush_pending_files(
     Ok(())
 }
 
-/// H-38: publish a batch of finished temporary files under one durability
+/// H-38/H-56: publish a batch of finished temporary files under one durability
 /// policy. `each` (batch size 1) keeps the historical flush-then-rename order;
-/// `batch` flushes every temporary file before any rename, then flushes the
-/// touched directories once; `none` skips both explicit flushes.
+/// `batch` flushes every temporary (one `syncfs` on Linux) before any rename,
+/// then flushes the touched directories once; `none` skips both explicit
+/// flushes.
+#[allow(clippy::too_many_arguments)]
 fn flush_output_batch(
     pending: &mut Vec<PendingOutput>,
     sync: SyncMode,
     pool: &rayon::ThreadPool,
+    out_dir: &Path,
     records: &mut Vec<CarvedFile>,
     written: &mut u64,
     stats: &mut ScanStats,
@@ -7635,7 +7660,11 @@ fn flush_output_batch(
     if pending.is_empty() {
         return Ok(());
     }
-    if let Err(e) = flush_pending_files(pending, sync, pool) {
+    // H-56: batch durability is paid once for the whole batch. The directory
+    // that holds the temporary files is the `syncfs` target; sub-directories
+    // live on the same file system, so one handle covers them.
+    let sync_dir = out_dir;
+    if let Err(e) = flush_pending_files(pending, sync, pool, sync_dir) {
         for item in pending.drain(..) {
             discard_output_tmp(&item.paths.tmp, warnings, stats);
         }
@@ -7783,6 +7812,7 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
                 &mut pending,
                 opts.sync,
                 pool,
+                out_dir,
                 &mut records,
                 &mut written,
                 stats,
