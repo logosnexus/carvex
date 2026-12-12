@@ -3264,6 +3264,8 @@ decision, and the consequences.
   permit and the caller disarms). The outcome is unchanged from D-104: the
   candidate is skipped with `CANDIDATE_SKIPPED_BUDGET` and the run exits 3; the
   armed guard releases its permit when the caller drops it.
+  **Amended by D-120:** the oversized repair is now declined and the file is
+  carved unrepaired instead of skipped; the leak fix stands.
 - **Evidence:** `tests/repair_budget.rs`
   `repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit`
   (its own binary: the 16 MiB fixture would otherwise move the process RSS that
@@ -3370,3 +3372,44 @@ decision, and the consequences.
 - **Non-decisions:** `looks_like_more_revision` still reads the start of the
   tail (an incremental update begins right after `%%EOF`); no label, score or
   note changed.
+
+## D-120. H-53 follow-up: an oversized repair is declined, the file is still carved (2026-12-12)
+
+- **Context:** D-104 clause 3 made a rebuilt file larger than `--max-memory` an
+  explicit `CANDIDATE_SKIPPED_BUDGET` skip (exit 3) rather than a per-file
+  note. D-116 fixed the permit leak behind that skip but left its cost: the
+  skip drops a candidate that the same scan carves without `--repair` (its
+  carve buffer fits; only the rebuilt file, original plus a trailer of a few
+  hundred bytes, does not). An opt-in enhancement therefore reduced recall.
+  Every other repair failure in `attempt_repair` (`cannot reserve repair
+  validation memory`, an accounting overflow, a rejected plan or a validator
+  rejection) already degrades to the unrepaired carve with `repair attempted,
+  not validated` and a `repair reason:` note, and `4bcc09c` handled this case
+  the same way. D-104's objection to H-48's `try_reserve` stop-gap was a drop
+  that depended on scheduling; `want > --max-memory` is deterministic. The
+  maintainer asked for the best-practice option on 2026-12-12 (the question
+  left open by D-116).
+- **Decision:** (amends D-104 clause 3 and D-116) the `BudgetWaitError::TooLarge`
+  arm of `attempt_repair` stores `state.reason = error.to_string()` and falls
+  through. The repair is declined, the carve guard stays armed (nothing was
+  exchanged) and is released by its owner, and the file is carved unrepaired
+  exactly as without `--repair`, with the notes `repair attempted, not
+  validated` and `repair reason: validating a repaired file requires N which
+  exceeds --max-memory M`. `CANDIDATE_SKIPPED_BUDGET` keeps its other sources
+  (initial carve reserve, carve growth, B-06 head and stitch reservations).
+- **Evidence:** `tests/repair_budget.rs`
+  `repair_that_cannot_fit_the_budget_keeps_the_file_and_does_not_hang`: a
+  16 MiB - 16 B closed-object PDF without a trailer followed by a 238-byte
+  complete PDF, `--max-memory 16M --repair --threads 1`; it expects two files,
+  the large one `repaired: false` with both notes, no skip warning, and fails
+  (20 s timeout, "leaked budget permit") when a `carve_guard.disarm()` is put
+  back in the arm. CLI on the release build, `--threads 1` and `2`: PDFs of
+  16,777,100 and 16,777,200 B exit 0 with one file and the note above
+  (`88364ff` is killed after 30 s, `b620aa1` exits 3 with one skip warning);
+  the composite image exits 0 with both files (`88364ff` hangs).
+- **Non-decisions:** no warning code, exit code, flag, default or report field
+  is added or changed. The signal stays per file (`repaired`, `repair_validated`,
+  `notes`), like every other repair failure; a report-level warning would
+  need a new `CarveData` field and aggregation and is left to the maintainer
+  if operators need it. A run that used to exit 3 only because of this skip
+  now exits 0.

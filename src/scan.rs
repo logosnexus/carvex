@@ -3107,16 +3107,16 @@ fn attempt_repair(ctx: RepairAttempt<'_, '_, '_>) -> Result<RepairState, CarveOu
                         carve_guard.disarm();
                         return Err(CarveOutcome::TimeLimit);
                     }
-                    Err(BudgetWaitError::TooLarge(_)) => {
-                        // L1 (H-53 follow-up): nothing was exchanged, so the
-                        // carve guard stays armed and releases its permit when
-                        // the caller drops it on this return. D-104 keeps the
-                        // explicit skip for a rebuilt file above --max-memory.
-                        return Err(CarveOutcome::SkippedBudget {
-                            offset: cand.offset,
-                            kind: cand.kind,
-                            needed: want,
-                        });
+                    Err(error @ BudgetWaitError::TooLarge(_)) => {
+                        // D-120 (amends D-104 clause 3): a rebuilt file that
+                        // can never fit --max-memory declines the repair, not
+                        // the file. Like every other repair failure the
+                        // unrepaired carve continues with a reason note, so an
+                        // opt-in --repair cannot lose a file the same scan
+                        // carves without it. Nothing was exchanged: the carve
+                        // guard stays armed and is released by its owner
+                        // (disarming here leaked the permit, D-116).
+                        state.reason = Some(error.to_string());
                     }
                     Err(error) => {
                         carve_guard.disarm();
@@ -8710,7 +8710,7 @@ mod h42_tests {
     /// the rest of the scan and every later untimed reservation waited for
     /// memory that nothing would ever release. This test pins the contract the
     /// caller now relies on; the CLI-level proof is
-    /// `tests/repair_budget.rs::repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit`.
+    /// `tests/repair_budget.rs::repair_that_cannot_fit_the_budget_keeps_the_file_and_does_not_hang`.
     #[test]
     fn exchange_too_large_leaves_the_held_permit_untouched() {
         let budget = MemoryBudget::new(100);

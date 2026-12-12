@@ -1,5 +1,6 @@
-//! H-53 follow-up (L1): a `--repair` whose rebuilt file cannot fit
-//! `--max-memory` is skipped (D-104) and must give its carve permit back.
+//! H-53 follow-up (L1, D-116/D-120): a `--repair` whose rebuilt file cannot fit
+//! `--max-memory` declines the repair, still carves the file unrepaired with a
+//! reason note, and must keep its carve permit consistent so the scan goes on.
 //!
 //! Kept in its own test binary: the fixture is 16 MiB and `memory_budget.rs`
 //! asserts on the process-wide peak RSS, so sharing a process made that
@@ -82,16 +83,17 @@ fn small_complete_pdf() -> Vec<u8> {
 }
 
 #[test]
-fn repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit() {
-    // H-53 follow-up (L1): the carve buffer fills the whole 16 MiB budget and
-    // the rebuilt file (original + appended trailer) is a few hundred bytes
-    // larger than the budget itself, so D-104 skips the candidate with
-    // CANDIDATE_SKIPPED_BUDGET. `attempt_repair` disarmed the carve guard
-    // before returning that outcome, so the 16 MiB permit was never given back:
-    // the next reservation waited for ever (`--time-budget` and SIGINT could
-    // not end the untimed ones), and a PDF carved after the skipped one was
-    // lost or the scan hung. A small complete PDF follows the large one here;
-    // it is only carved if the permit came back.
+fn repair_that_cannot_fit_the_budget_keeps_the_file_and_does_not_hang() {
+    // The carve buffer fills the whole 16 MiB budget and the rebuilt file
+    // (original + appended trailer) is a few hundred bytes larger than the
+    // budget itself, so the repair can never run. D-104 skipped the candidate;
+    // `attempt_repair` also disarmed the carve guard on that path although
+    // nothing had been exchanged, so the 16 MiB permit was never given back
+    // and the next reservation waited for ever (`--time-budget` and SIGINT
+    // cannot end the untimed ones). D-116 fixed the leak; D-120 declines the
+    // repair instead of the file, as every other repair failure does. A small
+    // complete PDF follows the large one: it is only carved if the permit is
+    // still consistent.
     let big = pdf_without_trailer(16 * 1024 * 1024 - 16);
     let small = small_complete_pdf();
     let small_offset = big.len() as u64;
@@ -112,32 +114,46 @@ fn repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit() {
     });
     match rx.recv_timeout(std::time::Duration::from_secs(20)) {
         Ok(Ok(report)) => {
-            let skipped: Vec<_> = report
-                .warnings
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .all(|w| w.code != "CANDIDATE_SKIPPED_BUDGET"),
+                "the repair is declined, the candidate is not skipped: {:?}",
+                report.warnings
+            );
+            assert_eq!(report.files.len(), 2, "warnings: {:?}", report.warnings);
+            let large = report
+                .files
                 .iter()
-                .filter(|w| w.code == "CANDIDATE_SKIPPED_BUDGET")
-                .collect();
-            assert_eq!(
-                skipped.len(),
-                1,
-                "the oversized repair must be one explicit skip: {:?}",
-                report.warnings
+                .find(|file| file.offset == 0)
+                .expect("the large PDF must still be carved");
+            assert!(!large.repaired && !large.repair_validated);
+            assert!(
+                large
+                    .notes
+                    .iter()
+                    .any(|note| note == "repair attempted, not validated"),
+                "notes: {:?}",
+                large.notes
             );
-            assert!(skipped[0].incomplete(), "a skipped candidate is exit 3");
-            assert_eq!(
-                report.files.len(),
-                1,
-                "only the small PDF can be carved: {:?}",
-                report.warnings
+            assert!(
+                large
+                    .notes
+                    .iter()
+                    .any(|note| note.starts_with("repair reason:")
+                        && note.contains("exceeds --max-memory")),
+                "the note must say why the repair did not run: {:?}",
+                large.notes
             );
-            assert_eq!(
-                report.files[0].offset, small_offset,
-                "the file after the skipped candidate must still be carved"
+            assert!(
+                report.files.iter().any(|file| file.offset == small_offset),
+                "the file after the large one must still be carved"
             );
             handle.join().unwrap();
         }
         Ok(Err(error)) => panic!("scan failed: {error:#}"),
-        // The worker is wedged on the leaked permit; do not join it.
+        // The worker is wedged on a leaked permit; do not join it.
         Err(error) => panic!("scan did not finish (leaked budget permit): {error}"),
     }
 }
