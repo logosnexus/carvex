@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- H-59 (Part Q): `bench/perf/strace_reads2.py` replaces the split-blind
+  `strace_reads.py` and counts `<unfinished ...>` / `<... pread64 resumed>`
+  records; its known-total self-test runs unconditionally in the Part O gate.
+  `bench/perf/ab_bench.py --matrix` compares 24 option rows against the
+  frozen parent (report and tree digest, with two H-47-era exceptions for
+  `--max-work-per-candidate 1M` and `--max-memory 16M`), and
+  `bench/perf/mk_e01.py` generates a deterministic 64 MiB stored-chunk E01
+  plus raw twin so CI always runs an E01 scenario. The
+  `--max-work-per-candidate` semantics and the new read ratios are documented
+  in `docs/PERFORMANCE.md`; `peak_rss_mib` is renamed `peak_rss_kib` (the
+  value was always KiB). No default output, report field, warning or exit
+  code changes.
 - Q5/Q8/Q9/Q15/Q17 (Part R): the five remaining §9 questions are closed
   (D-96). Benchmark metric definitions, thresholds and the baseline stay
   frozen; VMDK external extents stay off by default and the refusal now names
