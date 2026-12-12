@@ -203,10 +203,16 @@ jobs:
       - name: Gate failure detail
         if: failure() && steps.gate.outcome == 'failure'
         run: |
-          { grep -E '^(FAIL|XPASS|GATE FAILED|GATE INCOMPLETE|PERF FAIL|DIST STALE|G9 FAIL|G9 DIFF)|scenario\(s\)' gate.log || true; } \
-            | tail -n 10 \
+          {
+            grep -E '^(FAIL|XPASS|GATE FAILED|GATE INCOMPLETE|PERF FAIL|DIST STALE|G9 FAIL|G9 DIFF)|scenario\(s\)' gate.log || true
+            # Surface the failing test name and assertion; the gate log is not
+            # otherwise reachable without repository admin rights.
+            grep -E '^test .* FAILED$|^failures:$|^---- .* stdout ----|^thread .* panicked at|^assertion .* failed|^test result: FAILED' gate.log | tail -n 20 || true
+            tail -n 30 gate.log
+          } \
             | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
             | cut -c1-500 \
+            | awk '!seen[$0]++' \
             | while IFS= read -r line; do echo "::error::$line"; done
 
   review-repro:
