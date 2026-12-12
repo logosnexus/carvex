@@ -1,11 +1,23 @@
-//! Cooperative SIGINT/Ctrl-C state for one scan (H-28, H-60).
+//! Cooperative SIGINT/Ctrl-C state for one scan (H-28, H-60, L5).
 //!
 //! The state is process-global only through the installed handler; each scan
 //! owns its `Interrupt` and a completed scan drops the handler target.
 
 use anyhow::{bail, Context, Result};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+
+/// L5/D-122: the SIGINT that gives up on a clean stop. The first asks for a
+/// cooperative stop, the second forces the clean unwind (report and cleanup
+/// still happen, H-60) and the third leaves at once, because a run blocked
+/// where no stop check can run (a read of a hung mount or pipe, a stalled
+/// `syncfs`) would otherwise ignore Ctrl-C for ever.
+pub(crate) const ESCAPE_SIGNAL: u8 = 3;
+
+/// Exit status of the escape: what a shell reports for a process ended by
+/// SIGINT, and what a second signal already returns after its report (Q24).
+const ESCAPE_EXIT_CODE: i32 = 130;
 
 #[derive(Debug, Default)]
 struct InterruptInner {
@@ -20,7 +32,9 @@ struct InterruptInner {
 /// stops taking new work. A second signal latches `force` and returns from the
 /// handler without exiting, so the normal unwind still finishes the current
 /// output, removes its temporary files and writes the partial report; the CLI
-/// then exits 130 (Q24). No process-wide state is shared between scans.
+/// then exits 130 (Q24). A third signal is the escape hatch of the handler
+/// (`on_sigint`, D-122); the state itself never exits. No process-wide state
+/// is shared between scans.
 #[derive(Debug, Clone, Default)]
 pub struct Interrupt {
     inner: Arc<InterruptInner>,
@@ -31,12 +45,29 @@ impl Interrupt {
         Self::default()
     }
 
-    pub(crate) fn request(&self) {
-        let previous = self.inner.signals.fetch_add(1, Ordering::SeqCst);
+    /// Record one signal and return how many this scan has received so far
+    /// (saturating, so a flood of signals cannot wrap the counter back to 0).
+    pub(crate) fn request(&self) -> u8 {
+        // A compare-exchange loop: `fetch_update` is deprecated on the pinned
+        // toolchain and its replacement is newer than the MSRV.
+        let mut current = self.inner.signals.load(Ordering::SeqCst);
+        let count = loop {
+            let next = current.saturating_add(1);
+            match self.inner.signals.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break next,
+                Err(observed) => current = observed,
+            }
+        };
         self.inner.requested.store(true, Ordering::SeqCst);
-        if previous >= 1 {
+        if count >= 2 {
             self.inner.force.store(true, Ordering::SeqCst);
         }
+        count
     }
 
     /// Method.
@@ -57,13 +88,51 @@ impl Interrupt {
 static INTERRUPT_TARGET: Mutex<Option<Weak<InterruptInner>>> = Mutex::new(None);
 static HANDLER_INSTALLED: Mutex<bool> = Mutex::new(false);
 
-pub(crate) fn dispatch_interrupt() {
+/// Forward one signal to the newest scan and return how many signals that scan
+/// has received (0 when no scan is live). It only counts: the process exit of
+/// the third signal lives in `on_sigint`, so tests can dispatch freely.
+pub(crate) fn dispatch_interrupt() -> u8 {
     let target = INTERRUPT_TARGET
         .lock()
         .ok()
         .and_then(|target| target.as_ref().and_then(Weak::upgrade));
-    if let Some(inner) = target {
-        Interrupt { inner }.request();
+    target.map_or(0, |inner| Interrupt { inner }.request())
+}
+
+/// L5/D-122: whether the `signals`-th SIGINT of a scan leaves the process.
+pub(crate) fn escape_requested(signals: u8) -> bool {
+    signals >= ESCAPE_SIGNAL
+}
+
+/// L5/D-122: the line the handler prints for the `signals`-th SIGINT of a
+/// scan. The first stays silent (the cooperative stop of H-28); the second
+/// names what is happening and how to leave sooner; the third says what the
+/// exit gives up.
+pub(crate) fn signal_notice(signals: u8) -> Option<&'static str> {
+    match signals {
+        0 | 1 => None,
+        2 => Some(
+            "carvex: second interrupt: finishing the current output batch and writing the \
+             report; interrupt once more to exit at once (temporary files may remain)",
+        ),
+        _ => Some(
+            "carvex: third interrupt: exiting now without a report; '*.tmp*' files may remain \
+             in the output directory",
+        ),
+    }
+}
+
+/// The process-wide SIGINT handler. It runs on the `ctrlc` thread, not in a
+/// signal context, so printing and exiting are allowed; a closed stderr must
+/// not panic it, because a dead handler thread would make every later Ctrl-C
+/// a no-op.
+fn on_sigint() {
+    let signals = dispatch_interrupt();
+    if let Some(notice) = signal_notice(signals) {
+        let _ = writeln!(std::io::stderr(), "{notice}");
+    }
+    if escape_requested(signals) {
+        std::process::exit(ESCAPE_EXIT_CODE);
     }
 }
 
@@ -83,8 +152,61 @@ pub fn install_interrupt_handler() -> Result<Interrupt> {
         bail!("cannot install interrupt handler: handler state is poisoned")
     };
     if !*installed {
-        ctrlc::set_handler(dispatch_interrupt).context("cannot install SIGINT/Ctrl-C handler")?;
+        ctrlc::set_handler(on_sigint).context("cannot install SIGINT/Ctrl-C handler")?;
         *installed = true;
     }
     Ok(interrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_counts_signals_and_forces_from_the_second() {
+        let interrupt = Interrupt::new();
+        assert_eq!(interrupt.request(), 1);
+        assert!(interrupt.requested() && !interrupt.forced());
+        assert_eq!(interrupt.request(), 2);
+        assert!(interrupt.forced());
+        assert_eq!(
+            interrupt.request(),
+            3,
+            "counting a third signal never exits"
+        );
+    }
+
+    #[test]
+    fn the_signal_counter_saturates_instead_of_wrapping() {
+        let interrupt = Interrupt::new();
+        let mut last = 0;
+        for _ in 0..400 {
+            last = interrupt.request();
+        }
+        assert_eq!(last, u8::MAX);
+        assert!(interrupt.forced(), "a wrapped counter must not clear force");
+    }
+
+    #[test]
+    fn only_the_third_signal_asks_for_the_escape() {
+        assert!(!escape_requested(0));
+        assert!(!escape_requested(1));
+        assert!(
+            !escape_requested(2),
+            "the second signal must never exit (D-109)"
+        );
+        assert!(escape_requested(3));
+        assert!(escape_requested(u8::MAX));
+    }
+
+    #[test]
+    fn the_second_and_third_signals_say_what_happens_next() {
+        assert_eq!(signal_notice(0), None);
+        assert_eq!(signal_notice(1), None, "the first signal stays silent");
+        let second = signal_notice(2).unwrap_or_default();
+        assert!(second.contains("once more"), "{second}");
+        let third = signal_notice(3).unwrap_or_default();
+        assert!(third.contains("without a report"), "{third}");
+        assert_eq!(signal_notice(9), signal_notice(3));
+    }
 }

@@ -857,6 +857,14 @@ current output batch, removes its temporary files, writes the partial report
 and manifest, and only then exits 130. Optional post-passes (`--free-stream`,
 `--metadata`) are skipped after the second signal so the report is not delayed.
 
+A third signal is the escape hatch (L5, D-122): it exits 130 at once from the
+`ctrlc` handler thread, without the report or the cleanup, and `*.tmp*` files
+may remain in the output directory. It exists because a run blocked where no
+stop check can run (a read of a hung mount or pipe, a stalled `syncfs`) ignores
+the first two signals by design. The second and third signals print a one-line
+notice on stderr that names what happens next. Only the handler exits;
+`Interrupt` and `dispatch_interrupt` merely count.
+
 Coverage accounting never claims work that did not finish (H-34, H-60). When
 SIGINT or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the
 sum of completely header-searched scan tasks (bounded by the planned bytes) and

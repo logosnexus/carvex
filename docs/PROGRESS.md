@@ -3909,3 +3909,23 @@ Evidence: see D-121; ab_bench --matrix vs 8d98a3c under umask 002 is recorded
 Residual risk / next: a directory the user pre-creates under umask 002 (0775)
         still warns on every run (true, chmod 755 silences it).
 ```
+
+### Part Q review follow-up 4 — D-122: a third SIGINT exits (2026-12-12)
+
+```text
+Task: L5 left open by the review (no way to end a run stuck in a blocking read
+        after H-60). The maintainer asked for the best-practice option.
+Change: src/scan/interrupt.rs — Interrupt::request returns a saturating
+        count, dispatch_interrupt returns it, on_sigint (the ctrlc closure)
+        prints the second/third notice and exits 130 on the third signal.
+        README exit-code table (new 130 row, the false "exits immediately"
+        removed), REPORT and CHANGELOG describe it.
+New test: scan::interrupt::tests (4); tests/sigint_escape.rs (stdin pipe that
+        never delivers, 2 SIGINTs leave it alive, the 3rd exits 130; fails
+        with the exit removed); interrupt_handler_targets_only_the_latest_scan
+        also pins that a third dispatch returns instead of exiting.
+Gate: see the commit message.
+Residual risk / next: no temporary registry, so the escape leaves *.tmp* files
+        (documented); the exit code of two signals still depends on when
+        forced() is read (next entry).
+```
