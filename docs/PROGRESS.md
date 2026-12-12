@@ -3945,3 +3945,18 @@ Evidence: hand probe on f638c88: exit 0, 0, 0; after the change 130, 130, 130.
 Gate: see the commit message.
 Residual risk / next: none known; a signal after the exit decision is too late.
 ```
+
+### Part Q review follow-up 6 — D-124: no too_many_arguments allow (2026-12-12)
+
+```text
+Task: L7 (an unjustified allow on flush_output_batch) turned out to be five
+        allows against the H-22 policy of zero; H-44 added four, H-56 one.
+Change: src/scan.rs DetailInputs and WriteCtx; src/signatures/pdf_validate.rs
+        XrefView; scripts/gate.sh fails on the attribute. No behaviour change.
+New test: none (a pure refactor); the gate step is the regression guard.
+Evidence: clippy and the H-22 lint clean, guard silent on the repo and
+        positive on a synthetic allow, full suite, default digest 6b40d716...
+        on the raw twin and DeletedImage.e01.
+Gate: see the commit message.
+Residual risk / next: none; a new allow now fails the gate.
+```

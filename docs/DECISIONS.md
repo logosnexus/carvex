@@ -3517,3 +3517,35 @@ decision, and the consequences.
   arrive after the scan: the report describes the scan, the exit describes the
   process (this was already possible when two signals arrived before a scan
   noticed the first).
+
+## D-124. H-22 follow-up (L7): remove the five too_many_arguments allows and guard the policy (2026-12-12)
+
+- **Context:** H-22's closure (D-58, "all 13 `#[allow(clippy::too_many_arguments)]`
+  attributes were removed by local stage/parameter structs") set the policy to
+  zero such allows. H-44 (`c49bbac`) re-introduced four (`validation_detail_for`
+  in `scan.rs`, `object_bytes`, `check_page_tree` and `check_root` in
+  `pdf_validate.rs`) and H-56 (`03a5e8f`) a fifth (`flush_output_batch`), none
+  with a justification. The gate stayed green because an item-level `allow`
+  overrides the `-D clippy::too_many_arguments` flag of `scripts/gate.sh`, so
+  the lint itself can never catch the erosion. The review (L7) had counted
+  four of them; a truncated search hid the three in `pdf_validate.rs`.
+- **Decision:** the five functions take parameter structs, the repository's
+  existing H-22 pattern. `scan.rs`: `DetailInputs` (the read-only inputs of
+  `validation_detail_for`; `repair` and `work` stay explicit because the step
+  mutates them) and the existing `WriteCtx` for `flush_output_batch`, which now
+  derives the durability policy, the pool and the output directory from it
+  (6 arguments). `pdf_validate.rs`: `XrefView { data, entries, lookup, limits }`
+  shared by `object_body_bytes`, `object_bytes`, `check_root` and
+  `check_page_tree` (4 or 5 arguments each). `scripts/gate.sh` gains a step
+  that fails when `allow(clippy::too_many_arguments` appears under `src`,
+  `tests`, `examples` or `fuzz/fuzz_targets`.
+- **Evidence:** a pure refactor: no validation order, label, note, budget
+  accounting or output byte changes. `clippy --all-targets --all-features -D
+  warnings` and the `--lib` H-22 lint are clean, the guard reports nothing on
+  the repository and detects a synthetic allow, the full suite passes, and the
+  default digest on the raw twin and `DeletedImage.e01` is the same
+  `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`
+  (254 files, 10,543,163 B).
+- **Non-decisions:** no `allow` with a justification string was adopted: the
+  policy is zero, and the structs are cheaper than the explanations. The
+  lint's threshold (more than 7 arguments) is unchanged.
