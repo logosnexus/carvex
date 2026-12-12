@@ -298,6 +298,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment note in `docs/PROGRESS.md` were refreshed. No source behaviour
   changed in this rebuild.
 
+### Removed
+
+- The obsolete tracked `harness.md` (the `6ea1f5a` baseline revision) was
+  removed from the repository. The current remediation harness stays a local
+  file at the repository root and is now ignored, so it cannot be committed
+  accidentally; the archived `docs/harness-*.md` revisions are untouched.
+
+
 ## [0.3.1] — 2026-11-23
 
 ### Added

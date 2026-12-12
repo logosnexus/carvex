@@ -33,3 +33,6 @@ fuzz/coverage/
 /bench/results/lockbox-v1/
 /bench/results/*.log
 /bench/lockbox/
+
+# Local remediation harness (never committed)
+/harness.md
