@@ -345,11 +345,14 @@ created as `<name>.tmp<pid>-<16 hex>` with an OS-seeded random suffix and
 opened with `O_CREAT|O_EXCL`, so a symlink or file planted at a guessed name
 is refused rather than followed or truncated; a collision retries a fresh
 name. The final `rename` still replaces the destination atomically. When the
-output directory is world-writable (`mode & 0o002`), the report carries the
-non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the run continues
-(Q23, D-117): the fix removes the follow race, it does not make a shared
-directory a trusted store. A group-writable directory (`0775`, what `umask 002`
-creates on user-private-group systems) does not warn.
+output directory is group- or world-writable (`mode & 0o022`), the report
+carries the non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the
+run continues (Q23, D-107): the fix removes the follow race, it does not make
+a shared directory a trusted store. A directory the run creates itself, and any
+missing parent, is made with mode `0755` before the umask (D-121), so a default
+run under the user-private-group `umask 002` does not warn about its own
+directory and `umask 077` still narrows it to `0700`; an existing directory
+keeps its mode.
 
 H-57 keeps the report as the index of evidence when the output media fills.
 Every successful rename is recorded before a later write, rename or directory
