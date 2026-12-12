@@ -3929,3 +3929,19 @@ Residual risk / next: no temporary registry, so the escape leaves *.tmp* files
         (documented); the exit code of two signals still depends on when
         forced() is read (next entry).
 ```
+
+### Part Q review follow-up 5 — D-123: the exit status reads the latch late (2026-12-12)
+
+```text
+Task: the H-60 exit-code race left open by the review (4 vs 130 for the same
+        two SIGINTs depending on when they landed).
+Change: src/cli.rs — finish_scan_report takes &Interrupt, scan_exit_code reads
+        forced() after write_reports; the early sample only gates the optional
+        passes. REPORT and CHANGELOG describe the precedence.
+New test: cli::exit_code_tests (2); tests/write_durability.rs
+        double_sigint::second_sigint_while_the_report_is_written_exits_130
+        (strace holds the report rename; fails with Some(0) on the old logic).
+Evidence: hand probe on f638c88: exit 0, 0, 0; after the change 130, 130, 130.
+Gate: see the commit message.
+Residual risk / next: none known; a signal after the exit decision is too late.
+```

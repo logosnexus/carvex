@@ -958,7 +958,7 @@ fn finish_scan_report(
     volume_rows: Vec<VolumeSummary>,
     regions: Vec<crate::fs::Region>,
     warnings: Vec<Warning>,
-    forced: bool,
+    interrupt: &scan::Interrupt,
 ) -> Result<i32> {
     // A-07: every detected volume and region, with whether this run read it.
     report.volumes = volume_rows;
@@ -971,25 +971,32 @@ fn finish_scan_report(
         eprintln!("warning[{}]: {}", warning.code, warning.message);
     }
     write_reports(&report, args)?;
-    // Q24/H-60: a second SIGINT asks for the fastest possible stop. The
-    // output temps and the report are already settled here, so exit 130 now
-    // instead of running another stage.
-    if forced {
-        return Ok(130);
+    let incomplete = report.warnings.iter().any(super::scan::Warning::incomplete);
+    Ok(scan_exit_code(report.interrupted, incomplete, interrupt))
+}
+
+/// Exit status once the report is on disk (A-07, H-28, H-60/Q24).
+///
+/// `interrupt.forced()` is read here, after the report was written, and not at
+/// the post-scan sample that only decides whether the optional passes run
+/// (D-123). A second SIGINT that lands during `--free-stream`, `--metadata`,
+/// the summary or the report write used to be missed by that single early
+/// sample, so two signals gave 4 or 130 depending on their timing.
+///
+/// Precedence: a second signal (130, the output temps and the report are
+/// already settled, so there is no further stage to skip) beats SIGINT
+/// (H-28, 4), which beats the generic incomplete exit (3, evidence left
+/// unscanned).
+fn scan_exit_code(interrupted: bool, incomplete: bool, interrupt: &scan::Interrupt) -> i32 {
+    if interrupt.forced() {
+        130
+    } else if interrupted {
+        4
+    } else if incomplete {
+        3
+    } else {
+        0
     }
-    // H-28 takes precedence over the generic incomplete exit: SIGINT always
-    // reports as interrupted, even when other warnings are also present.
-    if report.interrupted {
-        return Ok(4);
-    }
-    // Exit 3 = finished but incomplete: evidence was left unscanned (A-07).
-    Ok(
-        if report.warnings.iter().any(super::scan::Warning::incomplete) {
-            3
-        } else {
-            0
-        },
-    )
 }
 
 /// H-27: run the unchanged scan pipeline over one volume's free-space stream.
@@ -1445,7 +1452,9 @@ fn scan(args: ScanArgs) -> Result<i32> {
     };
     let mut report = report;
     // H-60/Q24: after a second SIGINT the main thread only finishes the
-    // report and cleanup. Optional post-passes would delay that exit.
+    // report and cleanup. Optional post-passes would delay that exit. This
+    // sample only gates those passes; the exit status re-reads the latch after
+    // the report is written (D-123).
     let forced = interrupt.forced();
     if args.free_stream && !forced {
         apply_free_stream_pass(
@@ -1458,7 +1467,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
                 mode: args.mode,
                 out_dir: &args.output,
             },
-            interrupt,
+            interrupt.clone(),
         )?;
     }
     if args.metadata && !forced {
@@ -1479,6 +1488,49 @@ fn scan(args: ScanArgs) -> Result<i32> {
         selection.volume_rows,
         selection.regions,
         warnings,
-        forced,
+        &interrupt,
     )
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+    use super::*;
+
+    #[test]
+    fn exit_status_follows_the_documented_precedence() {
+        let quiet = scan::Interrupt::new();
+        assert_eq!(scan_exit_code(false, false, &quiet), 0);
+        assert_eq!(scan_exit_code(false, true, &quiet), 3);
+        assert_eq!(
+            scan_exit_code(true, true, &quiet),
+            4,
+            "SIGINT beats the generic incomplete exit (H-28)"
+        );
+        let forced = scan::Interrupt::new();
+        forced.request();
+        forced.request();
+        for (interrupted, incomplete) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            assert_eq!(
+                scan_exit_code(interrupted, incomplete, &forced),
+                130,
+                "a second signal wins ({interrupted}, {incomplete})"
+            );
+        }
+    }
+
+    /// D-123: `scan()` samples `forced()` once to decide whether to skip the
+    /// optional passes. A second signal that arrives after that sample (during
+    /// `--free-stream`, `--metadata` or the report write) must still decide
+    /// the exit status; the old code carried the early sample to the end.
+    #[test]
+    fn a_second_signal_after_the_post_scan_sample_still_decides_the_exit() {
+        let interrupt = scan::Interrupt::new();
+        interrupt.request();
+        let sampled_before_the_passes = interrupt.forced();
+        interrupt.request();
+        assert!(!sampled_before_the_passes);
+        assert_eq!(scan_exit_code(true, false, &interrupt), 130);
+    }
 }
