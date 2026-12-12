@@ -183,12 +183,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   follows (within 64 KiB, the candidate's extent and the next `%PDF-`) is handed
   to B-06 as a carve with two footers was, so interleaved PDFs are still
   stitched. That look reads up to 64 KiB past each PDF carve (+0.15% to +3.5%
-  bytes read in `--fragment-recovery` runs; a default run reads exactly what it
-  read before). On a synthetic volume of 326 PDFs where one in ten is an
-  incremental update, B-06 can now reach its default work limit
-  (`FRAGMENT_CANDIDATE_LIMIT`, exit 3; `--max-frag-candidates` raises it) where
-  it used 977 of 1,024 units, because two adjacent intact copies are no longer
-  replaced by a false `verified` join. This is the property test
+  bytes read in the `--fragment-recovery` runs measured) and does not run in a
+  default scan. A default scan read the same bytes as before on two FAT32
+  benchmark images and on two 64 MiB images of corpus PDFs, and 4.6% more on an
+  image of 48 PDFs whose first revisions end near the 64 KiB window end, where
+  the verdict now needs the 64 bytes after the footer and the window grows once
+  more. On a synthetic volume of 326 PDFs where one in ten is an incremental
+  update, B-06 can now reach its default work limit (`FRAGMENT_CANDIDATE_LIMIT`,
+  exit 3; `--max-frag-candidates` raises it) where it used 977 of 1,024 units,
+  because two adjacent intact copies are no longer replaced by a false
+  `verified` join. This is the property test
   `sampled_final_prefix_verdicts_are_stable` that failed twice in CI; the value
   change is limited to that input shape (the corpus and the 10,000 mutations of
   the pre-H-47 differential are identical), and `--pdf-eof first` and `last` are
