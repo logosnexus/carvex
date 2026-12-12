@@ -1257,6 +1257,9 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
    chunk) is outside the concurrent-buffer pool but is checked against
    `--max-memory` when the image opens (D-118), so a very large acquisition
    needs a larger `--max-memory`.
+   A `--repair` whose rebuilt file would exceed `--max-memory` is declined, not
+   the file: it is carved unrepaired with `repair attempted, not validated` and
+   a `repair reason:` note (D-120).
    PNG decode validation has an independent expected-size bound,
    `--max-decode-bytes` (256 MiB default), and streams inflation through a fixed
    64 KiB buffer. Images above that bound are reported as `validation=partial`
