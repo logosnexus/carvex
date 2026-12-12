@@ -24,7 +24,8 @@ TEST_START = "<!-- BEGIN GENERATED TEST COUNT -->"
 TEST_END = "<!-- END GENERATED TEST COUNT -->"
 ROOT = Path(__file__).resolve().parent.parent
 
-OPTION_RE = re.compile(r"^\s{2,6}(?:-(\w),\s+)?(--[\w-]+)(?:\s+<([^>]+)>)?\s*$")
+# clap prints a counted flag (`-v`, `-vv`) as `-v, --verbose...`.
+OPTION_RE = re.compile(r"^\s{2,6}(?:-(\w),\s+)?(--[\w-]+)(?:\s+<([^>]+)>)?(?:\.\.\.)?\s*$")
 DEFAULT_RE = re.compile(r"\[default:\s*([^\]]+)\]")
 ALIAS_RE = re.compile(r"\[alias:\s*([^\]]+)\]")
 ANSI_RE = re.compile(r"\x1B\[[0-9;]*[A-Za-z]")

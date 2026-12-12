@@ -1,10 +1,15 @@
 //! Command-line entry point for Lazare.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 fn main() {
-    match lazare::cli::run() {
-        Ok(code) => std::process::exit(code),
+    let code = match lazare::cli::run() {
+        Ok(code) => code,
         Err(err) => {
-            eprintln!("error: {err:#}");
-            std::process::exit(1);
+            lazare::ui::fatal(&err);
+            1
         }
-    }
+    };
+    // Let the display thread print everything that is queued before exiting.
+    lazare::ui::shutdown();
+    std::process::exit(code);
 }

@@ -33,6 +33,15 @@ if grep -rn --include='*.rs' 'allow(clippy::too_many_arguments' src tests exampl
     exit 1
 fi
 
+# The engine never prints (D-126): every byte of terminal output goes through
+# src/ui. The clippy deny on print_stdout/print_stderr covers the macros; this
+# also catches a direct handle to stdout/stderr, which that lint does not see.
+echo "== presentation boundary (D-126) =="
+if grep -rnE --include='*.rs' '\b(println|eprintln|print|eprint|dbg)!\s*[(\[{]|\b(std::)?io::(stderr|stdout)\(\)' src | grep -v '^src/ui/'; then
+    echo "FAIL: print through crate::ui, not directly (D-126)"
+    exit 1
+fi
+
 # A10/H-45: numeric-cast lints are advisory until the staged cleanup of
 # pre-Part-R code is complete (D-95). They must never fail the gate, and the
 # count is printed so a regression is visible in the log.

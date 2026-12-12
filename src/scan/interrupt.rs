@@ -4,7 +4,6 @@
 //! owns its `Interrupt` and a completed scan drops the handler target.
 
 use anyhow::{bail, Context, Result};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -128,8 +127,15 @@ pub(crate) fn signal_notice(signals: u8) -> Option<&'static str> {
 /// a no-op.
 fn on_sigint() {
     let signals = dispatch_interrupt();
+    if signals > 0 {
+        // The first signal prints nothing (H-28); the status line shows that
+        // the run is stopping.
+        crate::ui::set_stopping();
+    }
     if let Some(notice) = signal_notice(signals) {
-        let _ = writeln!(std::io::stderr(), "{notice}");
+        // Direct write: the third signal exits at once and must not wait for
+        // the renderer thread.
+        crate::ui::urgent(crate::ui::Level::Warn, notice);
     }
     if escape_requested(signals) {
         std::process::exit(ESCAPE_EXIT_CODE);
