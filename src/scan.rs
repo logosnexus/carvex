@@ -354,9 +354,15 @@ impl MemoryBudget {
     }
 
     /// H-53: give back `held` and acquire `want` without ever sleeping while
-    /// holding a permit (no hold-and-wait). The old permit is consumed whether
-    /// this succeeds or fails, so the caller must `disarm` its guard first.
-    /// A release may unblock other workers before this waiter sleeps.
+    /// holding a permit (no hold-and-wait). A release may unblock other
+    /// workers before this waiter sleeps.
+    ///
+    /// Error contract (H-53 follow-up, L1): `TooLarge` is a precondition
+    /// failure returned before the accounting is touched, so the caller still
+    /// owns `held` and must keep it armed. `Interrupted` and `Overflow` are
+    /// reported after `held` was given back, so the caller must `disarm` its
+    /// guard on those. Disarming after `TooLarge` leaked the permit for the
+    /// rest of the scan and wedged it on the next untimed reservation.
     fn exchange(
         &self,
         held: u64,
@@ -3102,7 +3108,10 @@ fn attempt_repair(ctx: RepairAttempt<'_, '_, '_>) -> Result<RepairState, CarveOu
                         return Err(CarveOutcome::TimeLimit);
                     }
                     Err(BudgetWaitError::TooLarge(_)) => {
-                        carve_guard.disarm();
+                        // L1 (H-53 follow-up): nothing was exchanged, so the
+                        // carve guard stays armed and releases its permit when
+                        // the caller drops it on this return. D-104 keeps the
+                        // explicit skip for a rebuilt file above --max-memory.
                         return Err(CarveOutcome::SkippedBudget {
                             offset: cand.offset,
                             kind: cand.kind,
@@ -7999,9 +8008,15 @@ fn start_progress(
     }))
 }
 
-/// H-58/Q23: an output directory another user can create entries in is
-/// reported, not refused; the temporary-name fix still prevents a plant from
-/// being followed.
+/// H-58/Q23: an output directory any user can create entries in is reported,
+/// not refused; the temporary-name fix still prevents a plant from being
+/// followed.
+///
+/// Only the world-write bit counts (D-117). On user-private-group systems
+/// (Debian, Ubuntu, Kali, Fedora: `umask 002`) every directory the run
+/// creates itself is `0775` and its group holds only the invoking user, so
+/// warning on the group bit made every default run noisy and failed the
+/// byte-identity matrix (`ab_bench.py --matrix`) on those machines.
 #[cfg(unix)]
 fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
     use std::os::unix::fs::PermissionsExt;
@@ -8010,14 +8025,14 @@ fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
         return None;
     }
     let mode = metadata.permissions().mode();
-    if mode & 0o022 == 0 {
+    if mode & 0o002 == 0 {
         return None;
     }
     Some(Warning::new(
         "OUTPUT_DIR_INSECURE",
         format!(
-            "output directory '{}' is group/world-writable (mode {:04o}); \
-             another user can create entries there",
+            "output directory '{}' is world-writable (mode {:04o}); \
+             any user can create entries there",
             out_dir.display(),
             mode & 0o7777
         ),
@@ -8688,6 +8703,58 @@ mod h42_tests {
         assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
     }
 
+    /// H-53 follow-up (L1): a request that can never fit is a precondition
+    /// failure. `exchange` returns it before it touches the accounting, so the
+    /// caller keeps (and later releases) the permit it still owns. The bug was
+    /// the caller disarming its guard after this error: the permit was lost for
+    /// the rest of the scan and every later untimed reservation waited for
+    /// memory that nothing would ever release. This test pins the contract the
+    /// caller now relies on; the CLI-level proof is
+    /// `tests/repair_budget.rs::repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit`.
+    #[test]
+    fn exchange_too_large_leaves_the_held_permit_untouched() {
+        let budget = MemoryBudget::new(100);
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        let mut held = BudgetGuard::reserve(&budget, 60, "held").unwrap();
+        let result = budget.exchange(held.held(), 101, "too large", &stop);
+        assert!(
+            matches!(result, Err(BudgetWaitError::TooLarge(_))),
+            "unexpected result: {result:?}"
+        );
+        assert_eq!(
+            *budget.used.lock().unwrap(),
+            60,
+            "TooLarge must not consume the caller's permit"
+        );
+        held.release();
+        assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
+    }
+
+    /// H-53: the other failures happen after the old permit was given back, so
+    /// the caller must `disarm`; the budget then holds only what others own.
+    #[test]
+    fn exchange_interrupted_consumes_the_old_permit() {
+        let budget = MemoryBudget::new(100);
+        let interrupt = Interrupt::new();
+        let stop = Stop::new(Instant::now(), Duration::ZERO, Some(interrupt.clone()));
+        let other = BudgetGuard::reserve(&budget, 50, "other").unwrap();
+        let mut held = BudgetGuard::reserve(&budget, 40, "held").unwrap();
+        interrupt.request();
+        let result = budget.exchange(held.held(), 80, "interrupted", &stop);
+        held.disarm();
+        assert!(
+            matches!(result, Err(BudgetWaitError::Interrupted)),
+            "unexpected result: {result:?}"
+        );
+        assert_eq!(
+            *budget.used.lock().unwrap(),
+            50,
+            "the interrupted exchange gave back its 40 bytes and kept the other owner's 50"
+        );
+        drop(other);
+        assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
+    }
+
     /// H-53: a waiter parked for memory must wake on the stop controller
     /// instead of waiting forever. The 50 ms poll bounds the response.
     #[test]
@@ -8861,5 +8928,41 @@ mod h50_tests {
             data[at..at + needle.len()].copy_from_slice(needle);
         }
         assert_eq!(collect(&data, needle), expected(&data, needle));
+    }
+}
+
+/// D-117: the output-directory warning follows the world-write bit only.
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod d117_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn warns(mode: u32) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        insecure_output_dir_warning(dir.path()).is_some()
+    }
+
+    #[test]
+    fn only_a_world_writable_output_directory_is_reported() {
+        // `umask 002` (user-private groups) creates 0775: no warning.
+        for mode in [0o700, 0o750, 0o755, 0o770, 0o775] {
+            assert!(!warns(mode), "mode {mode:04o} must not warn");
+        }
+        // Any user can create entries: warn, sticky or not.
+        for mode in [0o707, 0o757, 0o777, 0o1777] {
+            assert!(warns(mode), "mode {mode:04o} must warn");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_non_directory_output_path_is_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(insecure_output_dir_warning(&dir.path().join("absent")).is_none());
+        let file = dir.path().join("plain");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(insecure_output_dir_warning(&file).is_none());
     }
 }

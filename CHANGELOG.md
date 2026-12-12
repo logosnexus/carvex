@@ -151,6 +151,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-53 follow-up (D-116): a `--repair` whose rebuilt file is larger than
+  `--max-memory` no longer leaks the carve permit. The candidate is still
+  skipped with `CANDIDATE_SKIPPED_BUDGET` (D-104), but before the fix the scan
+  then hung on its next reservation and neither `--time-budget` nor SIGINT
+  could end it; a PDF carved after the skipped one is now carved.
+- H-58 follow-up (D-117): `OUTPUT_DIR_INSECURE` is reported only for a
+  world-writable output directory (amends D-107), so a default run under
+  `umask 002` (user-private groups) is no longer noisy and the identity matrix
+  passes; a pre-existing setgid team directory no longer warns.
+- H-55 follow-up (D-118): the 2^26-chunk E01 cap applies only to a caller with
+  no byte budget; `--max-memory` bounds the chunk table, so images above 2 TiB
+  open once enough memory is allowed.
+- H-47 follow-up (D-119): the PDF partial-revision guard judges the window
+  end, not the first 64 bytes of the tail, which removes a 2x read
+  amplification and a missed cut header after long whitespace.
 - H-56 follow-up: the Windows cross-build is warning-free under CI's global
   `-D warnings` setting. `rustix` is now a Linux-only dependency and the
   non-Linux `--sync batch` path explicitly ignores the directory argument;

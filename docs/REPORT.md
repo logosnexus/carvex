@@ -345,10 +345,11 @@ created as `<name>.tmp<pid>-<16 hex>` with an OS-seeded random suffix and
 opened with `O_CREAT|O_EXCL`, so a symlink or file planted at a guessed name
 is refused rather than followed or truncated; a collision retries a fresh
 name. The final `rename` still replaces the destination atomically. When the
-output directory has group or world write permission bits, the report carries
-the non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the run
-continues (Q23): the fix removes the follow race, it does not make a shared
-directory a trusted store.
+output directory is world-writable (`mode & 0o002`), the report carries the
+non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the run continues
+(Q23, D-117): the fix removes the follow race, it does not make a shared
+directory a trusted store. A group-writable directory (`0775`, what `umask 002`
+creates on user-private-group systems) does not warn.
 
 H-57 keeps the report as the index of evidence when the output media fills.
 Every successful rename is recorded before a later write, rename or directory
@@ -1250,9 +1251,12 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
 10. **Evidence-source scope (B-04).** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
 11. **Resource-budget scope (R-01/R-02).** `--max-memory` bounds carve buffers,
    retained carved outputs and B-06 stitch buffers; it is not a total
-   process-RSS allocator cap. The E01 chunk table (40 bytes per chunk), the
-   per-thread inflate buffers (at most 1 MiB each), JPEG/PDF decoder internals
-   and allocator/page-table overhead are not fully charged or instrumented.
+   process-RSS allocator cap. The per-thread inflate buffers (at most 1 MiB
+   each), JPEG/PDF decoder internals and allocator/page-table overhead are not
+   fully charged or instrumented. The E01 chunk table (about 48 bytes per
+   chunk) is outside the concurrent-buffer pool but is checked against
+   `--max-memory` when the image opens (D-118), so a very large acquisition
+   needs a larger `--max-memory`.
    PNG decode validation has an independent expected-size bound,
    `--max-decode-bytes` (256 MiB default), and streams inflation through a fixed
    64 KiB buffer. Images above that bound are reported as `validation=partial`

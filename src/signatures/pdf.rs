@@ -135,10 +135,13 @@ pub(super) fn analyze_with_meter(
         // unbounded read-ahead.
         let whitespace_to_window_end =
             search_end == data.len() && tail.iter().all(u8::is_ascii_whitespace);
+        // L6/D-119: a cut token can only sit at the window end, so a tail that
+        // a document boundary already ended (`search_end < data.len()`) is not
+        // cut at all.
         if at_buffer_end
             || whitespace_to_window_end
             || looks_like_more_revision(tail)
-            || looks_like_partial_revision(tail)
+            || (search_end == data.len() && looks_like_partial_revision(tail))
         {
             return Need::More;
         }
@@ -281,8 +284,17 @@ fn looks_like_more_revision(tail: &[u8]) -> bool {
 /// larger window selected a later one (the H-47 prefix property). The same
 /// applies to a cut inside a new object header (`8 `, `8 0`, `8 0 o`), which
 /// is how the sampled corpus mutation reached the hole.
+///
+/// L6/D-119: the cut is at the window end, so only the last line of the tail
+/// can be a cut token. The guard used to read the *first* 64 bytes: its verdict
+/// then did not change when the window grew, so a `%` or a digit run at byte 63
+/// of unrelated data held the window open to the hard limit (a 2.0x read ratio
+/// for one PDF), while a header cut after a long whitespace run was missed.
 fn looks_like_partial_revision(tail: &[u8]) -> bool {
-    let window = tail.get(..tail.len().min(64)).unwrap_or(tail);
+    /// Longest text a cut can leave of a following token: `startxref` is 9
+    /// bytes and `4294967295 65535 obj` is 21, so anything longer is data.
+    const MAX_CUT_TOKEN: usize = 32;
+    let window = tail.get(tail.len().saturating_sub(64)..).unwrap_or(tail);
     let line = window
         .rsplit(|b| *b == b'\n' || *b == b'\r')
         .next()
@@ -295,7 +307,7 @@ fn looks_like_partial_revision(tail: &[u8]) -> bool {
         start += 1;
     }
     let rest = line.get(start..).unwrap_or_default();
-    if rest.is_empty() {
+    if rest.is_empty() || rest.len() > MAX_CUT_TOKEN {
         return false;
     }
     if rest.first().is_some_and(u8::is_ascii_digit) && object_header_prefix(rest) {
@@ -848,6 +860,53 @@ mod tests {
             Need::Analyzed(a) => assert!(a.complete),
             _ => panic!("expected complete PDF"),
         }
+    }
+
+    #[test]
+    fn marker_lookalike_far_from_the_window_end_does_not_keep_asking_for_more() {
+        // L6 (review of H-47): the guard looked at the first 64 bytes of the
+        // tail, so a `%` at byte 63 of unrelated data answered `More` for
+        // every window size up to the hard limit (a 2.0x read ratio on a
+        // 40 MiB image for one PDF). The filler lengths cover a footer that
+        // does and does not absorb its end-of-line.
+        for filler in 60..=63usize {
+            let mut d = base_pdf();
+            d.push(b'\n');
+            d.extend_from_slice(&vec![b'A'; filler]);
+            d.extend_from_slice(b"\n%");
+            d.extend_from_slice(&vec![b'B'; 4096]);
+            assert!(
+                matches!(
+                    analyze(&d, false, PdfEofMode::Smart),
+                    Need::Analyzed(ref a) if a.complete
+                ),
+                "filler {filler}: the footer must be accepted while the window is not cut"
+            );
+        }
+    }
+
+    #[test]
+    fn cut_object_header_after_long_whitespace_requests_more() {
+        // L6: a cut is judged at the window end however long the whitespace
+        // run before it is. The first-64-bytes guard accepted this footer and
+        // a longer window then chose another revision (the H-47 failure).
+        let mut d = base_pdf();
+        d.extend_from_slice(&[b'\n'; 200]);
+        d.extend_from_slice(b"8 0 o");
+        assert!(matches!(analyze(&d, false, PdfEofMode::Smart), Need::More));
+    }
+
+    #[test]
+    fn a_long_digit_run_is_not_a_cut_object_header() {
+        // L6: `N G obj` is at most about 21 bytes, so a run of digits that
+        // fills the window end must not hold the window open to the limit.
+        let mut d = base_pdf();
+        d.push(b'\n');
+        d.extend_from_slice(&vec![b'7'; 100_000]);
+        assert!(matches!(
+            analyze(&d, false, PdfEofMode::Smart),
+            Need::Analyzed(ref a) if a.complete
+        ));
     }
 
     #[test]

@@ -3239,3 +3239,134 @@ decision, and the consequences.
   dependency change. Those H-63 directions stay open; the pure move follows
   the one-module-per-commit rule and is the only H-63 change with an identity
   oracle that does not need a product decision.
+
+## D-116. H-53 follow-up: a rebuilt file above the budget is skipped without leaking the carve permit (2026-12-12)
+
+- **Context:** review of the H-53 build (`88364ff`) found that `attempt_repair`
+  called `carve_guard.disarm()` on `BudgetWaitError::TooLarge` although
+  `MemoryBudget::exchange` returns that error *before* it gives the old permit
+  back. D-104 clause 3 chose the right outcome (`CANDIDATE_SKIPPED_BUDGET`,
+  exit 3), but the disarm made the carve permit (the whole carve buffer, up to
+  `--max-memory`) a permanent charge: every later reservation waited for memory
+  nothing would release. The untimed `reserve` sites (discovery hit lists,
+  footer lists, the write buffer) never poll `Stop`, so `--time-budget` and
+  SIGINT could not end it, and since H-60 a second SIGINT does not exit
+  either. A closed-object PDF of 16 MiB - 116 bytes at `--max-memory 16M
+  --repair` reproduces it (the rebuilt file is the PDF plus a trailer of
+  roughly 120-216 B; 16,777,100 and 16,777,200 byte inputs hang, 16,777,000
+  does not). A small PDF placed after the large one is lost or hangs the scan.
+  The frozen parent `4bcc09c` hangs on the same family of inputs only when the
+  rebuilt file *fits* (`held + want > limit`, the original H-53 defect) and
+  carves the file unrepaired when it does not.
+- **Decision:** the `TooLarge` arm no longer disarms the guard. `exchange`
+  keeps its order and its `TooLarge` result is documented as a precondition
+  failure that consumes nothing (`Interrupted` and `Overflow` consume the old
+  permit and the caller disarms). The outcome is unchanged from D-104: the
+  candidate is skipped with `CANDIDATE_SKIPPED_BUDGET` and the run exits 3; the
+  armed guard releases its permit when the caller drops it.
+- **Evidence:** `tests/repair_budget.rs`
+  `repair_that_cannot_fit_the_budget_is_skipped_without_leaking_its_permit`
+  (its own binary: the 16 MiB fixture would otherwise move the process RSS that
+  `memory_budget.rs` asserts on) puts a 238-byte complete PDF after the large
+  one and expects exactly one skip warning plus that PDF carved; with the
+  `disarm()` restored it times out after 20 s. The unit tests
+  `exchange_too_large_leaves_the_held_permit_untouched` and
+  `exchange_interrupted_consumes_the_old_permit` pin the contract. CLI on the
+  final build: the 16,777,100 and 16,777,200 byte PDFs (`--threads 1` and `2`)
+  exit 3 with one skip warning (`88364ff` is killed after 30 s); the composite
+  image exits 3 with the small PDF carved at offset 16,777,200 (`88364ff` hangs
+  after 30 s). The H-53 matrix (`big_trunc2.img`, `--threads 2 --repair`,
+  16/20/24/28/32M, 2 runs each) exits 0 with 2 repaired files in 10/10 runs.
+- **Non-decisions:** the untimed `reserve` sites keep their behaviour (they
+  wait only on holders that always finish once nothing leaks); no warning code
+  is added. **Open proposal for the maintainer:** an opt-in `--repair` that
+  cannot fit the budget drops a file the same scan carves without `--repair`
+  (and `4bcc09c` carved it unrepaired with a note). Carving it unrepaired with
+  `repair reason: ... exceeds --max-memory` is a one-line alternative (record
+  the message in `state.reason` instead of returning `SkippedBudget`), but it
+  reverses D-104 clause 3 and needs an explicit decision.
+- The repair working set (about 600 MiB for two 7.3 MB JPEGs at any
+  `--max-memory`, identical on `8d98a3c` and `4bcc09c`) stays outside the budget:
+  the scope statement D-115 documented and `--max-validator-memory`.
+
+## D-117. Q23 follow-up: only a world-writable output directory warns (2026-12-12)
+
+- **Context:** D-107 clause 5 warned on any group/world write bit (`0o022`).
+  On user-private-group systems (Debian, Ubuntu, Kali, Fedora; `umask 002`) the
+  directory the run creates itself is `0775`, so every default scan printed
+  `OUTPUT_DIR_INSECURE` and the 24-row identity matrix reported 22 rows as
+  `DIFF` (`report keys: warnings`) while the tree digests were identical.
+  Under `umask 022` all 22 rows are identical.
+- **Decision:** `insecure_output_dir_warning` tests `mode & 0o002` only
+  (amends D-107 clause 5). For a directory the run creates, or one the user
+  made with the same umask, the group is the invoking user's private group on
+  those systems; the temporary names are unpredictable and opened with
+  `O_EXCL` either way. The warning stays non-incomplete and the message says
+  "world-writable". **Known gap:** a pre-existing setgid team directory
+  (`2775`) passed with `-o` no longer warns although its group has other
+  members; telling the two cases apart needs the process's group list, which
+  this change does not attempt. Restoring `0o022` is a one-line revert and
+  `ab_bench.py` could instead run its children under `umask 022`.
+- **Evidence:** `d117_tests::only_a_world_writable_output_directory_is_reported`
+  (0700-0775 silent; 0707, 0757, 0777, 1777 warn) and
+  `tests/write_durability.rs::group_writable_output_directory_does_not_warn`;
+  the former `group_writable_...warns_but_runs` test is renamed
+  `world_writable_...` and keeps mode 0777. `ab_bench.py --matrix` under the
+  default `umask 002`: 22 identical, 2 documented exceptions, exit 0.
+- **Non-decisions:** no refusal of a writable directory, no check of who is in
+  the group, no change to the warning code or exit code.
+
+## D-118. H-55 follow-up: `--max-memory` limits the E01 chunk table, the absolute cap only guards an unbudgeted caller (2026-12-12)
+
+- **Context:** D-106 kept `MAX_EWF_CHUNKS = 2^26` "even when the byte budget is
+  unlimited" and the source comment promised that a larger image "needs an
+  explicit larger `--max-container-sections`/`--max-memory`". Neither flag
+  moved the constant: a generated 70,000,000-chunk E01 (a 2.1 TiB acquisition
+  at 32 KiB chunks) failed with `E01 declares 70000000 chunks (limit
+  67108864)` at `--max-memory 1G` *and* at `8G`, so no E01 above 2 TiB (a 4 TB
+  disk is 131 M chunks) could be opened at any setting. The table entries must
+  exist in the segment (the range check precedes the reservation), so the
+  chunk count is bounded by the file size anyway.
+- **Decision:** `check_chunk_budget` applies the absolute cap only when
+  `ContainerLimits::max_bytes == 0` (the library default, no budget). With a
+  budget, the 48 B-per-chunk estimate against `--max-memory` is the limit and
+  its message names both the need and the limit, so a 4 TB image opens with
+  `--max-memory 8G` and the default 1 GiB budget still caps it near 22 M
+  chunks (about 700 GiB at 32 KiB).
+- **Evidence:** unit tests
+  `d118_without_a_byte_budget_the_absolute_chunk_cap_applies` and
+  `d118_a_byte_budget_not_the_absolute_cap_limits_a_large_acquisition`; the
+  70 M-chunk fixture now fails at 1G with `E01 chunk table needs 3.13 GiB (>
+  --max-memory 1.00 GiB)` and proceeds past the cap at 8G (it reached 1.2 GiB
+  before a 3 s `--time-budget` stopped the open; the 3.4 GiB table was not
+  completed on the 5.8 GiB test machine). The 4M-chunk fixture still fails
+  at 16M in 6 ms.
+- **Non-decisions:** the table is still not charged to the carve budget as a
+  pool, and checksums are still unverified.
+
+## D-119. H-47 follow-up: a cut object header is judged at the window end (2026-12-12)
+
+- **Context:** `looks_like_partial_revision` (D-110) looked at the *first* 64
+  bytes of the tail after the chosen `%%EOF`. A tail whose byte 63 is `%`, a
+  digit run, `x`, `s` or `t` after a newline answered `More` for every window
+  size, because the examined bytes never change when the window grows: the
+  window doubled to the hard limit. A complete 4 KiB PDF followed by `\n` + 62
+  x `A` + `\n%` + 40 MiB of `B` was read 2.002x (83,966,444 B of 41,947,219)
+  on `88364ff` versus 1.003x on `4bcc09c` and on the same tail ending in `Z`.
+  The same blindness missed a header cut after a long whitespace run
+  (`%%EOF` + 200 newlines + `8 0 o` was accepted, and a longer window then chose
+  another revision: the H-47 failure itself).
+- **Decision:** the guard reads the last 64 bytes of the tail, requires the
+  tail to reach the window end (`search_end == data.len()`), and treats a
+  last line longer than 32 bytes as data (`startxref` is 9 bytes, a full
+  object header 21).
+- **Evidence:** unit tests
+  `marker_lookalike_far_from_the_window_end_does_not_keep_asking_for_more`,
+  `cut_object_header_after_long_whitespace_requests_more` and
+  `a_long_digit_run_is_not_a_cut_object_header` fail on `88364ff` and pass;
+  `regress_h47` (including the 10,000-mutation differential with `--ignored`)
+  passes; `strace_reads2.py` on the crafted image reads 42,084,760 B (1.003x)
+  and the default digest is unchanged.
+- **Non-decisions:** `looks_like_more_revision` still reads the start of the
+  tail (an incremental update begins right after `%%EOF`); no label, score or
+  note changed.
