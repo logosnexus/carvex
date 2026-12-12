@@ -3549,3 +3549,42 @@ decision, and the consequences.
 - **Non-decisions:** no `allow` with a justification string was adopted: the
   policy is zero, and the structs are cheaper than the explanations. The
   lint's threshold (more than 7 arguments) is unchanged.
+
+## D-125. H-55 follow-up (L8): a stop while the image opens exits with the stop's status (2026-12-12)
+
+- **Context:** H-55 made the E01 open cooperative: `ContainerLimits.stop` (the
+  SIGINT latch or the `--time-budget` deadline, which starts before the open) is
+  polled while the section and table walks run. When it fired, the reader
+  returned `bail!("opening the EWF image was interrupted")`, which `main` printed
+  as `error: ...` with exit 1. Exit 1 is the runtime-error status, while the
+  first SIGINT is documented as 4 and an expired budget as 3, so an interrupt
+  during a long open looked like a corrupt image to a script. The review (L8)
+  measured exit 1 for both.
+- **Decision:** a typed error `image::OpenStopped` replaces the three `bail!`
+  sites in `e01.rs`; `cli::scan` downcasts the open error and answers with the
+  stop's own status through the pure `open_stopped_outcome`, using the D-123
+  precedence: 130 after a second SIGINT, else 4 after one, else 3 (the budget
+  expired). One stderr line says that nothing was scanned and no report was
+  written, naming `--time-budget` when that is the cause. **No report is
+  written:** there is no scan input, volume list or coverage map to describe,
+  and an invented empty report ("0 files, complete") would be read by tooling as
+  a clean result of a scan that never happened. The README exit-code section
+  documents this.
+- **Rejected:** a partial report with `interrupted: true` and zero coverage (it
+  needs an invented source description and weakens the rule that every report
+  describes a real scan); keeping exit 1 with a better message (scripts that
+  tell 3 and 4 from failures would still be wrong).
+- **Evidence:** `tests/e01_hostile.rs` runs the CLI under `strace` holding the
+  image's first `openat` (`-P` keeps the hold off every other file), so the stop
+  is pending when the parser first polls, whatever the machine speed or build
+  profile: SIGINT gives exit 4 and `--time-budget 1` gives exit 3, both without
+  a report and with the new message. With the downcast arm disabled both fail
+  with exit 1 and `error: opening the image was interrupted`, the old behavior.
+  `h55_stopped_open_is_a_typed_error` pins the typed error (and that a malformed
+  image is not mistaken for a stop) and
+  `cli::exit_code_tests::a_stop_while_opening_exits_with_the_status_of_the_stop`
+  the 130/4/3 mapping. The tests skip, with a message, without `strace`.
+- **Known limit:** only the E01 reader polls the stop while opening. VHD, VMDK,
+  split raw and a stdin spool run to the end of the open once started (the
+  third-SIGINT escape of D-122 still ends them). Teaching them to poll would be
+  a separate change with its own cost model.

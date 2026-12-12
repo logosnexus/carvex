@@ -458,6 +458,21 @@ pub fn open_image(path: &Path, format: InputFormat) -> Result<OpenedImage> {
 /// segment is far above a real acquisition and bounds a hostile open (H-55).
 pub const DEFAULT_MAX_CONTAINER_SECTIONS: usize = 1 << 20;
 
+/// L8/D-125: opening a container was ended by the caller's
+/// [`ContainerLimits::stop`] check (SIGINT or an expired `--time-budget`), not
+/// by a malformed image. A typed error lets the CLI answer with the exit
+/// status of the stop instead of the generic runtime error (exit 1).
+#[derive(Debug)]
+pub struct OpenStopped;
+
+impl std::fmt::Display for OpenStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("opening the image was interrupted")
+    }
+}
+
+impl std::error::Error for OpenStopped {}
+
 /// H-55: hard limits for container metadata parsing. A hostile table can
 /// otherwise declare millions of chunks and reserve more memory than the user
 /// allowed with `--max-memory`.

@@ -263,6 +263,8 @@ For images with a partition table, CarveX 0.2.0 does not skip any volume or imag
 | 4 | Interrupted mid-run: the first SIGINT/Ctrl-C requests a cooperative stop, a schema-2 partial report is written with `interrupted: true` and `INTERRUPTED`, and already-renamed outputs remain (H-28) |
 | 130 | A second SIGINT: the run finishes its current output batch, removes its temporary files, writes the partial report and exits 130 (H-60, Q24). A **third** SIGINT exits 130 at once without a report, for a run that is blocked where no stop check can run (a hung mount or pipe, a stalled flush); `*.tmp*` files may remain (D-122) |
 
+A stop that lands while the image is still **opening** (a very large E01 is the usual case; `--time-budget` counts the open) has scanned nothing, so it writes **no report**: the run exits with the status of the stop (130 after a second SIGINT, 4 after one, 3 when the budget expired) and a stderr line says so (L8, D-125). Only the E01 reader polls for a stop while opening; the other containers and a stdin spool open to the end (the third-SIGINT escape of D-122 still applies).
+
 ### Examples
 
 Scan the whole image, including allocated space, for comparison:
@@ -591,7 +593,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 322 tests (98 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 3 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 6 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 326 tests (99 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 11 `pdf_structure_validation` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 6 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

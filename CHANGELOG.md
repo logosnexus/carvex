@@ -168,6 +168,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is decided after the report is written: 130 for a second signal, else 4, 3
   or 0 as before. Two signals sent while the report was being written used to
   exit 0 (or 4); they now exit 130.
+- H-55 follow-up (D-125): a SIGINT or an expired `--time-budget` that lands
+  while an E01 is still being opened no longer exits 1 with `error: opening
+  the EWF image was interrupted`. It exits with the status of the stop (4 for
+  one SIGINT, 130 for two, 3 for the budget) and prints that nothing was
+  scanned and no report was written. The README exit-code section says so.
 - H-22 follow-up (D-124): the five `#[allow(clippy::too_many_arguments)]`
   that H-44 and H-56 had re-introduced were replaced by parameter structs
   (`DetailInputs`, `XrefView`, the existing `WriteCtx`), and `scripts/gate.sh`

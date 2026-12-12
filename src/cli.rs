@@ -1362,11 +1362,69 @@ fn scan_open_options(
     (options, open_started)
 }
 
+/// L8/D-125: a stop that ends the open phase (a large E01 parse) has scanned
+/// nothing and has no report to write, so it exits with the stop's own status
+/// instead of the generic runtime error (1): 130 after a second SIGINT, 4
+/// after one, 3 when `--time-budget` expired (opening counts against it).
+fn open_stopped_outcome(interrupt: &scan::Interrupt, time_budget: u64) -> (i32, String) {
+    if interrupt.forced() {
+        (
+            130,
+            "interrupted twice while opening the image; nothing was scanned and no report \
+             was written"
+                .to_string(),
+        )
+    } else if interrupt.requested() {
+        (
+            4,
+            "interrupted while opening the image; nothing was scanned and no report was written"
+                .to_string(),
+        )
+    } else {
+        (
+            3,
+            format!(
+                "warning[TIME_LIMIT]: --time-budget of {time_budget} s expired while opening \
+                 the image (opening counts against it); nothing was scanned and no report \
+                 was written"
+            ),
+        )
+    }
+}
+
+/// How opening the scan image ended: ready, or ended by a stop (L8, D-125).
+enum Opening {
+    Ready(OpenedImage),
+    /// The exit status of the stop; its message is already on stderr.
+    Stopped(i32),
+}
+
+/// Opens the scan image. A stop that lands while it opens is not an error: it
+/// reports itself and returns the exit status for `scan` to end with.
+fn open_scan_image(
+    args: &ScanArgs,
+    options: &OpenOptions,
+    interrupt: &scan::Interrupt,
+) -> Result<Opening> {
+    match open_image_with_options(&args.image, args.input_format, options) {
+        Ok(image) => Ok(Opening::Ready(image)),
+        Err(error) if error.downcast_ref::<crate::image::OpenStopped>().is_some() => {
+            let (code, message) = open_stopped_outcome(interrupt, args.time_budget);
+            eprintln!("{message}");
+            Ok(Opening::Stopped(code))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn scan(args: ScanArgs) -> Result<i32> {
     validate_scan_args(&args)?;
     let interrupt = scan::install_interrupt_handler()?;
     let (options, open_started) = scan_open_options(&args, &interrupt);
-    let image: OpenedImage = open_image_with_options(&args.image, args.input_format, &options)?;
+    let image = match open_scan_image(&args, &options, &interrupt)? {
+        Opening::Ready(image) => image,
+        Opening::Stopped(code) => return Ok(code),
+    };
     let len = image.len;
     let source = image.source.as_ref();
     let selection = select_scan_regions(&args, source, len)?;
@@ -1518,6 +1576,28 @@ mod exit_code_tests {
                 "a second signal wins ({interrupted}, {incomplete})"
             );
         }
+    }
+
+    /// L8/D-125: a stop that ends the open phase answers with the stop's own
+    /// status and says that nothing was scanned.
+    #[test]
+    fn a_stop_while_opening_exits_with_the_status_of_the_stop() {
+        let timed_out = scan::Interrupt::new();
+        let (code, message) = open_stopped_outcome(&timed_out, 7);
+        assert_eq!(code, 3);
+        assert!(message.contains("--time-budget of 7 s"), "{message}");
+        assert!(message.contains("no report"), "{message}");
+
+        let once = scan::Interrupt::new();
+        once.request();
+        let (code, message) = open_stopped_outcome(&once, 7);
+        assert_eq!(code, 4, "one SIGINT while opening: {message}");
+        assert!(message.contains("while opening"), "{message}");
+
+        let twice = scan::Interrupt::new();
+        twice.request();
+        twice.request();
+        assert_eq!(open_stopped_outcome(&twice, 0).0, 130);
     }
 
     /// D-123: `scan()` samples `forced()` once to decide whether to skip the
