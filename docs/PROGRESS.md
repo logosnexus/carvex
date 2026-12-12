@@ -3976,3 +3976,22 @@ Evidence: 15 consecutive runs of the test pass; the whole write_durability
 Gate: see the commit message.
 Residual risk / next: none; the L8 tests (next entry) use the same helper.
 ```
+
+### Part Q review follow-up 8 — D-125: a stop while the image opens (2026-12-12)
+
+```text
+Task: L8, a SIGINT or an expired --time-budget while an E01 opens exited 1 with
+        "error: opening the EWF image was interrupted".
+Change: image::OpenStopped (typed error, three sites in e01.rs); cli::scan maps
+        it with open_stopped_outcome (130, 4, else 3), prints one line and
+        writes no report. README, REPORT, CHANGELOG, DECISIONS say so.
+New test: tests/e01_hostile.rs h55_stopped_open_is_a_typed_error and
+        cli_stop_while_opening (strace holds the image openat: SIGINT -> 4,
+        --time-budget 1 -> 3, no report); cli::exit_code_tests (1). Red probe:
+        with the downcast arm disabled both CLI tests fail with exit 1.
+Evidence: 15 consecutive runs of each CLI test pass; the release binary built
+        before the change gave exit 1 under the same strace hold.
+Gate: see the commit message.
+Residual risk / next: only the E01 reader polls the stop while opening; VHD,
+        VMDK, split raw and a stdin spool do not (documented, D-125).
+```

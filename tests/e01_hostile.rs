@@ -5,7 +5,7 @@
 //! last byte of the file, so the pre-H-55 linear boundary search visits every
 //! padding descriptor for every chunk.
 
-use carvex::image::{ContainerLimits, E01Image, OnReadError};
+use carvex::image::{ContainerLimits, E01Image, OnReadError, OpenStopped};
 use carvex::io::ImageSource;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,4 +167,252 @@ fn h55_container_stop_interrupts_opening() {
         started.elapsed()
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// L8/D-125: a stopped open is a typed error, so the CLI can tell it from a
+/// malformed image; a malformed image is not mistaken for a stop.
+#[test]
+fn h55_stopped_open_is_a_typed_error() {
+    let dir = tmp_dir("typed");
+    let path = hostile_e01(&dir, "typed.E01", 80_000, 800);
+    let limits = ContainerLimits {
+        max_sections: 1 << 20,
+        max_bytes: 0,
+        stop: Some(Box::new(|| true)),
+    };
+    let Err(error) = E01Image::open_with_limits(
+        &path,
+        OnReadError::ZeroFill,
+        Arc::new(Mutex::new(Vec::new())),
+        &limits,
+    ) else {
+        panic!("expected the stopped open to fail");
+    };
+    assert!(
+        error.downcast_ref::<OpenStopped>().is_some(),
+        "not an OpenStopped: {error:#}"
+    );
+
+    let bad = dir.join("bad.E01");
+    fs::write(&bad, b"this is not an EWF segment at all").unwrap();
+    let Err(error) = E01Image::open_with_limits(
+        &bad,
+        OnReadError::ZeroFill,
+        Arc::new(Mutex::new(Vec::new())),
+        &ContainerLimits::default(),
+    ) else {
+        panic!("expected the malformed image to fail");
+    };
+    assert!(
+        error.downcast_ref::<OpenStopped>().is_none(),
+        "a malformed image must not look like a stop: {error:#}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// L8/D-125: end to end. A stop that lands while the image is still opening
+/// scans nothing and writes no report, so the status is the one of the stop
+/// (4, 3 or 130) instead of the generic runtime error 1 it used to be.
+///
+/// `strace` holds the image's first `openat` (made by the open phase; `-P`
+/// keeps the hold off every other file) for longer than the budget or the
+/// SIGINT delay, so the stop is already pending when the parser first polls it,
+/// whatever the machine speed or build profile. Skipped without `strace`.
+#[cfg(unix)]
+mod cli_stop_while_opening {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    /// How long the image's `openat` is held, in microseconds.
+    const HOLD_US: u32 = 1_500_000;
+
+    fn strace_available() -> bool {
+        Command::new("strace")
+            .arg("-V")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// The pid of the traced carvex among the children of `parent` (strace).
+    /// strace forks short-lived helper processes while it starts, and the
+    /// tracee is still a copy of strace until its `exec`, so the first child
+    /// is not necessarily carvex: choose the child whose executable is.
+    fn child_pid(parent: u32) -> Option<u32> {
+        let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).ok()?;
+        let carvex = Path::new(env!("CARGO_BIN_EXE_carvex"))
+            .file_name()?
+            .to_owned();
+        children
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<u32>().ok())
+            .find(|pid| {
+                fs::read_link(format!("/proc/{pid}/exe"))
+                    .ok()
+                    .and_then(|exe| exe.file_name().map(std::ffi::OsStr::to_owned))
+                    .is_some_and(|name| name == carvex)
+            })
+    }
+
+    /// The `ctrlc` handler is installed once `SigCgt` in `/proc/<pid>/status`
+    /// has bit 1 (SIGINT) set; an earlier signal would kill the process.
+    fn sigint_handler_installed(pid: u32) -> bool {
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            return false;
+        };
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigCgt:"))
+            .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+            .is_some_and(|mask| mask & (1 << 1) != 0)
+    }
+
+    /// The traced run. Dropping it while the run is still alive (a failed
+    /// assertion unwinding) kills the whole process group, so that a red test
+    /// cannot leave strace and a scanning carvex behind.
+    struct Held {
+        child: Child,
+        done: bool,
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if !self.done {
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", self.child.id())])
+                    .status();
+                let _ = self.child.wait();
+            }
+        }
+    }
+
+    fn spawn_held(image: &Path, out: &Path, report: &Path, extra: &[&str]) -> Held {
+        let mut cmd = Command::new("strace");
+        cmd.args([
+            "-f",
+            "-o",
+            "/dev/null",
+            "-P",
+            image.to_str().unwrap(),
+            "-e",
+            "trace=openat",
+            "-e",
+        ])
+        .arg(format!("inject=openat:delay_enter={HOLD_US}"))
+        .arg(env!("CARGO_BIN_EXE_carvex"))
+        .args([
+            "scan",
+            image.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--quiet",
+            "--json-report",
+            report.to_str().unwrap(),
+        ])
+        .args(extra)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0);
+        Held {
+            child: cmd.spawn().expect("spawn carvex under strace"),
+            done: false,
+        }
+    }
+
+    fn finish(mut held: Held) -> (Option<i32>, String) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = held.child.try_wait().unwrap() {
+                held.done = true;
+                break status;
+            }
+            // Past the deadline `held` is dropped by the panic and kills the run.
+            assert!(
+                Instant::now() < deadline,
+                "carvex did not stop while opening"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut stderr = String::new();
+        held.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        (status.code(), stderr)
+    }
+
+    #[test]
+    fn time_budget_while_opening_exits_3_without_a_report() {
+        if !strace_available() {
+            eprintln!("SKIP stop while opening: strace is not installed");
+            return;
+        }
+        let dir = tmp_dir("cli_budget");
+        let image = hostile_e01(&dir, "slow.E01", 400_000, 40_000);
+        let report = dir.join("report.json");
+        let held = spawn_held(&image, &dir.join("out"), &report, &["--time-budget", "1"]);
+        let (code, stderr) = finish(held);
+        assert_eq!(code, Some(3), "stderr: {stderr}");
+        assert!(
+            !report.exists(),
+            "an open that never finished has no report"
+        );
+        assert!(
+            stderr.contains("--time-budget of 1 s expired while opening"),
+            "stderr: {stderr}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sigint_while_opening_exits_4_without_a_report() {
+        if !strace_available() {
+            eprintln!("SKIP stop while opening: strace is not installed");
+            return;
+        }
+        let dir = tmp_dir("cli_sigint");
+        let image = hostile_e01(&dir, "slow.E01", 400_000, 40_000);
+        let report = dir.join("report.json");
+        let held = spawn_held(&image, &dir.join("out"), &report, &[]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let carvex_pid = loop {
+            if let Some(pid) = child_pid(held.child.id()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "strace never started carvex");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        while !sigint_handler_installed(carvex_pid) {
+            assert!(Instant::now() < deadline, "no SIGINT handler installed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The `openat` is held for 1.5 s; the signal goes to carvex only and
+        // is handled by its `ctrlc` thread well before the hold ends.
+        std::thread::sleep(Duration::from_millis(300));
+        let status = Command::new("kill")
+            .args(["-s", "INT", &carvex_pid.to_string()])
+            .status()
+            .expect("run kill");
+        assert!(status.success(), "kill -s INT {carvex_pid} failed");
+        let (code, stderr) = finish(held);
+        assert_eq!(code, Some(4), "stderr: {stderr}");
+        assert!(
+            !report.exists(),
+            "an open that never finished has no report"
+        );
+        assert!(
+            stderr.contains("interrupted while opening the image"),
+            "stderr: {stderr}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

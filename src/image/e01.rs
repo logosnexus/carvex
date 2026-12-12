@@ -11,7 +11,7 @@
 
 use super::{
     adler32, le_u16, le_u32, le_u64, record_unreadable_detail, ContainerLimits, OnReadError,
-    RegionLog,
+    OpenStopped, RegionLog,
 };
 use crate::io::{read_exact_at, read_vec_at, ImageSource, RawFile};
 use crate::util::human_size;
@@ -210,7 +210,7 @@ impl E01Image {
 
         for (index, p) in paths.iter().enumerate() {
             if open_stopped(limits) {
-                bail!("opening the EWF image was interrupted");
+                return Err(OpenStopped.into());
             }
             let file = RawFile::open(p)?;
             let header = read_vec_at(&file, 0, 13)?;
@@ -742,7 +742,7 @@ fn parse_sections(
             bail!("E01 declares more than {} sections", limits.max_sections);
         }
         if open_stopped(limits) {
-            bail!("opening the EWF image was interrupted");
+            return Err(OpenStopped.into());
         }
         boundaries.push(pos);
         let descriptor = read_vec_at(file, pos, 76)?;
@@ -815,7 +815,7 @@ fn parse_sections(
                 let entries = read_vec_at(file, entries_offset, entries_len)?;
                 for i in 0..count {
                     if i % 4096 == 0 && open_stopped(limits) {
-                        bail!("opening the EWF image was interrupted");
+                        return Err(OpenStopped.into());
                     }
                     let raw = le_u32(&entries, i * 4, "EWF table entry")?;
                     let compressed = (raw & 0x8000_0000) != 0;
