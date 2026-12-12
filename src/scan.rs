@@ -31,8 +31,8 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 type WorkLimit = (u64, FileType, u64, u64);
@@ -68,87 +68,9 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-#[derive(Debug, Default)]
-struct InterruptInner {
-    requested: AtomicBool,
-    signals: AtomicU8,
-    force: AtomicBool,
-}
+mod interrupt;
 
-/// Cooperative SIGINT/Ctrl-C state for one scan (H-28, H-60).
-///
-/// The first signal latches `requested`; every scanner stage polls it and
-/// stops taking new work. A second signal latches `force` and returns from the
-/// handler without exiting, so the normal unwind still finishes the current
-/// output, removes its temporary files and writes the partial report; the CLI
-/// then exits 130 (Q24). No process-wide state is shared between scans.
-#[derive(Debug, Clone, Default)]
-pub struct Interrupt {
-    inner: Arc<InterruptInner>,
-}
-
-impl Interrupt {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn request(&self) {
-        let previous = self.inner.signals.fetch_add(1, Ordering::SeqCst);
-        self.inner.requested.store(true, Ordering::SeqCst);
-        if previous >= 1 {
-            self.inner.force.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// Method.
-    pub fn requested(&self) -> bool {
-        self.inner.requested.load(Ordering::SeqCst)
-    }
-
-    /// H-60: the operator sent a second SIGINT and asked to stop now. The main
-    /// thread finishes the report and cleanup, then exits 130.
-    pub fn forced(&self) -> bool {
-        self.inner.force.load(Ordering::SeqCst)
-    }
-}
-
-/// H-60: the handler forwards to the latest scan only. A completed scan drops
-/// its `Interrupt`, the weak target stops upgrading and a later signal is
-/// ignored instead of stopping the next scan.
-static INTERRUPT_TARGET: Mutex<Option<Weak<InterruptInner>>> = Mutex::new(None);
-static HANDLER_INSTALLED: Mutex<bool> = Mutex::new(false);
-
-fn dispatch_interrupt() {
-    let target = INTERRUPT_TARGET
-        .lock()
-        .ok()
-        .and_then(|target| target.as_ref().and_then(Weak::upgrade));
-    if let Some(inner) = target {
-        Interrupt { inner }.request();
-    }
-}
-
-/// Install the process-wide interrupt handler and return this run's state.
-///
-/// The OS handler is registered once; every call installs a fresh state and
-/// makes it the handler's only target. Library users therefore never share a
-/// flag, and a signal aimed at one scan cannot stop a later one (H-60).
-pub fn install_interrupt_handler() -> Result<Interrupt> {
-    let interrupt = Interrupt::new();
-    let Ok(mut target) = INTERRUPT_TARGET.lock() else {
-        bail!("cannot install interrupt handler: target state is poisoned")
-    };
-    *target = Some(Arc::downgrade(&interrupt.inner));
-    drop(target);
-    let Ok(mut installed) = HANDLER_INSTALLED.lock() else {
-        bail!("cannot install interrupt handler: handler state is poisoned")
-    };
-    if !*installed {
-        ctrlc::set_handler(dispatch_interrupt).context("cannot install SIGINT/Ctrl-C handler")?;
-        *installed = true;
-    }
-    Ok(interrupt)
-}
+pub use interrupt::{install_interrupt_handler, Interrupt};
 
 /// A contained panic in one candidate or fragment-join attempt.
 #[derive(Debug, Clone, Serialize)]
@@ -605,13 +527,17 @@ impl Drop for BudgetGuard<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanMode {
-    /// The `Auto` variant of `ScanMode`.
+    /// Detect volumes and scan every allocated and unallocated region (default).
+    #[value(help = "detect volumes and scan all regions (default)")]
     Auto,
-    /// The `Unallocated` variant of `ScanMode`.
+    /// Scan only unallocated space of the detected volumes.
+    #[value(help = "scan only unallocated space")]
     Unallocated,
-    /// The `Raw` variant of `ScanMode`.
+    /// Treat the whole image as one flat byte stream.
+    #[value(help = "treat the whole image as one byte stream")]
     Raw,
-    /// The `Allocated` variant of `ScanMode`.
+    /// Scan only allocated regions of the detected volumes.
+    #[value(help = "scan only allocated regions")]
     Allocated,
 }
 
@@ -8507,11 +8433,11 @@ mod h38_tests {
     fn interrupt_handler_targets_only_the_latest_scan() {
         let first = install_interrupt_handler().unwrap();
         let second = install_interrupt_handler().unwrap();
-        dispatch_interrupt();
+        super::interrupt::dispatch_interrupt();
         assert!(!first.requested(), "the replaced scan was interrupted");
         assert!(second.requested(), "the current scan was not interrupted");
         assert!(!second.forced(), "one signal must only request a stop");
-        dispatch_interrupt();
+        super::interrupt::dispatch_interrupt();
         assert!(second.forced(), "the second signal must force the exit");
     }
 
