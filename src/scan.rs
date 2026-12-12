@@ -7527,6 +7527,8 @@ fn flush_pending_files(
     pool: &rayon::ThreadPool,
     out_dir: &Path,
 ) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = out_dir;
     match sync {
         SyncMode::Batch => {
             #[cfg(target_os = "linux")]

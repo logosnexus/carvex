@@ -151,6 +151,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- H-56 follow-up: the Windows cross-build is warning-free under CI's global
+  `-D warnings` setting. `rustix` is now a Linux-only dependency and the
+  non-Linux `--sync batch` path explicitly ignores the directory argument;
+  the shipped Windows binary is built from a clean `cargo build`. No
+  behaviour change.
 - H-39 (Part R): `--fragment-recovery` now bounds its B-06 footer index and
   working memory instead of collecting every footer in the image. The footer
   list keeps the earliest `min(4 × max-frag-candidates, 8192)` hits per type,
