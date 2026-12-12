@@ -1,0 +1,750 @@
+//! Terminal presentation for the command line.
+//!
+//! Everything the tool shows lives here; the engine never prints. Callers use
+//! a small facade ([`banner`], [`info`], [`success`], [`warn`], [`error`],
+//! [`finding`], [`phase`], [`results_table`], [`footer`], ...) and one
+//! renderer thread owns both standard streams.
+//!
+//! * **Streams.** The banner, log lines, progress, findings, tables and the
+//!   footer go to stderr. stdout carries only command output (`info`,
+//!   `signatures`) and, with `--json`, one JSON object per finding.
+//! * **Hot paths.** The scan only increments atomic counters. A phase hands the
+//!   renderer a probe that reads them; the renderer samples it about ten times
+//!   a second. Log calls check an atomic verbosity before formatting.
+//! * **Default sink.** Until [`init`] runs every call is a no-op (except
+//!   [`out_text`] and [`urgent`], which write directly), so library users and
+//!   tests print nothing.
+//! * **Plain output.** Colour is `anstyle` text; the output stream strips it
+//!   when colour is off, so a pipe, `NO_COLOR` and the `--log-file` never see
+//!   an escape sequence. Without a terminal there is no banner and no status
+//!   line. Everything is ASCII.
+
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
+mod banner;
+mod hint;
+mod lines;
+mod render;
+mod status;
+mod table;
+mod term;
+
+pub use status::Unit;
+pub use table::TypeRow;
+pub use term::ColorMode;
+
+use anyhow::{Context, Result};
+use std::collections::HashSet;
+use std::fmt;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+/// How much a run prints. Warnings, errors and findings are shown at every
+/// level; `Quiet` hides everything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verbosity {
+    /// `-q`: findings, warnings and errors only.
+    Quiet,
+    /// Default: also the banner, configuration, progress and summary.
+    Normal,
+    /// `-v`: also every rejected candidate.
+    Verbose,
+    /// `-vv` or `--debug`: also offsets and signature matches.
+    Debug,
+}
+
+impl Verbosity {
+    /// Combine `-q`, the number of `-v` flags and `--debug`.
+    pub fn from_flags(quiet: bool, verbose: u8, debug: bool) -> Self {
+        if quiet {
+            Self::Quiet
+        } else if debug || verbose >= 2 {
+            Self::Debug
+        } else if verbose == 1 {
+            Self::Verbose
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// What kind of line a message is; it selects the tag and the colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// `[ERROR]` red: the run failed.
+    Error,
+    /// `[!]` yellow: evidence may be incomplete.
+    Warn,
+    /// `[*]` blue: progress and facts.
+    Info,
+    /// `[+]` green: a step finished well.
+    Success,
+    /// `[-]` dim red: a candidate was rejected (`-v`).
+    Negative,
+    /// `[DEBUG]` dim magenta: offsets and signature matches (`-vv`).
+    Debug,
+}
+
+impl Level {
+    fn visible(self, verbosity: Verbosity) -> bool {
+        match self {
+            Self::Error | Self::Warn => true,
+            Self::Info | Self::Success => verbosity >= Verbosity::Normal,
+            Self::Negative => verbosity >= Verbosity::Verbose,
+            Self::Debug => verbosity >= Verbosity::Debug,
+        }
+    }
+}
+
+/// Display options, set once by [`init`].
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// `--color`.
+    pub color: ColorMode,
+    /// `--no-color`: wins over everything else.
+    pub no_color: bool,
+    /// `--no-banner`.
+    pub no_banner: bool,
+    /// `-q`, `-v`, `-vv`, `--debug`.
+    pub verbosity: Verbosity,
+    /// `--json`: one JSON object per finding on stdout.
+    pub json: bool,
+    /// `--log-file`: a plain-text copy of the run (appended).
+    pub log_file: Option<PathBuf>,
+    /// `--debug`: full error chains and backtraces.
+    pub debug: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            color: ColorMode::Auto,
+            no_color: false,
+            no_banner: false,
+            verbosity: Verbosity::Normal,
+            json: false,
+            log_file: None,
+            debug: false,
+        }
+    }
+}
+
+/// One carved file as the UI shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// Type label such as `JPEG`.
+    pub kind: String,
+    /// Byte offset of the file in the source image.
+    pub offset: u64,
+    /// Size of the carved file in bytes.
+    pub size: u64,
+    /// Validity class: `verified`, `structural`, `suspect`, `partial` or
+    /// `repaired`.
+    pub validity: String,
+    /// Path of the file relative to the output directory.
+    pub path: String,
+}
+
+/// A snapshot of a running phase, read by the renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Units done so far (bytes or items).
+    pub done: u64,
+    /// A secondary live count (candidates found, files written); `0` if none.
+    pub hits: u64,
+}
+
+/// Describes one progress phase.
+#[derive(Clone, Copy, Debug)]
+pub struct PhaseSpec {
+    /// Name shown on the status line, e.g. `Scanning`.
+    pub label: &'static str,
+    /// What `done` and `total` count.
+    pub unit: Unit,
+    /// Total units, `0` if unknown (shown as complete).
+    pub total: u64,
+    /// Name of the secondary counter, e.g. `candidates`.
+    pub hits_label: Option<&'static str>,
+}
+
+struct Phase {
+    id: u64,
+    spec: PhaseSpec,
+    probe: Box<dyn Fn() -> Counters + Send>,
+}
+
+/// Keeps a phase on the status line; dropping it removes the line.
+#[derive(Debug)]
+pub struct PhaseGuard {
+    id: u64,
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        if self.id != 0 {
+            send(Event::PhaseEnd(self.id));
+        }
+    }
+}
+
+/// Suppresses [`finding`] while alive; see [`mute_findings`].
+#[derive(Debug)]
+pub struct MuteGuard {
+    active: bool,
+}
+
+impl Drop for MuteGuard {
+    fn drop(&mut self) {
+        if self.active {
+            if let Some(sink) = SINK.get() {
+                sink.muted.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+enum Event {
+    Log {
+        unix: u64,
+        level: Level,
+        text: String,
+    },
+    Hint(String),
+    Finding(Finding),
+    Banner,
+    Block {
+        title: &'static str,
+        rows: Vec<(String, String)>,
+    },
+    Table(Vec<TypeRow>),
+    Ending(u64),
+    Data(String),
+    PhaseStart(Phase),
+    PhaseEnd(u64),
+    Shutdown(mpsc::Sender<()>),
+}
+
+/// State the renderer thread and the facade both read.
+#[derive(Debug, Default)]
+struct Shared {
+    /// A stop was requested (first Ctrl+C); the status line says so.
+    stopping: AtomicBool,
+    /// Columns the visible status line occupies (`0` when none).
+    status_cols: AtomicUsize,
+}
+
+#[derive(Clone, Copy)]
+struct Settings {
+    color: bool,
+    tty: bool,
+    interactive: bool,
+    banner: bool,
+}
+
+struct Sink {
+    tx: SyncSender<Event>,
+    shared: Arc<Shared>,
+    verbosity: Verbosity,
+    color: bool,
+    json: bool,
+    interactive: bool,
+    debug: bool,
+    muted: AtomicUsize,
+    announced: Mutex<HashSet<String>>,
+}
+
+static SINK: OnceLock<Sink> = OnceLock::new();
+static NEXT_PHASE: AtomicU64 = AtomicU64::new(1);
+
+/// Events the channel holds before a producer waits for the renderer.
+const QUEUE_DEPTH: usize = 4096;
+
+/// How long [`shutdown`] waits for the renderer to drain its queue.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+fn send(event: Event) {
+    if let Some(sink) = SINK.get() {
+        let _ = sink.tx.send(event);
+    }
+}
+
+fn open_log_file(path: &std::path::Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("cannot open log file '{}'", path.display()))
+}
+
+/// Install the UI for this process: decide colour and interactivity, open
+/// the log file and start the renderer thread. Later calls do nothing.
+pub fn init(config: Config) -> Result<()> {
+    if SINK.get().is_some() {
+        return Ok(());
+    }
+    let tty = std::io::stderr().is_terminal();
+    let policy = term::ColorPolicy::from_env(config.color, config.no_color, tty);
+    let color = policy.enabled();
+    let quiet = config.verbosity == Verbosity::Quiet;
+    let interactive = tty && !policy.term_dumb && !quiet;
+    let forced_color = color && config.color == ColorMode::Always;
+    let banner = !config.no_banner && !quiet && ((tty && !policy.term_dumb) || forced_color);
+    let log = config.log_file.as_deref().map(open_log_file).transpose()?;
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = mpsc::sync_channel(QUEUE_DEPTH);
+    let settings = Settings {
+        color,
+        tty,
+        interactive,
+        banner,
+    };
+    let renderer = render::Renderer::new(settings, Arc::clone(&shared), log);
+    std::thread::Builder::new()
+        .name("carvex-ui".to_string())
+        .spawn(move || renderer.run(&rx))
+        .context("cannot start the display thread")?;
+    let sink = Sink {
+        tx,
+        shared,
+        verbosity: config.verbosity,
+        color,
+        json: config.json,
+        interactive,
+        debug: config.debug,
+        muted: AtomicUsize::new(0),
+        announced: Mutex::new(HashSet::new()),
+    };
+    if SINK.set(sink).is_ok() {
+        install_panic_hook(config.debug);
+    }
+    Ok(())
+}
+
+/// Drain the queue and stop the renderer. Call once before the process exits;
+/// it waits at most two seconds.
+pub fn shutdown() {
+    let Some(sink) = SINK.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = mpsc::channel();
+    if sink.tx.send(Event::Shutdown(ack_tx)).is_ok() {
+        let _ = ack_rx.recv_timeout(SHUTDOWN_WAIT);
+    }
+}
+
+/// Whether lines of `level` are printed under the current verbosity.
+pub fn enabled(level: Level) -> bool {
+    SINK.get().is_some_and(|sink| level.visible(sink.verbosity))
+}
+
+/// Whether the run was started with `-vv` or `--debug`.
+pub fn debug_enabled() -> bool {
+    enabled(Level::Debug)
+}
+
+/// Whether `--json` asked for NDJSON on stdout.
+pub fn json_enabled() -> bool {
+    SINK.get().is_some_and(|sink| sink.json)
+}
+
+fn unix_now() -> u64 {
+    crate::util::unix_timestamp()
+}
+
+/// Print one log line. The text is formatted only when the level is visible.
+pub fn log(level: Level, args: fmt::Arguments<'_>) {
+    let Some(sink) = SINK.get() else {
+        return;
+    };
+    if !level.visible(sink.verbosity) {
+        return;
+    }
+    let text = fmt::format(args);
+    let _ = sink.tx.send(Event::Log {
+        unix: unix_now(),
+        level,
+        text,
+    });
+}
+
+/// `[*]` progress and facts.
+pub fn info(args: fmt::Arguments<'_>) {
+    log(Level::Info, args);
+}
+
+/// `[+]` a step finished well.
+pub fn success(args: fmt::Arguments<'_>) {
+    log(Level::Success, args);
+}
+
+/// `[-]` a candidate was rejected (`-v`).
+pub fn negative(args: fmt::Arguments<'_>) {
+    log(Level::Negative, args);
+}
+
+/// `[!]` evidence may be incomplete.
+pub fn warn(args: fmt::Arguments<'_>) {
+    log(Level::Warn, args);
+}
+
+/// `[ERROR]` the run failed.
+pub fn error(args: fmt::Arguments<'_>) {
+    log(Level::Error, args);
+}
+
+/// `[DEBUG]` offsets and signature matches (`-vv`).
+pub fn debug(args: fmt::Arguments<'_>) {
+    log(Level::Debug, args);
+}
+
+/// Print a line immediately from the calling thread, bypassing the queue.
+///
+/// This is for the paths that cannot wait for the renderer: the interrupt
+/// handler (the third Ctrl+C exits at once), a panic, and an error before the
+/// UI exists. It clears the status line first and never blocks on the
+/// renderer. Without [`init`] it prints plain text.
+pub fn urgent(level: Level, text: &str) {
+    let (color, cols, verbosity) = SINK.get().map_or((false, 0, Verbosity::Normal), |sink| {
+        (
+            sink.color,
+            sink.shared.status_cols.swap(0, Ordering::SeqCst),
+            sink.verbosity,
+        )
+    });
+    if level.visible(verbosity) {
+        render::write_urgent(color, cols, level, unix_now(), text);
+    }
+}
+
+/// Mark the status line as stopping (the first Ctrl+C was received).
+pub fn set_stopping() {
+    if let Some(sink) = SINK.get() {
+        sink.shared.stopping.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Show the logo, version, tagline and disclaimer. Printed only on a
+/// terminal (or with `--color always`), and never with `--no-banner` or `-q`.
+pub fn banner() {
+    send(Event::Banner);
+}
+
+/// Print the run configuration as an aligned key/value block.
+pub fn config(mut rows: Vec<(String, String)>) {
+    if !enabled(Level::Info) {
+        return;
+    }
+    rows.push(("Started".to_string(), term::date_time(unix_now())));
+    send(Event::Block {
+        title: "Run configuration",
+        rows,
+    });
+}
+
+/// Print one finding: `[+] JPEG  0x0000a000 (40960)  12.3 KiB  structural  name`.
+/// Shown at every verbosity, once per file, and not while findings are muted.
+pub fn finding(finding: &Finding) {
+    let Some(sink) = SINK.get() else {
+        return;
+    };
+    if sink.muted.load(Ordering::SeqCst) > 0 {
+        return;
+    }
+    if let Ok(mut seen) = sink.announced.lock() {
+        seen.insert(finding.path.clone());
+    }
+    let _ = sink.tx.send(Event::Finding(finding.clone()));
+}
+
+/// Print every finding that [`finding`] has not shown yet (files merged or
+/// recovered by a later pass), so the list always equals the report.
+pub fn findings_not_shown(all: &[Finding]) {
+    let Some(sink) = SINK.get() else {
+        return;
+    };
+    for item in all {
+        let fresh = sink
+            .announced
+            .lock()
+            .is_ok_and(|mut seen| seen.insert(item.path.clone()));
+        if fresh {
+            let _ = sink.tx.send(Event::Finding(item.clone()));
+        }
+    }
+}
+
+/// While the guard lives, [`finding`] prints nothing. A nested scan that
+/// writes to a scratch directory uses it: its files are announced when they
+/// are merged into the real output.
+pub fn mute_findings() -> MuteGuard {
+    match SINK.get() {
+        Some(sink) => {
+            sink.muted.fetch_add(1, Ordering::SeqCst);
+            MuteGuard { active: true }
+        }
+        None => MuteGuard { active: false },
+    }
+}
+
+/// Show a progress phase on the status line until the guard is dropped.
+///
+/// `probe` is called by the renderer about ten times a second; it should only
+/// read atomic counters. Nothing happens, and nothing is sent, when stderr is
+/// not a terminal or the run is quiet.
+pub fn phase<F>(spec: PhaseSpec, probe: F) -> PhaseGuard
+where
+    F: Fn() -> Counters + Send + 'static,
+{
+    let Some(sink) = SINK.get().filter(|sink| sink.interactive) else {
+        return PhaseGuard { id: 0 };
+    };
+    let id = NEXT_PHASE.fetch_add(1, Ordering::SeqCst);
+    let phase = Phase {
+        id,
+        spec,
+        probe: Box::new(probe),
+    };
+    let _ = sink.tx.send(Event::PhaseStart(phase));
+    PhaseGuard { id }
+}
+
+/// A status line fed by direct calls instead of a probe; see [`status`].
+#[derive(Debug)]
+pub struct StatusHandle {
+    done: Arc<AtomicU64>,
+    hits: Arc<AtomicU64>,
+    _phase: PhaseGuard,
+}
+
+impl StatusHandle {
+    /// Publish the latest counts. This is two relaxed stores; the renderer
+    /// shows the newest values at its next frame (at most ten a second), so a
+    /// loop may call it once per item.
+    pub fn update_status(&self, done: u64, hits: u64) {
+        self.done.store(done, Ordering::Relaxed);
+        self.hits.store(hits, Ordering::Relaxed);
+    }
+}
+
+/// Show a progress phase that the caller updates with
+/// [`StatusHandle::update_status`]; it ends when the handle is dropped. Use
+/// [`phase`] instead when the work already keeps atomic counters.
+pub fn status(spec: PhaseSpec) -> StatusHandle {
+    let done = Arc::new(AtomicU64::new(0));
+    let hits = Arc::new(AtomicU64::new(0));
+    let probe_done = Arc::clone(&done);
+    let probe_hits = Arc::clone(&hits);
+    let guard = phase(spec, move || Counters {
+        done: probe_done.load(Ordering::Relaxed),
+        hits: probe_hits.load(Ordering::Relaxed),
+    });
+    StatusHandle {
+        done,
+        hits,
+        _phase: guard,
+    }
+}
+
+/// Print the results table (one row per file type) and its legend.
+pub fn results_table(rows: Vec<TypeRow>) {
+    if !enabled(Level::Info) {
+        return;
+    }
+    send(Event::Table(rows));
+}
+
+/// Print the closing block (elapsed time, bytes scanned, files recovered,
+/// output path, ...) followed by `[*] ending @ HH:MM:SS UTC /date/`.
+pub fn footer(rows: Vec<(String, String)>) {
+    if !enabled(Level::Info) {
+        return;
+    }
+    send(Event::Block {
+        title: "Summary",
+        rows,
+    });
+    send(Event::Ending(unix_now()));
+}
+
+/// Write text to stdout (command output). Goes through the renderer when
+/// there is one, so the status line is cleared first; otherwise it is written
+/// directly. A closed pipe is ignored.
+pub fn out_text(text: &str) {
+    if SINK.get().is_some() {
+        send(Event::Data(text.to_string()));
+    } else {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(text.as_bytes());
+        let _ = stdout.flush();
+    }
+}
+
+/// Write one line to stdout, like `println!`.
+pub fn out_line(args: fmt::Arguments<'_>) {
+    let mut text = fmt::format(args);
+    text.push('\n');
+    out_text(&text);
+}
+
+/// Print a fatal error: the message, a `hint:` line and, with `--debug`, the
+/// whole chain. Works before [`init`] too.
+pub fn fatal(err: &anyhow::Error) {
+    let message = format!("{err:#}");
+    let hint = hint::hint_for(err);
+    let Some(sink) = SINK.get() else {
+        urgent(Level::Error, &message);
+        urgent(Level::Info, &format!("hint: {hint}"));
+        return;
+    };
+    let _ = sink.tx.send(Event::Log {
+        unix: unix_now(),
+        level: Level::Error,
+        text: message,
+    });
+    let _ = sink.tx.send(Event::Hint(hint.to_string()));
+    if sink.debug {
+        let _ = sink.tx.send(Event::Log {
+            unix: unix_now(),
+            level: Level::Debug,
+            text: format!("{err:?}"),
+        });
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".to_string())
+}
+
+/// Route panics through [`urgent`] so a panic message never lands in the
+/// middle of the status line, and keep the backtrace for `--debug`.
+fn install_panic_hook(debug: bool) {
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        let place = info.location().map_or_else(String::new, |loc| {
+            format!(" at {}:{}:{}", loc.file(), loc.line(), loc.column())
+        });
+        let message = panic_message(info.payload());
+        urgent(
+            Level::Error,
+            &format!("thread '{name}' panicked{place}: {message}"),
+        );
+        let backtrace = if debug {
+            std::backtrace::Backtrace::force_capture()
+        } else {
+            std::backtrace::Backtrace::capture()
+        };
+        if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            urgent(Level::Debug, &format!("{backtrace}"));
+        }
+    }));
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbosity_follows_the_flags() {
+        assert_eq!(Verbosity::from_flags(false, 0, false), Verbosity::Normal);
+        assert_eq!(Verbosity::from_flags(false, 1, false), Verbosity::Verbose);
+        assert_eq!(Verbosity::from_flags(false, 2, false), Verbosity::Debug);
+        assert_eq!(Verbosity::from_flags(false, 9, false), Verbosity::Debug);
+        assert_eq!(Verbosity::from_flags(false, 0, true), Verbosity::Debug);
+        assert_eq!(Verbosity::from_flags(true, 0, false), Verbosity::Quiet);
+        assert_eq!(
+            Verbosity::from_flags(true, 2, true),
+            Verbosity::Quiet,
+            "-q wins (the CLI rejects the combination before this)"
+        );
+    }
+
+    #[test]
+    fn levels_appear_at_the_documented_verbosity() {
+        let table = [
+            (Level::Error, [true, true, true, true]),
+            (Level::Warn, [true, true, true, true]),
+            (Level::Info, [false, true, true, true]),
+            (Level::Success, [false, true, true, true]),
+            (Level::Negative, [false, false, true, true]),
+            (Level::Debug, [false, false, false, true]),
+        ];
+        let verbosities = [
+            Verbosity::Quiet,
+            Verbosity::Normal,
+            Verbosity::Verbose,
+            Verbosity::Debug,
+        ];
+        for (level, expected) in table {
+            for (verbosity, want) in verbosities.iter().zip(expected) {
+                assert_eq!(
+                    level.visible(*verbosity),
+                    want,
+                    "{level:?} at {verbosity:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calls_before_init_are_inert() {
+        // No sink in the unit-test process: nothing is printed or panics.
+        info(format_args!("ignored"));
+        warn(format_args!("ignored"));
+        finding(&Finding {
+            kind: "JPEG".into(),
+            offset: 0,
+            size: 1,
+            validity: "structural".into(),
+            path: "a.jpg".into(),
+        });
+        findings_not_shown(&[]);
+        let _guard = phase(
+            PhaseSpec {
+                label: "Scanning",
+                unit: Unit::Bytes,
+                total: 1,
+                hits_label: None,
+            },
+            Counters::default,
+        );
+        let _mute = mute_findings();
+        assert!(!enabled(Level::Error));
+        assert!(!json_enabled());
+        shutdown();
+    }
+
+    #[test]
+    fn a_pushed_status_reaches_the_probe_the_renderer_polls() {
+        // Without init there is no renderer, but the handle still keeps what
+        // it was given, so a caller never needs to know whether a UI exists.
+        let handle = status(PhaseSpec {
+            label: "Writing",
+            unit: Unit::Items,
+            total: 10,
+            hits_label: None,
+        });
+        handle.update_status(7, 3);
+        assert_eq!(handle.done.load(Ordering::Relaxed), 7);
+        assert_eq!(handle.hits.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_panic_payload_becomes_text() {
+        let text: Box<dyn std::any::Any + Send> = Box::new("boom");
+        assert_eq!(panic_message(text.as_ref()), "boom");
+        let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
+        assert_eq!(panic_message(owned.as_ref()), "owned");
+        let other: Box<dyn std::any::Any + Send> = Box::new(7_u8);
+        assert_eq!(panic_message(other.as_ref()), "unknown panic payload");
+    }
+}

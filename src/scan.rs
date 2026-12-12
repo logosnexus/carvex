@@ -28,7 +28,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{ErrorKind, IsTerminal, Write};
+use std::io::{ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1519,7 +1519,13 @@ struct Task {
 struct Progress {
     total: u64,
     done: AtomicU64,
-    stop: AtomicBool,
+    /// Header hits found so far; shown on the status line, never read by the
+    /// scan itself.
+    hits: AtomicU64,
+    /// Bytes of finished chunk reads, credited as each chunk completes. `done`
+    /// is only credited once per batch, so a short image would sit at 0 until
+    /// the end. Display only: it never feeds `bytes_scanned`.
+    live: AtomicU64,
 }
 
 impl Progress {
@@ -1527,9 +1533,41 @@ impl Progress {
         Self {
             total,
             done: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
+            hits: AtomicU64::new(0),
+            live: AtomicU64::new(0),
         }
     }
+
+    /// What the status line shows as done.
+    fn shown(&self) -> u64 {
+        self.done
+            .load(Ordering::Relaxed)
+            .max(self.live.load(Ordering::Relaxed))
+    }
+}
+
+/// Show `progress` on the status line until the returned guard is dropped.
+/// The renderer reads the same atomics the scan already credits; nothing is
+/// formatted or locked on the scan's side.
+fn track_progress(
+    progress: &Arc<Progress>,
+    label: &'static str,
+    unit: crate::ui::Unit,
+    hits_label: Option<&'static str>,
+) -> crate::ui::PhaseGuard {
+    let probe = Arc::clone(progress);
+    crate::ui::phase(
+        crate::ui::PhaseSpec {
+            label,
+            unit,
+            total: progress.total,
+            hits_label,
+        },
+        move || crate::ui::Counters {
+            done: probe.shown(),
+            hits: probe.hits.load(Ordering::Relaxed),
+        },
+    )
 }
 
 /// How the write stage reconstructs one output from the read-only source.
@@ -1826,7 +1864,17 @@ fn find_scan_candidates(
 ) -> Result<(Vec<Candidate>, Arc<Progress>, bool)> {
     let task_plan = TaskPlan::new(&plan.extents, opts.chunk_size);
     let scan_progress = Arc::new(Progress::new(plan.bytes_in_extents));
-    let scan_thread = start_progress(scan_progress.clone(), opts.quiet, "Scanning");
+    crate::ui::info(format_args!(
+        "scanning {} in {} extent(s)",
+        human_size(plan.bytes_in_extents),
+        plan.extents.len()
+    ));
+    let scan_phase = track_progress(
+        &scan_progress,
+        "Scanning",
+        crate::ui::Unit::Bytes,
+        Some("candidates"),
+    );
     let find_ctx = CandidateScanCtx {
         source,
         types: &opts.types,
@@ -1845,12 +1893,12 @@ fn find_scan_candidates(
         find_candidates(&find_ctx, task_plan, &scan_progress, pool)?;
     candidates.sort_by_key(|c| (c.offset, c.kind as u8));
     candidates.dedup_by(|a, b| a.offset == b.offset && a.kind == b.kind);
-    scan_progress.stop.store(true, Ordering::Relaxed);
-    let had_scan_thread = scan_thread.is_some();
-    join_progress_thread(scan_thread, "scan", opts.verbose);
-    if had_scan_thread {
-        eprint!("\r{:100}\r", "");
-    }
+    drop(scan_phase);
+    crate::ui::info(format_args!(
+        "scan finished: {} header candidate(s)",
+        candidates.len()
+    ));
+    announce_signature_matches(&candidates);
     Ok((candidates, scan_progress, candidate_limit_hit))
 }
 
@@ -1864,7 +1912,8 @@ fn carve_candidates(
     budget: Arc<MemoryBudget>,
 ) -> Result<(Vec<CarveOutcome>, Arc<MemoryBudget>)> {
     let carve_progress = Arc::new(Progress::new(candidates.len() as u64));
-    let carve_thread = start_progress(carve_progress.clone(), opts.quiet, "Carving");
+    crate::ui::info(format_args!("carving {} candidate(s)", candidates.len()));
+    let carve_phase = track_progress(&carve_progress, "Carving", crate::ui::Unit::Items, None);
     let mut outcomes = Vec::with_capacity(candidates.len());
     // Batching is only a scheduling aid now: the budget itself bounds
     // concurrent buffers. A fixed multiple of the thread count keeps result
@@ -1877,12 +1926,7 @@ fn carve_candidates(
         let mut batch_out = carve_batch(source, batch, opts, &budget, pool, &carve_progress, stop)?;
         outcomes.append(&mut batch_out);
     }
-    carve_progress.stop.store(true, Ordering::Relaxed);
-    let had_carve_thread = carve_thread.is_some();
-    join_progress_thread(carve_thread, "carve", opts.verbose);
-    if had_carve_thread {
-        eprint!("\r{:100}\r", "");
-    }
+    drop(carve_phase);
     Ok((outcomes, budget))
 }
 
@@ -1997,23 +2041,30 @@ fn apply_unreadable_regions(
     }
 }
 
-fn print_verbose_candidates(kept: &[CarvedData], opts: &ScanOptions) {
-    if !opts.verbose || opts.quiet {
+/// `-vv`: one line per header hit, from the sorted candidate list after the
+/// scan, never from inside the parallel loop.
+fn announce_signature_matches(candidates: &[Candidate]) {
+    if !crate::ui::debug_enabled() {
         return;
     }
-    for (idx, file) in kept.iter().enumerate() {
-        eprintln!(
-            "[+] {:<4} offset={:>12} size={:>9} score={:>3} {} {:05}_{}_{:016x}.{}",
-            file.candidate.kind.label(),
-            file.candidate.offset,
-            file.output_len,
-            file.analysis.score,
-            file.validity.display_label(),
-            idx + 1,
-            file.candidate.kind.ext(),
-            file.candidate.offset,
-            file.candidate.kind.ext()
-        );
+    for candidate in candidates {
+        crate::ui::debug(format_args!(
+            "signature match: {} header at offset {} (0x{:x})",
+            candidate.kind.label(),
+            candidate.offset,
+            candidate.offset
+        ));
+    }
+}
+
+/// The UI's view of one published file.
+fn ui_finding(record: &CarvedFile) -> crate::ui::Finding {
+    crate::ui::Finding {
+        kind: record.file_type.label().to_string(),
+        offset: record.offset,
+        size: record.size,
+        validity: record.validity.as_str().to_string(),
+        path: record.path.clone(),
     }
 }
 
@@ -2268,7 +2319,6 @@ pub fn run_scan(
         &mut stats,
         &mut warnings,
     );
-    print_verbose_candidates(&kept, opts);
     let write_ctx = WriteCtx(
         source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop, &pool,
     );
@@ -2495,7 +2545,11 @@ fn find_candidates(
             batch
                 .par_iter()
                 .map_init(Vec::<u8>::new, |scratch, task| {
-                    count_scan_task(ctx, task, scratch)
+                    let scanned = count_scan_task(ctx, task, scratch);
+                    if scanned.as_ref().is_ok_and(|batch| batch.read) {
+                        progress.live.fetch_add(task.scan_len, Ordering::Relaxed);
+                    }
+                    scanned
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
@@ -2517,6 +2571,7 @@ fn find_candidates(
                 hit = true;
             }
         }
+        progress.hits.store(total, Ordering::Relaxed);
         let quotas: Vec<usize> = counts
             .iter()
             .map(|&count| {
@@ -5565,7 +5620,10 @@ fn probe_fragment_heads<'a>(
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
                     if opts.verbose {
-                        eprintln!("[-] B-06 head at {} failed: {e}", cand.offset);
+                        crate::ui::negative(format_args!(
+                            "B-06 head at {} failed: {e}",
+                            cand.offset
+                        ));
                     }
                     if e.to_string().contains("--max-memory") {
                         return Err(e);
@@ -5733,7 +5791,7 @@ fn run_join_attempt(
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             if opts.verbose {
-                eprintln!("[-] B-06 join at {} failed: {e}", cand.offset);
+                crate::ui::negative(format_args!("B-06 join at {} failed: {e}", cand.offset));
             }
             if e.to_string().contains("--max-memory") {
                 return Err(e);
@@ -6110,13 +6168,13 @@ fn collect_outcomes(
             CarveOutcome::Rejected(reason) => {
                 stats.rejected += 1;
                 if opts.verbose {
-                    eprintln!("[-] reject: {reason}");
+                    crate::ui::negative(format_args!("reject: {reason}"));
                 }
             }
             CarveOutcome::TooSmall(size) => {
                 stats.below_min_size += 1;
                 if opts.verbose {
-                    eprintln!("[-] below --min-size {}: {size}", opts.min_size);
+                    crate::ui::negative(format_args!("below --min-size {}: {size}", opts.min_size));
                 }
             }
             CarveOutcome::LowScore {
@@ -6127,17 +6185,17 @@ fn collect_outcomes(
                 stats.below_min_score += 1;
                 low_scored.push((offset, kind, score));
                 if opts.verbose {
-                    eprintln!(
-                        "[-] below --min-score {}: {score} at byte {offset} ({})",
+                    crate::ui::negative(format_args!(
+                        "below --min-score {}: {score} at byte {offset} ({})",
                         opts.min_score,
                         kind.label()
-                    );
+                    ));
                 }
             }
             CarveOutcome::NotComplete => {
                 stats.skipped_complete_only += 1;
                 if opts.verbose {
-                    eprintln!("[-] truncated file skipped (--complete-only)");
+                    crate::ui::negative(format_args!("truncated file skipped (--complete-only)"));
                 }
             }
             CarveOutcome::TooLargeTruncated { offset, kind, size } => {
@@ -6154,10 +6212,10 @@ fn collect_outcomes(
                     size,
                 ));
                 if opts.verbose {
-                    eprintln!(
-                        "[-] truncated file {size} at byte {offset} exceeds --max-truncated-size {}",
+                    crate::ui::negative(format_args!(
+                        "truncated file {size} at byte {offset} exceeds --max-truncated-size {}",
                         opts.max_truncated_size
-                    );
+                    ));
                 }
             }
         }
@@ -6217,13 +6275,13 @@ fn suppressed_flags(
             stats.suppressed_nested += 1;
             if opts.verbose {
                 if let Some(parent) = candidates.get(j) {
-                    eprintln!(
-                        "[-] nested object {} at offset {} suppressed inside {} at offset {}",
+                    crate::ui::negative(format_args!(
+                        "nested object {} at offset {} suppressed inside {} at offset {}",
                         child.candidate.kind.label(),
                         child_start,
                         parent.candidate.kind.label(),
                         parent.candidate.offset
-                    );
+                    ));
                 }
             }
             continue;
@@ -6244,10 +6302,10 @@ fn dedupe_candidates(
         if let Some(prev) = seen.get(&data.sha256) {
             stats.duplicate_hashes += 1;
             if opts.verbose {
-                eprintln!(
-                    "[-] duplicate hash of #{prev:05} at offset {}",
+                crate::ui::negative(format_args!(
+                    "duplicate hash of #{prev:05} at offset {}",
                     data.candidate.offset
-                );
+                ));
             }
         } else {
             let seq = kept.len() as u64 + 1;
@@ -6318,10 +6376,10 @@ fn postfilter(
         candidates.retain(|data| data.validity == Validity::Verified);
         stats.skipped_verified_only += before - candidates.len();
         if opts.verbose && before > candidates.len() {
-            eprintln!(
-                "[-] {} candidate(s) skipped (--verified-only)",
+            crate::ui::negative(format_args!(
+                "{} candidate(s) skipped (--verified-only)",
                 before - candidates.len()
-            );
+            ));
         }
     }
     if let Some(first) = work_limited.first() {
@@ -7675,6 +7733,7 @@ fn flush_output_batch(
     for item in published {
         *written = written.saturating_add(item.output_len);
         stats.bytes_written = stats.bytes_written.saturating_add(item.output_len);
+        crate::ui::finding(&ui_finding(&item.record));
         records.push(item.record);
     }
     match failure {
@@ -7757,6 +7816,15 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
     let mut scratch = vec![0u8; write_buf_len as usize];
     let mut records = Vec::with_capacity(files.len());
     let mut warnings = Vec::new();
+    if !files.is_empty() {
+        crate::ui::info(format_args!("writing {} file(s)", files.len()));
+    }
+    let write_status = crate::ui::status(crate::ui::PhaseSpec {
+        label: "Writing",
+        unit: crate::ui::Unit::Items,
+        total: files.len() as u64,
+        hits_label: None,
+    });
     let output_limit = effective_max_output(opts);
     let mut written = 0u64;
     // Batch mode publishes `written` only when a batch flushes; `accepted`
@@ -7786,6 +7854,7 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
     }
 
     for (idx, data) in files.iter().enumerate() {
+        write_status.update_status(idx as u64, 0);
         if stop.check() {
             // H-28: the current output, if any, is always finished and
             // atomically renamed before the next iteration checks the flag.
@@ -7827,18 +7896,6 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
         let Some(item) = staged else {
             continue;
         };
-        if !opts.quiet && !opts.verbose && idx < 20 {
-            let record = &item.record;
-            eprintln!(
-                "[+] {:<4} offset={:>12} size={:>9} score={:>3} {} {}",
-                record.file_type.label(),
-                record.offset,
-                record.size,
-                record.score,
-                record.validity.display_label(),
-                record.path
-            );
-        }
         accepted = accepted.saturating_add(item.output_len);
         pending.push(item);
         if pending.len() >= batch_size {
@@ -7856,13 +7913,15 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
     if skipped_output > 0 {
         warnings.push(output_limit_warning(skipped_output, written, output_limit));
     }
-    if opts.verbose && !opts.quiet {
+    if opts.verbose {
         let cleanup_failed = warnings
             .iter()
             .filter(|warning| warning.code == "OUTPUT_CLEANUP_FAILED")
             .count();
         if cleanup_failed > 0 {
-            eprintln!("[-] {cleanup_failed} temporary output file(s) could not be removed");
+            crate::ui::negative(format_args!(
+                "{cleanup_failed} temporary output file(s) could not be removed"
+            ));
         }
     }
     Ok(WriteOutcome {
@@ -7985,45 +8044,6 @@ pub fn write_manifest_with_sync(
     write_file_atomic(&path, text.as_bytes(), sync)
 }
 
-/// H-45/A1: the joined handle is the progress printer, not a carving worker.
-/// Surface a panic through the debug channel instead of discarding it.
-fn join_progress_thread(handle: Option<std::thread::JoinHandle<()>>, label: &str, verbose: bool) {
-    let Some(handle) = handle else {
-        return;
-    };
-    if handle.join().is_err() && verbose {
-        eprintln!("[-] {label} progress printer thread panicked");
-    }
-}
-
-fn start_progress(
-    progress: Arc<Progress>,
-    quiet: bool,
-    label: &'static str,
-) -> Option<std::thread::JoinHandle<()>> {
-    if quiet || !std::io::stderr().is_terminal() {
-        return None;
-    }
-    Some(std::thread::spawn(move || {
-        while !progress.stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(200));
-            let done = progress.done.load(Ordering::Relaxed);
-            let pct = if progress.total == 0 {
-                100.0
-            } else {
-                done as f64 * 100.0 / progress.total as f64
-            };
-            eprint!(
-                "\r{label} {:>6.2}%  {:>10} / {}",
-                pct,
-                human_size(done),
-                human_size(progress.total)
-            );
-            let _ = std::io::stderr().flush();
-        }
-    }))
-}
-
 /// H-58/Q23: an output directory another user can create entries in is
 /// reported, not refused; the temporary-name fix still prevents a plant from
 /// being followed.
@@ -8085,78 +8105,126 @@ fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Returns a summary line for the CLI and prints per-type numbers.
-pub fn print_summary(report: &ScanReport) {
-    println!();
-    println!(
-        "Scanned {} in {} across {} extent(s) [{}]",
-        human_size(report.bytes_scanned),
-        crate::util::human_duration(report.duration_ms as u128),
-        report.stats.extents,
-        report.mode
-    );
-    println!(
-        "Throughput: {:.1} MiB/s | candidates: {} | carved: {} | rejected: {}",
-        report.throughput_mib_s,
-        report.stats.candidates,
-        report.stats.carved,
-        report.stats.rejected
-    );
-    if report.stats.below_min_size
-        + report.stats.below_min_score
-        + report.stats.skipped_complete_only
-        + report.stats.skipped_verified_only
-        + report.stats.too_large_truncated
-        + report.stats.duplicate_hashes
-        + report.stats.suppressed_nested
-        > 0
-    {
-        println!(
-            "Filtered   : min-size={} min-score={} complete-only={} verified-only={} too-large-truncated={} duplicate-hash={} nested={}",
-            report.stats.below_min_size,
-            report.stats.below_min_score,
-            report.stats.skipped_complete_only,
-            report.stats.skipped_verified_only,
-            report.stats.too_large_truncated,
-            report.stats.duplicate_hashes,
-            report.stats.suppressed_nested
-        );
+/// One row of the results table: the files of `kind` by validity class.
+fn type_row(report: &ScanReport, kind: FileType) -> Option<crate::ui::TypeRow> {
+    let files: Vec<&CarvedFile> = report
+        .files
+        .iter()
+        .filter(|f| f.file_type == kind)
+        .collect();
+    if files.is_empty() {
+        return None;
     }
-    if report.stats.carved == 0 {
-        println!("No files were carved.");
+    let count = |validity| files.iter().filter(|f| f.validity == validity).count();
+    Some(crate::ui::TypeRow {
+        kind: kind.label().to_string(),
+        files: files.len(),
+        verified: count(Validity::Verified),
+        structural: count(Validity::Structural),
+        suspect: count(Validity::Suspect),
+        partial: count(Validity::Partial),
+        repaired: count(Validity::Repaired),
+        bytes: files.iter().map(|f| f.size).sum(),
+    })
+}
+
+/// Show the results table (one row per file type) and its legend on stderr.
+/// Prints nothing until the UI is initialised (the CLI does that).
+pub fn print_results(report: &ScanReport) {
+    if report.files.is_empty() {
+        crate::ui::info(format_args!("No files were carved."));
         return;
     }
-    println!();
-    println!(
-        "{:<6} {:>7} {:>8} {:>11} {:>8} {:>8} {:>8} {:>12}",
-        "TYPE", "FILES", "VERIFIED", "STRUCTURAL", "SUSPECT", "PARTIAL", "REPAIRED", "BYTES"
-    );
-    for kind in FileType::all() {
-        let files: Vec<&CarvedFile> = report
-            .files
-            .iter()
-            .filter(|f| f.file_type == kind)
-            .collect();
-        if files.is_empty() {
-            continue;
-        }
-        let count = |validity| files.iter().filter(|f| f.validity == validity).count();
-        let bytes: u64 = files.iter().map(|f| f.size).sum();
-        println!(
-            "{:<6} {:>7} {:>8} {:>11} {:>8} {:>8} {:>8} {:>12}",
-            kind.label(),
-            files.len(),
-            count(Validity::Verified),
-            count(Validity::Structural),
-            count(Validity::Suspect),
-            count(Validity::Partial),
-            count(Validity::Repaired),
-            human_size(bytes)
-        );
+    let rows: Vec<crate::ui::TypeRow> = FileType::all()
+        .into_iter()
+        .filter_map(|kind| type_row(report, kind))
+        .collect();
+    crate::ui::results_table(rows);
+}
+
+/// The rows of the closing block: elapsed time, bytes scanned, files
+/// recovered, output path (and the candidate accounting).
+fn footer_rows(report: &ScanReport) -> Vec<(String, String)> {
+    let stats = &report.stats;
+    let status = if report.interrupted {
+        "interrupted (Ctrl+C): the report is partial"
+    } else if report.warnings.iter().any(Warning::incomplete) {
+        "incomplete: evidence may be missing (see the warnings)"
+    } else {
+        "finished"
+    };
+    let mut rows = vec![
+        ("Status".to_string(), status.to_string()),
+        (
+            "Elapsed".to_string(),
+            crate::util::human_duration(u128::from(report.duration_ms)),
+        ),
+        (
+            "Scanned".to_string(),
+            format!(
+                "{} in {} extent(s) [{}] at {:.1} MiB/s",
+                human_size(report.bytes_scanned),
+                stats.extents,
+                report.mode,
+                report.throughput_mib_s
+            ),
+        ),
+        (
+            "Candidates".to_string(),
+            format!(
+                "{} examined | {} carved | {} rejected",
+                stats.candidates, stats.carved, stats.rejected
+            ),
+        ),
+    ];
+    // Only the filters that removed something; zeros are noise.
+    let filtered: Vec<String> = [
+        ("min-size", stats.below_min_size),
+        ("min-score", stats.below_min_score),
+        ("complete-only", stats.skipped_complete_only),
+        ("verified-only", stats.skipped_verified_only),
+        ("too-large-truncated", stats.too_large_truncated),
+        ("duplicate-hash", stats.duplicate_hashes),
+        ("nested", stats.suppressed_nested),
+    ]
+    .iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(name, count)| format!("{name}={count}"))
+    .collect();
+    if !filtered.is_empty() {
+        rows.push(("Filtered".to_string(), filtered.join(" ")));
     }
-    println!("Validity: verified = content checked; structural = content not checked");
-    println!("          suspect = integrity check failed; partial = salvaged prefix");
-    println!("Output: {}", report.output_dir);
+    let bytes: u64 = report.files.iter().map(|f| f.size).sum();
+    rows.push((
+        "Recovered".to_string(),
+        format!("{} file(s), {}", report.files.len(), human_size(bytes)),
+    ));
+    rows.push(("Output".to_string(), report.output_dir.clone()));
+    rows
+}
+
+/// Show the closing block and the `ending @` line on stderr.
+pub fn print_footer(report: &ScanReport) {
+    crate::ui::footer(footer_rows(report));
+}
+
+/// Print the results table followed by the closing block.
+///
+/// The CLI calls [`print_results`] and [`print_footer`] separately so the
+/// report lines can sit between them; this is the two in one call. The output
+/// goes to stderr through [`crate::ui`] and appears only once that is
+/// initialised.
+pub fn print_summary(report: &ScanReport) {
+    print_results(report);
+    print_footer(report);
+}
+
+/// Show every file of `report` that was not announced while it was written
+/// (merged free-stream results, metadata recoveries), so the list of `[+]`
+/// lines always equals the report.
+pub fn announce_remaining_findings(report: &ScanReport) {
+    let all: Vec<crate::ui::Finding> = report.files.iter().map(ui_finding).collect();
+    crate::ui::findings_not_shown(&all);
 }
 
 #[cfg(test)]

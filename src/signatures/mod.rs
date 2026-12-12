@@ -1534,12 +1534,17 @@ fn png_passes() -> [(u32, u32, u32, u32); 7] {
 
 /// Print the format registry.
 pub fn print_signatures() {
-    println!("CarveX built-in signatures and structural validators\n");
-    println!(
+    crate::ui::out_line(format_args!(
+        "CarveX built-in signatures and structural validators\n"
+    ));
+    crate::ui::out_line(format_args!(
         "{:<6} {:<5} {:<28} {:<22} VALIDATION",
         "TYPE", "EXT", "HEADER", "FOOTER"
-    );
-    println!("{:-<6} {:-<5} {:-<28} {:-<22} {:-<30}", "", "", "", "", "");
+    ));
+    crate::ui::out_line(format_args!(
+        "{:-<6} {:-<5} {:-<28} {:-<22} {:-<30}",
+        "", "", "", "", ""
+    ));
     for spec in &FORMATS {
         let header = spec
             .header
@@ -1547,14 +1552,18 @@ pub fn print_signatures() {
             .map(|b| format!("{b:02X}"))
             .collect::<Vec<_>>()
             .join(" ");
-        println!(
+        crate::ui::out_line(format_args!(
             "{:<6} .{:<4} {:<28} {:<22} {}",
             spec.label, spec.ext, header, spec.footer, spec.validation
-        );
+        ));
     }
-    println!();
-    println!("Validation rejects headers whose file structure cannot be parsed, which");
-    println!("suppresses most accidental header matches in unallocated space.");
+    crate::ui::out_line(format_args!(""));
+    crate::ui::out_line(format_args!(
+        "Validation rejects headers whose file structure cannot be parsed, which"
+    ));
+    crate::ui::out_line(format_args!(
+        "suppresses most accidental header matches in unallocated space."
+    ));
 }
 
 #[cfg(test)]

@@ -1404,40 +1404,46 @@ pub fn print_info(image: &Path, fs: &FsInfo) {
     } else {
         fs.free_clusters as f64 * 100.0 / fs.total_clusters as f64
     };
-    println!("Image          : {}", image.display());
-    println!("Filesystem     : {} ({})", fs.kind, human_size(fs.length));
+    crate::ui::out_line(format_args!("Image          : {}", image.display()));
+    crate::ui::out_line(format_args!(
+        "Filesystem     : {} ({})",
+        fs.kind,
+        human_size(fs.length)
+    ));
     match fs.partition_index {
-        Some(i) => println!(
+        Some(i) => crate::ui::out_line(format_args!(
             "Partition      : #{} ({}) at byte {}",
             i,
             fs.partition_type.as_deref().unwrap_or("unknown"),
             fs.offset
-        ),
-        None => println!("Partition      : none (superfloppy/volume image)"),
+        )),
+        None => crate::ui::out_line(format_args!(
+            "Partition      : none (superfloppy/volume image)"
+        )),
     }
     if let Some(l) = &fs.label {
         if !l.is_empty() {
-            println!("Volume label   : {l}");
+            crate::ui::out_line(format_args!("Volume label   : {l}"));
         }
     }
-    println!(
+    crate::ui::out_line(format_args!(
         "Geometry       : {} B/sector x {} sectors/cluster = {} B/cluster",
         fs.bytes_per_sector, fs.sectors_per_cluster, fs.cluster_size
-    );
-    println!("Clusters       : {}", fs.total_clusters);
-    println!(
+    ));
+    crate::ui::out_line(format_args!("Clusters       : {}", fs.total_clusters));
+    crate::ui::out_line(format_args!(
         "Free clusters  : {} ({:.1}%, {})",
         fs.free_clusters,
         pct,
         human_size(fs.free_bytes())
-    );
-    println!(
+    ));
+    crate::ui::out_line(format_args!(
         "Free extents   : {} (largest {})",
         fs.free_extents.len(),
         human_size(fs.largest_free_extent())
-    );
+    ));
     for (k, v) in &fs.details {
-        println!("{k:<15}: {v}");
+        crate::ui::out_line(format_args!("{k:<15}: {v}"));
     }
 }
 
