@@ -299,6 +299,43 @@ non-default limits; the default digest `6b40d716…` is unchanged. The helper
 `peak_rss_mib` was renamed `peak_rss_kib` (its return value was always KiB);
 the report field and its MiB conversion are unchanged.
 
+
+### H-61: fused discovery and parallel staging rejected (2026-12-11)
+
+Two H-61 candidates were built from the H-59 tree and timed on the raw
+`DeletedImage` twin (261,628,416 bytes, ext4) with `bench/perf/ab_bench.py`,
+4 threads and `--sync none`; the order alternated over 10 repetitions and
+every run kept 254 files / 10,543,163 B / digest `6b40d716…` at 30.4 MiB
+VmHWM.
+
+| candidate | pre median | candidate median | A/B ratio | result |
+|---|---:|---:|---:|---|
+| fused first-byte discovery (`memchr3`) | 0.139 s | 0.181 s | 0.78× | rejected |
+| + precomputed headers and second-byte filter | 0.153 s | 0.178 s | 0.84× | rejected |
+| parallel 64-file staging, ordered publish | 0.137 s | 0.148 s | 0.91× | rejected |
+
+A standalone microbenchmark over the same image found the 471 headers in
+44.3 ms with three `memmem` passes and 119.2 ms with one `memchr3` over the
+union of first bytes: the union triples the candidate density, so the fused
+scan is 2.7× slower in its hot loop. For parallel staging the phase split
+(8 reps) was:
+
+| scenario | pre | staged | delta |
+|---|---:|---:|---:|
+| full | 0.1246 s | 0.1445 s | +0.0199 s |
+| `--max-output 1` (scan + carve) | 0.0867 s | 0.0876 s | +0.0009 s |
+| `--max-candidates 1` (discovery only) | 0.0564 s | 0.0602 s | +0.0038 s |
+
+The serial write stage therefore grew from 0.038 s to 0.057 s: parallel
+creates and pool wakeups cost more than the whole 10.5 MB stage, while the
+publish renames remain serial in every design. On the pre-change binary the
+raw twin scales 1 → 4 threads from 0.2501 → 0.1433 s full (0.573×),
+0.1823 → 0.0849 s with `--max-output 1` and 0.1494 → 0.0621 s discovery-only,
+so the proposed 4-thread ratio is already met. Discovery is about 60 % of the
+1-thread wall; clearing 1.25× would require hiding the write stage under
+carving, not parallelising it after carving (D-113). No threshold or baseline
+was edited.
+
 ## 10. H-48 delta windows and the 16 KiB PNG first window (2026-12-10)
 
 Carve growth now keeps the prefix and reads only the added suffix. The
