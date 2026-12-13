@@ -1,5 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
+mod image_cmd;
+
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::io::{
     open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, InputFormat,
@@ -10,8 +12,8 @@ use crate::report;
 use crate::scan::{
     self, AlignMode, Fragment, MetadataPassStats, MetadataResult, ScanContext, ScanMode,
     ScanOptions, ScanReport, SyncMode, VolumeSummary, Warning, DEFAULT_FRAG_TIME_LIMIT_MS,
-    DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS, DEFAULT_MAX_REGIONS,
-    DEFAULT_MAX_WORK_PER_CANDIDATE, SCHEMA_VERSION,
+    DEFAULT_MAX_FRAGMENTS, DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS,
+    DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORK_PER_CANDIDATE, SCHEMA_VERSION,
 };
 use crate::signatures::{FileType, PdfEofMode, ValidationMode, DEFAULT_MAX_VALIDATOR_MEMORY};
 use crate::ui;
@@ -100,6 +102,8 @@ enum Command {
     Info(InfoArgs),
     /// Scan an image and write carved files plus a report
     Scan(ScanArgs),
+    /// Copy a source to one raw image and list what could not be read
+    Image(image_cmd::ImageArgs),
     /// Show built-in signatures and validators
     #[command(disable_help_flag = true)]
     Signatures,
@@ -155,6 +159,10 @@ struct InfoArgs {
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
     #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
+    /// Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup
+    /// boot sectors, NTFS attribute lists
+    #[arg(help_heading = "Input", display_order = 210, long)]
+    extended_fs: bool,
     /// Print machine-readable JSON
     #[arg(help_heading = "Output", display_order = 300, long)]
     json: bool,
@@ -396,6 +404,16 @@ struct ScanArgs {
         default_value_t = DEFAULT_FRAG_TIME_LIMIT_MS
     )]
     frag_time_limit: u64,
+    /// Join a PNG of up to this many fragments, closing each break with the
+    /// chunk CRC-32 (experimental; needs --fragment-recovery and --validate
+    /// decode; 2 keeps B-06 as it was)
+    #[arg(
+        help_heading = "Detection", display_order = 385,
+        long,
+        value_parser = clap::value_parser!(u64).range(2..=8),
+        default_value_t = DEFAULT_MAX_FRAGMENTS as u64
+    )]
+    max_fragments: u64,
     /// H-27: add a second pass over one volume's free-space stream (concatenated free extents).
     /// Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires
     /// exactly one selected volume and filesystem detection.
@@ -411,9 +429,30 @@ struct ScanArgs {
     /// Skip filesystem detection (raw scanning only)
     #[arg(help_heading = "Input", display_order = 220, long)]
     no_fs: bool,
+    /// Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup
+    /// boot sectors, NTFS attribute lists
+    #[arg(
+        help_heading = "Input",
+        display_order = 225,
+        long,
+        conflicts_with = "no_fs"
+    )]
+    extended_fs: bool,
     /// Hash the complete source image (streaming, can be slow)
     #[arg(help_heading = "Input", display_order = 230, long)]
     hash_image: bool,
+    /// Save the header candidates found by discovery so a later run can skip it
+    #[arg(
+        help_heading = "Input",
+        display_order = 235,
+        long,
+        value_name = "FILE",
+        conflicts_with = "resume"
+    )]
+    save_session: Option<PathBuf>,
+    /// Skip discovery and carve the candidates saved by --save-session
+    #[arg(help_heading = "Input", display_order = 236, long, value_name = "FILE")]
+    resume: Option<PathBuf>,
     /// Case identifier stored in the report
     #[arg(help_heading = "Output", display_order = 390, long)]
     case_id: Option<String>,
@@ -426,6 +465,10 @@ struct ScanArgs {
     /// Write a CSV report
     #[arg(help_heading = "Output", display_order = 340, long)]
     csv_report: Option<PathBuf>,
+    /// Write a self-contained HTML report with previews, grouped by camera and
+    /// date
+    #[arg(help_heading = "Output", display_order = 345, long)]
+    html_report: Option<PathBuf>,
     /// JSON report schema: 2 (current) or 1 (legacy shape)
     #[arg(help_heading = "Output", display_order = 350, long, default_value_t = SCHEMA_VERSION, value_parser = clap::value_parser!(u8).range(1..=2))]
     report_schema: u8,
@@ -442,6 +485,7 @@ pub fn run() -> Result<i32> {
     match cli.command {
         Command::Info(args) => info(args),
         Command::Scan(args) => scan(args),
+        Command::Image(args) => image_cmd::image(args),
         Command::Signatures => {
             crate::signatures::print_signatures();
             Ok(0)
@@ -604,12 +648,26 @@ fn info(args: InfoArgs) -> Result<i32> {
     // A forced offset or an explicit `--partition` is a single-volume view:
     // the user opted out of region accounting (same rule as `scan --offset`).
     if args.offset.is_some() || args.partition.is_some() {
-        let fs = fs::detect_guarded(source, len, args.offset, args.partition)?;
+        let fs = fs::detect_guarded_with(
+            source,
+            len,
+            args.offset,
+            args.partition,
+            fs::DetectOptions {
+                extended: args.extended_fs,
+            },
+        )?;
         let volumes = vec![VolumeSummary::from_fs(1, &fs, true)];
         return print_info(&args, len, &fs, volumes, Vec::new());
     }
 
-    let set = fs::detect_all_guarded(source, len)?;
+    let set = fs::detect_all_guarded_with(
+        source,
+        len,
+        fs::DetectOptions {
+            extended: args.extended_fs,
+        },
+    )?;
     let largest = fs::select_volumes(&set, PartitionSel::Largest)?;
     let selected = fs::select_volumes(&set, PartitionSel::All)?;
     // Keep the largest volume as the `filesystem` summary; `volumes[]` and
@@ -658,6 +716,16 @@ fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
         report::write_csv(report, path)?;
         ui::info(format_args!("CSV report : {}", path.display()));
     }
+    if let Some(path) = &args.html_report {
+        let summary =
+            crate::html::write_html_report(report, path, &crate::html::HtmlOptions::default())?;
+        ui::info(format_args!(
+            "HTML report: {} ({} file(s), {} preview(s))",
+            path.display(),
+            summary.cards,
+            summary.thumbnails
+        ));
+    }
     Ok(())
 }
 
@@ -665,7 +733,8 @@ fn validate_scan_args(args: &ScanArgs) -> Result<()> {
     if !args.fragment_recovery
         && (args.max_gap != DEFAULT_MAX_GAP_CLUSTERS
             || args.max_frag_candidates != DEFAULT_MAX_FRAG_CANDIDATES as u64
-            || args.frag_time_limit != DEFAULT_FRAG_TIME_LIMIT_MS)
+            || args.frag_time_limit != DEFAULT_FRAG_TIME_LIMIT_MS
+            || args.max_fragments != DEFAULT_MAX_FRAGMENTS as u64)
     {
         bail!("B-06 limits require --fragment-recovery");
     }
@@ -702,8 +771,16 @@ fn forced_offset_selection(
     // Forced boot-sector offset: a single volume, no partition table
     // interpretation, therefore no region accounting (user opt-out).
     let mut selection = ScanSelection::default();
-    let f =
-        fs::detect_guarded(source, len, Some(off), None).context("filesystem detection failed")?;
+    let f = fs::detect_guarded_with(
+        source,
+        len,
+        Some(off),
+        None,
+        fs::DetectOptions {
+            extended: args.extended_fs,
+        },
+    )
+    .context("filesystem detection failed")?;
     selection
         .volume_rows
         .push(VolumeSummary::from_fs(1, &f, true));
@@ -879,7 +956,10 @@ fn detect_all_selection(
 ) -> Result<ScanSelection> {
     let selection_kind = args.partition.unwrap_or(PartitionSel::All);
     let explicit = args.partition.is_some();
-    match fs::detect_all_guarded(source, len) {
+    let detect = fs::DetectOptions {
+        extended: args.extended_fs,
+    };
+    match fs::detect_all_guarded_with(source, len, detect) {
         Err(e) => {
             if explicit || needs_fs {
                 return Err(e).context("filesystem detection failed");
@@ -954,6 +1034,18 @@ fn select_scan_regions(
         detect_all_selection(args, source, len, needs_fs, include_gaps)?
     };
 
+    for volume in &selection.volumes {
+        if let Some(note) = volume.details.get("boot_sector") {
+            selection.warnings.push(Warning::new(
+                "FS_BOOT_BACKUP_USED",
+                format!(
+                    "the primary boot sector of the {} volume at byte {} is unusable; \
+                     its metadata was read through the {note}",
+                    volume.kind, volume.offset
+                ),
+            ));
+        }
+    }
     if args.mode == ScanMode::Raw && !selection.volumes.is_empty() {
         selection.warnings.push(Warning::new(
             "RAW_SCANS_ALLOCATED",
@@ -1033,6 +1125,7 @@ fn build_scan_options(
         max_gap: args.max_gap,
         max_frag_candidates: args.max_frag_candidates as usize,
         frag_time_limit: std::time::Duration::from_millis(args.frag_time_limit),
+        max_fragments: usize::try_from(args.max_fragments).unwrap_or(DEFAULT_MAX_FRAGMENTS),
         free_stream: args.free_stream,
         metadata: args.metadata,
     };
@@ -1044,6 +1137,10 @@ fn build_scan_options(
         image_mtime,
         input_format,
         input_physical_size: Some(input_physical_size),
+        session: crate::session::SessionSpec {
+            save: args.save_session.clone(),
+            resume: args.resume.clone(),
+        },
     };
     (opts, ctx)
 }
@@ -1258,7 +1355,13 @@ fn run_free_stream_pass<'a>(
         skip_unreadable: false,
         interrupt: Some(interrupt),
     };
-    let report = scan::run_scan(&input, &opts, ctx)?;
+    // The nested scan reads a logical stream, not the image a session
+    // describes, so it never saves or resumes one.
+    let nested_ctx = ScanContext {
+        session: crate::session::SessionSpec::default(),
+        ..ctx.clone()
+    };
+    let report = scan::run_scan(&input, &opts, &nested_ctx)?;
     Ok((stream, Some(report)))
 }
 

@@ -1,0 +1,642 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+//! Read-error-tolerant copy of an evidence source to a raw image
+//! (`lazare image`, D-132).
+//!
+//! The source is opened through the same readers as `scan`, so an E01, VHD,
+//! VMDK, split raw file or block device is converted to one raw file. A range
+//! the reader cannot return is zero-filled and recorded, never silently
+//! dropped; the copy keeps going and says so in its exit status and its map.
+//!
+//! What it is not: a multi-pass recovery tool. There is no reverse or trimming
+//! pass and no resume of an interrupted copy; a second try is a new copy. The
+//! only retry is the reader's own per-sector retry (`--retries`).
+
+use crate::image::{RegionLog, UnreadableRegion};
+use crate::io::{read_exact_at, ImageSource};
+use crate::scan::Interrupt;
+use crate::util::{create_private_temp, hex};
+use anyhow::{bail, ensure, Context, Result};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Smallest and largest accepted read size.
+pub const MIN_CHUNK: usize = 4096;
+/// Largest accepted read size.
+pub const MAX_CHUNK: usize = 256 * 1024 * 1024;
+/// Default read size.
+pub const DEFAULT_CHUNK: usize = 1024 * 1024;
+/// Default `--retries`: extra attempts for a sector that fails to read.
+pub const DEFAULT_RETRIES: u32 = 2;
+/// Most distinct unreadable ranges a copy keeps before it stops. A source
+/// this damaged needs a dedicated imager, and the list must not grow without
+/// bound.
+pub const MAX_REGIONS: usize = 1 << 20;
+/// `format` of a map file.
+pub const MAP_FORMAT: &str = "lazare-image-map";
+/// Layout version of a map file.
+pub const MAP_VERSION: u32 = 1;
+
+/// What to copy and how.
+pub struct ImageSpec<'a> {
+    /// The opened source.
+    pub source: &'a dyn ImageSource,
+    /// The reader's log of unreadable ranges.
+    pub regions: &'a RegionLog,
+    /// Logical length of the source.
+    pub len: u64,
+    /// Final path of the image.
+    pub output: &'a Path,
+    /// Replace an existing image.
+    pub force: bool,
+    /// Skip all-zero blocks instead of writing them.
+    pub sparse: bool,
+    /// Bytes read per request.
+    pub chunk_size: usize,
+    /// Stop with an error once the reader has logged more than this many
+    /// unreadable ranges ([`MAX_REGIONS`] for the CLI).
+    pub max_regions: usize,
+    /// Cooperative stop request.
+    pub interrupt: Option<&'a Interrupt>,
+    /// Called after every chunk with `(bytes done, bytes unreadable)`.
+    pub progress: Option<&'a dyn Fn(u64, u64)>,
+}
+
+/// The result of one copy.
+#[derive(Debug)]
+pub struct ImageOutcome {
+    /// Bytes of the image (the source length), zero-filled ranges included.
+    pub bytes: u64,
+    /// SHA-256 of the image as written.
+    pub sha256: String,
+    /// Ranges the reader could not return, in the order it logged them.
+    pub unreadable: Vec<UnreadableRegion>,
+    /// A stop request ended the copy; no image was published.
+    pub interrupted: bool,
+    /// Wall-clock time of the copy.
+    pub elapsed: Duration,
+}
+
+impl ImageOutcome {
+    /// Total unreadable bytes.
+    pub fn unreadable_bytes(&self) -> u64 {
+        self.unreadable.iter().map(|r| r.len).sum()
+    }
+}
+
+/// What a map file records.
+#[derive(serde::Serialize)]
+pub struct ImageMap<'a> {
+    /// Always [`MAP_FORMAT`].
+    pub format: &'static str,
+    /// Always [`MAP_VERSION`].
+    pub version: u32,
+    /// Tool and version.
+    pub tool: String,
+    /// The source as the user named it.
+    pub source: &'a str,
+    /// Container format of the source.
+    pub source_format: &'a str,
+    /// Length of the source and of the image.
+    pub size: u64,
+    /// The image path.
+    pub output: &'a str,
+    /// The image was written with holes for all-zero blocks.
+    pub sparse: bool,
+    /// SHA-256 of the image.
+    pub sha256: &'a str,
+    /// No range was unreadable.
+    pub complete: bool,
+    /// Total unreadable bytes.
+    pub unreadable_bytes: u64,
+    /// Unreadable ranges.
+    pub unreadable_regions: &'a [UnreadableRegion],
+    /// Read size used.
+    pub chunk_size: usize,
+    /// Extra attempts per unreadable sector.
+    pub retries: u32,
+    /// Seconds the copy took.
+    pub elapsed_secs: f64,
+}
+
+/// Refuse a destination that is, or resolves to, one of the `others` (the
+/// source's backing files, or the image when the destination is the map).
+/// `label` names what `others` are in the message.
+pub fn refuse_same_file(others: &[PathBuf], destination: &Path, label: &str) -> Result<()> {
+    let target = resolve_for_compare(destination);
+    for other in others {
+        let same_name = resolve_for_compare(other) == target;
+        #[cfg(unix)]
+        let same_file = same_inode(other, destination);
+        #[cfg(not(unix))]
+        let same_file = false;
+        if same_name || same_file {
+            bail!(
+                "the {label} '{}' and the destination '{}' are the same file; \
+                 choose another path",
+                other.display(),
+                destination.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A comparable absolute form of `path`, even when it does not exist yet.
+fn resolve_for_compare(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = parent.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let base = dir.canonicalize().unwrap_or(dir);
+    match path.file_name() {
+        Some(name) => base.join(name),
+        None => base,
+    }
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+/// Running total of the reader's log. The reader only appends an entry or
+/// lengthens the last one, so the entry count and the last length are enough
+/// to find what one chunk added without scanning the whole log.
+#[derive(Default)]
+struct Tally {
+    entries: usize,
+    last_len: u64,
+    bytes: u64,
+}
+
+impl Tally {
+    /// Fold in what the reader logged since the last call.
+    fn update(&mut self, log: &RegionLog) {
+        let Ok(regions) = log.lock() else {
+            return;
+        };
+        if let Some(last) = self.entries.checked_sub(1).and_then(|i| regions.get(i)) {
+            self.bytes = self
+                .bytes
+                .saturating_add(last.len.saturating_sub(self.last_len));
+        }
+        let added: u64 = regions.iter().skip(self.entries).map(|r| r.len).sum();
+        self.bytes = self.bytes.saturating_add(added);
+        self.entries = regions.len();
+        self.last_len = regions.last().map_or(0, |r| r.len);
+    }
+}
+
+fn snapshot(log: &RegionLog) -> Vec<UnreadableRegion> {
+    log.lock()
+        .map(|regions| regions.clone())
+        .unwrap_or_default()
+}
+
+/// Copy the source into `spec.output`.
+///
+/// The image is written to a private temporary file next to the destination
+/// and published only when the copy finished, so a failed or interrupted run
+/// leaves neither a partial image nor a replaced one.
+pub fn image_to_file(spec: &ImageSpec<'_>) -> Result<ImageOutcome> {
+    ensure!(
+        (MIN_CHUNK..=MAX_CHUNK).contains(&spec.chunk_size),
+        "the read size must be between {MIN_CHUNK} and {MAX_CHUNK} bytes"
+    );
+    check_destination(spec.output, spec.force)?;
+    make_parent(spec.output)?;
+    let (temp, mut file) = create_private_temp(spec.output)?;
+    let copied = copy_chunks(spec, &mut file);
+    let finished = match copied {
+        Ok(Some(done)) => finish_file(&mut file, spec, done.bytes).map(|()| Some(done)),
+        other => other,
+    };
+    drop(file);
+    let done = match finished {
+        Ok(Some(done)) => done,
+        Ok(None) => {
+            let _ = std::fs::remove_file(&temp);
+            return Ok(ImageOutcome {
+                bytes: 0,
+                sha256: String::new(),
+                unreadable: snapshot(spec.regions),
+                interrupted: true,
+                elapsed: Duration::ZERO,
+            });
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = publish(&temp, spec.output, spec.force) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(ImageOutcome {
+        bytes: done.bytes,
+        sha256: done.sha256,
+        unreadable: snapshot(spec.regions),
+        interrupted: false,
+        elapsed: done.elapsed,
+    })
+}
+
+/// Create the missing directories above `path` (mode 0755, like the scan's
+/// output directory).
+fn make_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::util::create_output_dir_all(parent)
+            .with_context(|| format!("cannot create '{}'", parent.display()))?;
+    }
+    Ok(())
+}
+
+fn check_destination(output: &Path, force: bool) -> Result<()> {
+    match std::fs::symlink_metadata(output) {
+        Ok(meta) if meta.is_dir() => bail!("the output '{}' is a directory", output.display()),
+        Ok(_) if !force => bail!(
+            "the output '{}' exists; use --force to replace it",
+            output.display()
+        ),
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
+struct Copied {
+    bytes: u64,
+    sha256: String,
+    elapsed: Duration,
+}
+
+/// The copy loop. `Ok(None)` means a stop request ended it.
+fn copy_chunks(spec: &ImageSpec<'_>, file: &mut File) -> Result<Option<Copied>> {
+    let started = Instant::now();
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; spec.chunk_size];
+    let mut offset = 0u64;
+    let mut tally = Tally::default();
+    while offset < spec.len {
+        if spec.interrupt.is_some_and(Interrupt::requested) {
+            return Ok(None);
+        }
+        let want = usize::try_from(spec.len - offset)
+            .unwrap_or(usize::MAX)
+            .min(spec.chunk_size);
+        let chunk = buf
+            .get_mut(..want)
+            .context("the read buffer is smaller than the chunk")?;
+        read_exact_at(spec.source, chunk, offset)
+            .with_context(|| format!("cannot read the source at byte {offset}"))?;
+        tally.update(spec.regions);
+        ensure!(
+            tally.entries <= spec.max_regions,
+            "more than {} unreadable ranges by byte {offset}; this source is too damaged for \
+             a single pass, use a dedicated imager such as ddrescue first",
+            spec.max_regions
+        );
+        hasher.update(&*chunk);
+        write_chunk(file, chunk, spec.sparse)
+            .with_context(|| format!("cannot write the image at byte {offset}"))?;
+        offset += want as u64;
+        if let Some(progress) = spec.progress {
+            progress(offset, tally.bytes);
+        }
+    }
+    Ok(Some(Copied {
+        bytes: offset,
+        sha256: hex(&hasher.finalize()),
+        elapsed: started.elapsed(),
+    }))
+}
+
+fn write_chunk(file: &mut File, chunk: &[u8], sparse: bool) -> std::io::Result<()> {
+    if sparse && chunk.iter().all(|&byte| byte == 0) {
+        let skip = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
+        file.seek(SeekFrom::Current(skip)).map(|_| ())
+    } else {
+        file.write_all(chunk)
+    }
+}
+
+fn finish_file(file: &mut File, spec: &ImageSpec<'_>, bytes: u64) -> Result<()> {
+    if spec.sparse {
+        // A trailing hole leaves the cursor past the data: fix the length.
+        file.set_len(bytes).context("cannot set the image length")?;
+    }
+    file.sync_all().context("cannot flush the image to disk")
+}
+
+/// Move the finished temporary file to its name. Without `--force` the name
+/// is taken with a hard link, which fails if it exists, so two runs cannot
+/// both succeed; a file system without hard links falls back to a check.
+fn publish(temp: &Path, output: &Path, force: bool) -> Result<()> {
+    if !force {
+        match std::fs::hard_link(temp, output) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(temp);
+                return sync_parent(output);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                bail!("the output '{}' appeared during the copy", output.display())
+            }
+            Err(_) => {
+                ensure!(
+                    std::fs::symlink_metadata(output).is_err(),
+                    "the output '{}' appeared during the copy",
+                    output.display()
+                );
+            }
+        }
+    }
+    if cfg!(windows) && output.exists() {
+        std::fs::remove_file(output)
+            .with_context(|| format!("cannot replace '{}'", output.display()))?;
+    }
+    std::fs::rename(temp, output)
+        .with_context(|| format!("cannot move the image to '{}'", output.display()))?;
+    sync_parent(output)
+}
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .with_context(|| format!("cannot flush the directory '{}'", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Write a map file atomically.
+pub fn write_map(path: &Path, map: &ImageMap<'_>) -> Result<()> {
+    make_parent(path)?;
+    let (temp, mut file) = create_private_temp(path)?;
+    let written = serde_json::to_writer_pretty(&mut file, map)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| file.write_all(b"\n").map_err(anyhow::Error::from))
+        .and_then(|()| file.sync_all().map_err(anyhow::Error::from));
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("cannot write '{}'", temp.display()));
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
+    }
+    Ok(())
+}
+
+/// Refuse a map path that would fail or clobber, before a long copy starts.
+pub fn check_map_path(path: &Path, force: bool) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => bail!("the map path '{}' is a directory", path.display()),
+        Ok(_) if !force => bail!(
+            "the map '{}' exists; use --force to replace it",
+            path.display()
+        ),
+        _ => {}
+    }
+    // Prove now that the directory takes a new file, not after hours of copying.
+    let probe = path
+        .parent()
+        .is_none_or(|dir| dir.as_os_str().is_empty() || dir.is_dir());
+    if probe {
+        let (temp, file) = create_private_temp(path)?;
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct Mem(Vec<u8>);
+
+    impl ImageSource for Mem {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = usize::try_from(offset).unwrap().min(self.0.len());
+            let n = buf.len().min(self.0.len() - start);
+            buf[..n].copy_from_slice(&self.0[start..start + n]);
+            Ok(n)
+        }
+    }
+
+    fn log() -> RegionLog {
+        Arc::new(Mutex::new(Vec::new()))
+    }
+
+    fn region(offset: u64, len: u64) -> UnreadableRegion {
+        UnreadableRegion {
+            offset,
+            len,
+            reason: "read error (Other)".into(),
+            detail: None,
+        }
+    }
+
+    fn spec<'a>(
+        source: &'a dyn ImageSource,
+        regions: &'a RegionLog,
+        out: &'a Path,
+    ) -> ImageSpec<'a> {
+        ImageSpec {
+            source,
+            regions,
+            len: source.len(),
+            output: out,
+            force: false,
+            sparse: false,
+            chunk_size: MIN_CHUNK,
+            max_regions: MAX_REGIONS,
+            interrupt: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn the_tally_follows_appends_and_merges_into_the_last_entry() {
+        let regions = log();
+        let mut tally = Tally::default();
+        tally.update(&regions);
+        assert_eq!((tally.entries, tally.bytes), (0, 0));
+        regions.lock().unwrap().push(region(0, 512));
+        tally.update(&regions);
+        assert_eq!((tally.entries, tally.bytes), (1, 512));
+        // The reader lengthens the last entry and appends another.
+        regions.lock().unwrap()[0].len = 1024;
+        regions.lock().unwrap().push(region(8192, 512));
+        tally.update(&regions);
+        assert_eq!((tally.entries, tally.bytes), (2, 1024 + 512));
+        tally.update(&regions);
+        assert_eq!(
+            tally.bytes,
+            1024 + 512,
+            "an update with nothing new adds nothing"
+        );
+        let total: u64 = regions.lock().unwrap().iter().map(|r| r.len).sum();
+        assert_eq!(tally.bytes, total);
+    }
+
+    #[test]
+    fn a_plain_copy_is_identical_and_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let out = dir.path().join("sub/image.raw");
+        let regions = log();
+        let source = Mem(data.clone());
+        let outcome = image_to_file(&spec(&source, &regions, &out)).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), data);
+        assert_eq!(outcome.sha256, crate::util::sha256_hex(&data));
+        assert_eq!(outcome.bytes, data.len() as u64);
+        assert!(outcome.unreadable.is_empty() && !outcome.interrupted);
+        let again = image_to_file(&spec(&source, &regions, &out))
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("--force"), "{again}");
+        assert_eq!(std::fs::read_dir(out.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_stop_request_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("image.raw");
+        let interrupt = Interrupt::new();
+        interrupt.request();
+        let source = Mem(vec![7u8; 100_000]);
+        let regions = log();
+        let outcome = image_to_file(&ImageSpec {
+            interrupt: Some(&interrupt),
+            ..spec(&source, &regions, &out)
+        })
+        .unwrap();
+        assert!(outcome.interrupted);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A source that behaves like the real reader for a bad range: it
+    /// zero-fills the overlap and logs it, as `PolicySource` does.
+    struct Damaged {
+        data: Vec<u8>,
+        bad: std::ops::Range<usize>,
+        regions: RegionLog,
+    }
+
+    impl ImageSource for Damaged {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = usize::try_from(offset).unwrap();
+            let n = buf.len().min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            let (lo, hi) = (self.bad.start.max(start), self.bad.end.min(start + n));
+            if lo < hi {
+                buf[lo - start..hi - start].fill(0);
+                crate::image::record_unreadable_detail(
+                    &self.regions,
+                    lo as u64,
+                    (hi - lo) as u64,
+                    "read error (Other)",
+                    None,
+                );
+            }
+            Ok(n)
+        }
+    }
+
+    fn damaged(bad: std::ops::Range<usize>) -> (Damaged, Vec<u8>) {
+        let data: Vec<u8> = (0..40_000u32).map(|i| (i % 239) as u8 | 1).collect();
+        let source = Damaged {
+            data: data.clone(),
+            bad,
+            regions: log(),
+        };
+        (source, data)
+    }
+
+    #[test]
+    fn a_damaged_range_is_zero_filled_listed_once_and_hashed_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // The range crosses a chunk boundary (8192), so two reads log it.
+        let (source, data) = damaged(7_680..9_216);
+        let out = dir.path().join("image.raw");
+        let seen = std::cell::Cell::new((0u64, 0u64));
+        let progress = |done: u64, bad: u64| seen.set((done, bad));
+        let outcome = image_to_file(&ImageSpec {
+            progress: Some(&progress),
+            ..spec(&source, &source.regions, &out)
+        })
+        .unwrap();
+        let image = std::fs::read(&out).unwrap();
+        let mut expected = data;
+        expected[7_680..9_216].fill(0);
+        assert_eq!(image, expected);
+        assert_eq!(outcome.unreadable.len(), 1, "{:?}", outcome.unreadable);
+        assert_eq!(
+            (outcome.unreadable[0].offset, outcome.unreadable[0].len),
+            (7_680, 1_536)
+        );
+        assert_eq!(outcome.unreadable_bytes(), 1_536);
+        assert_eq!(outcome.sha256, crate::util::sha256_hex(&image));
+        assert_eq!(seen.get(), (40_000, 1_536), "the last progress call");
+    }
+
+    #[test]
+    fn too_many_unreadable_ranges_stop_the_copy_and_publish_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        // One range per chunk read: 4 ranges, cap 3.
+        struct Scattered(Damaged);
+        impl ImageSource for Scattered {
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+                crate::image::record_unreadable_detail(
+                    &self.0.regions,
+                    offset,
+                    1,
+                    &format!("bad at {offset}"),
+                    None,
+                );
+                self.0.read_at(offset, buf)
+            }
+        }
+        let (inner, _) = damaged(0..0);
+        let source = Scattered(inner);
+        let out = dir.path().join("image.raw");
+        let error = image_to_file(&ImageSpec {
+            len: 4 * MIN_CHUNK as u64,
+            max_regions: 3,
+            ..spec(&source, &source.0.regions, &out)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("too damaged"), "{error}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}

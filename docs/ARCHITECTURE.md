@@ -38,15 +38,20 @@ according to the degree of completeness of the evidence.
 |---|---|
 | `src/lib.rs` | Library crate; `#![forbid(unsafe_code)]`; exports all public modules. |
 | `src/main.rs` | Thin `main()`: calls `cli::run()`, maps `Err` → exit 1, prints error messages. |
-| `src/cli.rs` | clap arguments (`info`, `scan`, `signatures`), maps selection → `ScanOptions`, generates coded warnings, decides the exit code. |
+| `src/cli.rs` | clap arguments (`info`, `scan`, `image`, `signatures`), maps selection → `ScanOptions`, generates coded warnings, decides the exit code. `src/cli/image_cmd.rs` holds `lazare image` (D-132). |
 | `src/io.rs` | `trait ImageSource { len, read_at }`; `RawFile` (pread by offset, no pointer sharing between threads); `sha256_source` for `--hash-image`. |
 | `src/image/*` | Read-only B-04 sources: concatenated raw segments, classic EWF-E01, fixed/dynamic VHD, flat/sparse VMDK and a stdin spool; `open_image()`/``InputFormat`` selection and `SourceIdentity` for change detection. |
 | `src/util.rs` | `Extent` (offset+len) + addition/subtraction/merge/complement with overflow checking; `parse_size`, `human_size`, `file_identity`. |
 | `src/fs/mod.rs` | MBR/GPT/superfloppy detection; `Partition`, `VolumeSet`, `PartitionSel`, `Region`/`RegionKind`; `detect` (historical, 1 volume) and `detect_all` (complete); `select_volumes`, `gap_regions`, `regions()`. |
-| `src/fs/fat32.rs`, `src/fs/ntfs.rs` | Read BPB/FAT table; boot sector + `$MFT` + `$Bitmap` (fixup, runlist); returns `FsInfo` with `free_extents`. |
+| `src/fs/fat32.rs`, `src/fs/ntfs.rs` | Read BPB/FAT table; boot sector + `$MFT` + `$Bitmap` (fixup, runlist); returns `FsInfo` with `free_extents`. With `--extended-fs` (D-128): FAT12/FAT16 in `fat32.rs` and `$ATTRIBUTE_LIST` extension records in `ntfs.rs`. |
+| `src/fs/exfat.rs`, `src/fs/backup.rs` | `--extended-fs` only (D-128): exFAT boot sector, allocation bitmap and deleted entry sets; backup boot sectors (FAT32 sector 6, exFAT sector 12, NTFS last sector). Reached only through `DetectOptions::extended`. |
 | `src/signatures/mod.rs` | Format registry (`FileType`), `ValidationMode` modes (`structure`/`decode`), `PdfEofMode`, scoring and `Validation`/`Status` structures. |
 | `src/signatures/{jpeg,png,pdf}.rs` | Per-format analyzers: walk the structure sequentially, select the correct footer, write `notes`/`score`; `quick_reject` for cheap candidates. |
 | `src/scan.rs` | Pipeline: extent → find header (memmem, with boundary overlap) → structure validation → filter (min-score/size/dedupe/nested) → write files → `ScanReport`; parallel scanning; `Warning`, `VolumeSummary`, `print_summary`. |
+| `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |
+| `src/session.rs` | `--save-session` / `--resume` (D-130): the discovery result as an untrusted JSON file with an image fingerprint. |
+| `src/html/*` | `--html-report` (D-129): self-contained page, bounded EXIF reader, thumbnails. |
+| `src/imaging.rs` | `lazare image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals. |
 | `src/report.rs` | Serde model of `ScanReport`; atomic JSON write (temp + rename); schema 1 = schema 2 without the v2 fields; CSV. |
 
 ## 3. Invariants

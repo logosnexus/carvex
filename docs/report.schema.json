@@ -153,7 +153,7 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["fat32", "ntfs"] },
+        "kind": { "enum": ["fat32", "ntfs", "fat12", "fat16", "exfat"] },
         "offset": { "type": "integer", "minimum": 0 },
         "length": { "type": "integer", "minimum": 0 },
         "bytes_per_sector": { "type": "integer", "minimum": 1 },
@@ -211,6 +211,7 @@
         "max_gap": { "type": "integer", "minimum": 1, "description": "B-06 maximum gap in clusters" },
         "max_frag_candidates": { "type": "integer", "minimum": 1, "description": "B-06 candidate-join bound" },
         "frag_time_limit_ms": { "type": "integer", "minimum": 1, "description": "B-06 wall-clock budget in milliseconds" },
+        "max_fragments": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Most fragments of one PNG chain (D-131; omitted unless above 2)" },
         "free_stream": { "type": "boolean", "description": "H-27 free-space stream pass was enabled (omitted otherwise)" },
         "metadata": { "type": "boolean", "description": "H-28/H-29 deleted-metadata pass was enabled (omitted otherwise)" }
       }

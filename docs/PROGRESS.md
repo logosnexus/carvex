@@ -1,7 +1,8 @@
 # Implementation progress (Lazare 0.0.4; frozen benchmark figures remain 0.0.1/0.0.2)
 
-> Last updated: 2026-12-07 (Part R H-34…H-45, the Q5/Q8/Q9/Q15/Q17 closure and
-> the green CI run at `224ce77`; earlier rows are dated records). Every status below
+> Last updated: 2026-12-12 (the opt-in extras D-128…D-132, not committed; the
+> 2026-12-12 entries are at the end of this file; earlier rows are dated
+> records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
 > tools are marked `SKIPPED`, with no guessed results. IDs follow the
@@ -1815,10 +1816,10 @@ Windows**.
 | A-15 | PARTIAL | green | Hard budget checks for `--max-memory` before allocation/retention plus caps on `--max-size`/`--max-truncated-size`; atomic write; `--force`. No rejection of output inside the source image yet, no `--overwrite`/free-space check/`--max-output`/symlink ban. |
 | B-01 | OPEN | - | Does not read `0xE5` dir entries/MFT not-in-use, no `--mode metadata\|hybrid`. |
 | B-02 | PARTIAL | green | MBR + GPT primary/backup; `--partition largest\|all\|N`; `info --json` lists `volumes[]`. No EBR chain yet; still assumes 512-byte sectors for the partition table. |
-| B-03 | OPEN | - | No exFAT/FAT12/FAT16 support. |
+| B-03 | PARTIAL | green | Opt-in `--extended-fs` (D-128) reads FAT12/FAT16 and exFAT volumes with their deleted entries and names, the backup boot sector when sector 0 is wiped, and NTFS `$ATTRIBUTE_LIST` extension records; a default run is unchanged (24 of 24 matrix rows on each of three images and 32 of 32 filesystem-aware rows identical to the shipped binary). Verified against our own writers plus `mkfs.fat`/`mdel` volumes, `fsck.exfat` and `dump.exfat`, not against volumes written by other implementations; no orphan-MFT or orphan-FAT-directory scan. |
 | B-04 | PARTIAL | green | `src/image/` supplies read-only split raw, classic E01 (compressed/uncompressed), fixed/dynamic VHD, flat/sparse VMDK and stdin sources; `open_image()`/`--input-format` select them. Five `evidence_formats` fixture tests verify byte-for-byte reads and stdin report identity (D-29). The raw default, frozen benchmark, figures, lockbox results and dist binaries are unchanged. Recognized EWF2/Ex01, L01/Lx01, LVF, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly; encrypted E01 has no decryption and is not guaranteed to be detected before parsing. |
 | B-05 | PARTIAL | green | `--align none\|auto\|cluster\|sector`; default `none` keeps the old behavior; test `alignment_restricts_candidate_starts_without_changing_results_on_aligned_data`; golden TP unchanged. No per-file `aligned` flag recorded, no measurement of candidate reduction (D5). |
-| B-06 | PARTIAL | green | Opt-in `--fragment-recovery` adds bounded two-fragment gap carving at cluster boundaries. Work units are authoritative, ordinary images are not deep-probed, joins are ranked by filler/header evidence, and only `verified` stitches are emitted with `source="bgc"`, `fragments[]`, `checks`, `confidence` and `alternatives`. D1 profile: recall 4/6 = 66.7% [30.0%, 90.3%], splice 0/4, junk FP 0/24; X15 recalls 3/3 real files with no bait stitch. Default raw/benchmark path untouched | n-fragment and metadata/runlist-assisted reassembly remain unimplemented; the small D1 sample has wide CIs, is development evidence only, and published figures exclude B-06. |
+| B-06 | PARTIAL | green | Opt-in `--fragment-recovery` adds bounded two-fragment gap carving at cluster boundaries. Work units are authoritative, ordinary images are not deep-probed, joins are ranked by filler/header evidence, and only `verified` stitches are emitted with `source="bgc"`, `fragments[]`, `checks`, `confidence` and `alternatives`. D1 profile: recall 4/6 = 66.7% [30.0%, 90.3%], splice 0/4, junk FP 0/24; X15 recalls 3/3 real files with no bait stitch. Default raw/benchmark path untouched | n-fragment assembly exists only for PNG and only with `--max-fragments` (D-131); JPEG/PDF n-fragment and metadata/runlist-assisted reassembly remain unimplemented; the small D1 sample has wide CIs, is development evidence only, and published figures exclude B-06. |
 | B-07 | PARTIAL | green | JPEG/PNG prefix salvage; `status=truncated` + `validated_bytes`; H-21 now rebuilds PDF xref/trailer, appends real JPEG/PNG footers, and labels `repaired` only after revalidation. No `--salvage` flag; generic marker/chunk truncation is a disclosed `[SHOULD]` skip (D-47). |
 | B-08 | PARTIAL | green | `--manifest`, `--hash-image`, `--case-id`/`--examiner`, full exit codes. No carve-phase progress/`--resume`/`--dry-run`/`verify`/`check`/`extract`/`--json-lines`/completions/man. |
 | B-09 | OPEN | - | Per-file `notes[]` present; no fixture + test per variant (APNG, xref stream, `/Encrypt`…); no format support table. |
@@ -4111,3 +4112,81 @@ Residual risk / next: the value change is deliberate and limited to PDFs with a
         FRAGMENT_CANDIDATE_LIMIT (exit 3) because two adjacent intact copies
         are no longer replaced by a false verified join; D-127 has the numbers.
 ```
+
+### Opt-in extras D-128 to D-132 — five lessons from commercial recovery tools (2026-12-12)
+
+```text
+Task: try five lessons from commercial recovery tools in Lazare, each as a thin,
+      tested, opt-in slice: (1) read file-system structure (--extended-fs), (2) an
+      HTML report to choose what to keep, (3) save and resume a scan session,
+      (4) multi-fragment assembly, (5) a read-error-tolerant disk imager. A
+      sixth lesson (user-defined types) was not requested and is not done.
+Commit: none. The work is uncommitted on the local branch exp/commercial-lessons
+        (from main 4c518ed). dist/ was not rebuilt.
+Change: new src/fs/{exfat,backup}.rs, src/session.rs, src/html/{mod,exif,thumb}.rs,
+        src/scan/png_chain.rs, src/imaging.rs, src/cli/image_cmd.rs; edited
+        src/fs/{fat32,mod,ntfs}.rs, src/image/mod.rs (per-sector read retries in
+        PolicySource; open_image_with_read_retries), src/cli.rs, src/scan.rs,
+        src/io.rs, src/lib.rs, src/ui/hint.rs; docs/report.schema.json (additive:
+        volume kind fat12/fat16/exfat, options.max_fragments); docs/DECISIONS.md
+        D-128..D-132, docs/REPORT.md section 3.17, docs/ARCHITECTURE.md, docs/UI.md,
+        README.md, CHANGELOG.md. B-03 moves OPEN -> PARTIAL in this file and in
+        docs/REVIEW_RESPONSE.md; the B-06 remainder now says n-fragment assembly
+        exists for PNG only, behind --max-fragments.
+New tests: tests/{exfat,fat_legacy,html_report,session,png_chain,imaging}.rs
+        (13+1 ignored, 11, 8, 9, 8, 16), seven added tests, a proptest and an
+        ntfs-3g test in tests/metadata.rs, unit tests in src/{html,session,imaging}
+        and src/image/mod.rs. Two of them (regions_tile_*) are the D-78 tiling
+        check for FAT12/16 and exFAT. No existing test was changed; the only edit
+        to shared test code is the max_fragments initialiser in tests/common/mod.rs.
+Measurement: default runs are unchanged: ab_bench.py --matrix 24 of 24 rows on
+        each of mixed_fat32, mixed_ntfs and the raw twin of DeletedImage.e01, and
+        fs_identity.py 32 of 32 filesystem-aware rows, identical to the shipped
+        dist binary (re-run with the final release build, after the last code
+        edit); the same
+        bytes read (72,986,421 B / 229 preads on mixed_fat32; 72,093,394 B / 226
+        on mixed_ntfs) and the same timings (raw twin 0.172 -> 0.166 s, E01 0.639
+        -> 0.642 s, mixed_fat32 0.047 -> 0.047 s, 15 interleaved runs).
+        (1) mkfs.fat FAT12 1.4 MiB and FAT16 16 MiB (two cluster sizes): default
+        info exits 1, --extended-fs detects them and 4 of 4 deleted files per
+        volume are carved byte-exact with their names; regions[] tiling checked on
+        five oracle volumes in four modes (20 of 20; the two exFAT volumes held
+        no deleted file, so for exFAT that proves tiling only). (2) all-deleted_ntfs.img: 18
+        embedded previews, 697,271 bytes, no script, CSP present, 30 files.
+        (3) 1 GiB image: 0.65 -> 0.06 s with --resume, identical files[]; E01
+        0.56 -> 0.26 s. (4) PNG in 3 pieces 0 -> 10 of 16, in 4 pieces 0 -> 9 of
+        16 (16 of 16 each with 8 KiB IDAT chunks), 0 splices; JPEG not implemented
+        (baseline 0 of 54). (5) DeletedImage.e01 (250 MiB) -> raw in 1.3 s (194
+        MiB/s), SHA-256 equal to the independent decoder bench/perf/e01raw.py;
+        --sparse 158,224 KiB on disk against 255,504 KiB; SIGINT x1 / x2 / x3:
+        exit 4 / 130 / 130, temporary file removed except after the third.
+Gate: LAZARE_REQUIRE_MKNTFS=1 scripts/gate.sh -> GATE GREEN: fmt; clippy -D
+        warnings on all targets; size and argument limits; A10 225 (unchanged);
+        524 passed, 0 failed, 3 ignored (527 registered, 49 binaries); rustdoc -D
+        warnings; MSRV 1.85; G9 67 options / 527 tests; status green; PERF GREEN;
+        Part O PASS; review repro 34 scenarios, 0 failures, 2 skipped (X08, X17 as
+        before); golden D0 8/8; benchmark smoke. Skipped, tools not installed:
+        actionlint, cargo-deny, cargo-audit, coverage, fuzz smoke. DIST OK is
+        reported only because nothing is committed: check_dist diffs the
+        committed src/ against the commit the binaries came from (a02bbb1), so
+        after a commit it prints DIST STALE (exit 1 under CI=true) until dist/ is
+        rebuilt. Windows: clippy -D warnings for x86_64-pc-windows-gnu and
+        x86_64-apple-darwin, and the lib, imaging, session, html_report,
+        png_chain, exfat, fat_legacy, cli_contract and ui_output tests under Wine
+        (run before the two tiling tests were added); nothing was run on macOS.
+Decision: D-128 --extended-fs; D-129 --html-report; D-130 --save-session and
+        --resume; D-131 --max-fragments (PNG chained chunk-CRC); D-132 lazare image.
+Residual risk / next: every new reader is verified against our own builders plus
+        the oracle tools named in D-128 (mkfs.fat/mdel, fsck.exfat, dump.exfat, one
+        real ntfs-3g volume), not against volumes written by other implementations;
+        the orphan-MFT and orphan-FAT-directory scans, the known-size two-fragment
+        carve, JPEG multi-fragment assembly and a multi-pass imager are designed
+        only or not done; lazare image stops on an I/O error in a stored E01 chunk
+        (the reader is shared with scan; D-132); the new parsers have proptests
+        but were not fuzzed (cargo-fuzz and nightly are not installed). D-128 also
+        records two existing defects of the default NTFS metadata pass
+        (lowest_vcn offset, parent sequence comparison) that this work left alone.
+```
+
+None of the five changes a default run; every one is behind a flag or a new
+command. Nothing was committed, pushed or rebuilt into `dist/`.

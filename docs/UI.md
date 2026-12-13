@@ -86,6 +86,13 @@ never gets the status line, and gets the banner and colour only with
 `--color always`. A `--log-file` inside the output directory counts as content
 for the "output directory is not empty" check.
 
+**`lazare image`** (D-132) uses the same layers: an `Imaging` status line
+(bytes, rate, ETA and the unreadable sectors so far, in a terminal only),
+`[*]` log lines, a `Summary` block ending with `ending @ ...` and
+`warning[IMAGE_UNREADABLE_RANGES]` when ranges could not be read. Its `--json`
+prints the map document on stdout instead of NDJSON; it has no `-q`, `-v`,
+`--no-banner` or `--log-file`.
+
 **`--json`** lines are built from the final report (exactly its `files[]`,
 free-stream and metadata results included) and printed after the scan:
 

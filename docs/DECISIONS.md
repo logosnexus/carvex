@@ -3869,3 +3869,336 @@ decision, and the consequences.
   parsers, labels and scores are unchanged; the proptest keeps its fresh seed
   per run (the CI case is saved as a `cc` line and as a deterministic test). No
   existing test was changed.
+
+
+## D-128. `--extended-fs`: FAT12/16, exFAT, backup boot sectors and NTFS attribute lists, opt-in (2026-12-12)
+
+- **Context:** the first lesson of a comparison with commercial recovery tools
+  (the comparison is not part of this repository) is that they read
+  file-system structure, not only signatures. Lazare read FAT32
+  and NTFS and nothing else, with three consequences: a FAT12, FAT16 or exFAT
+  volume was `unsupported` (exit 1 for `info`); a volume whose boot sector had
+  been wiped was `unsupported` although the copy the format wrote was intact;
+  and an NTFS file whose `$DATA` runs spill into extension records
+  (`$ATTRIBUTE_LIST`) could not be judged from its metadata.
+- **Decision:** one opt-in flag, `--extended-fs`, on `info` and `scan`
+  (`conflicts_with --no-fs`; default off). `DetectOptions { extended }` is the
+  only way into the new code, so a default run reads the same bytes and writes
+  the same report as before. With the flag: (1) FAT12 and FAT16 are recognised
+  by cluster count, with their 12- and 16-bit FATs, the fixed root directory,
+  subdirectories and long names (`src/fs/fat32.rs`); (2) exFAT is read from its
+  boot sector, allocation bitmap and directory entry sets (`src/fs/exfat.rs`);
+  a deleted file keeps its stream-extension entry, so a `NoFatChain` file is
+  recovered exactly (`exfat_no_fat_chain`) and a FAT-chained one is carved from
+  the first cluster as an assumption, said so in the row
+  (`exfat_chain_assumed_contiguous`); a `ValidDataLength` shorter than the
+  length reads as zeros; clusters since reallocated are counted against the
+  file; (3) when the primary boot sector is unusable the backup is used
+  (FAT32 sector 6, exFAT sector 12, NTFS the last sector of the volume;
+  `src/fs/backup.rs`), only when sector 0 carries no boot-sector content (a
+  zeroed or wiped sector) and the copy is a boot sector of the same family (FAT32
+  with its backup-sector field equal to 6, exFAT whose sector-size shift matches
+  the place it was found, NTFS with its signature and a sector size of at least
+  512), and the run says so with the informational warning
+  `FS_BOOT_BACKUP_USED`; (4) for NTFS a `$DATA` run list spread over extension
+  records is merged by `start_vcn` (`resolve_attribute_list`), accepted only
+  when every extension record belongs to the base record (base reference and
+  sequence number) and the VCNs are contiguous; a gap, a foreign extension or a
+  garbled list stays `unsupported_mft_feature`.
+  The report schema's volume `kind` enum gains `fat12`, `fat16` and `exfat`.
+- **Evidence:** `tests/exfat.rs` (13 tests and one ignored fixture export; one
+  of the 13 is a proptest that corrupted metadata never panics),
+  `tests/fat_legacy.rs` (11 tests, one of them the same proptest), and in
+  `tests/metadata.rs` seven added tests, a proptest on random attribute-list
+  bytes and one ntfs-3g test (the sequence numbers accepted are exactly the ones
+  a free produces).
+  Each family has a test that a default scan and `info` do not see it. Oracles
+  outside the test builders: three `mkfs.fat` volumes (FAT12 1.4 MiB, FAT16
+  16 MiB with the default and with 1 KiB clusters) filled with `mcopy`, four
+  files each deleted with `mdel`, one inside a subdirectory, one with a long
+  name: default `info` exits 1, `--extended-fs` detects them and 4 of 4 files
+  per volume are carved byte-exact with their names; `fsck.exfat -n` accepts
+  the exFAT volume the test writer produces and its free-cluster count equals
+  `dump.exfat`'s; a real ntfs-3g volume (hard links give a real
+  `$ATTRIBUTE_LIST`) is judged by its real attributes. A test of the exFAT
+  allocation bitmap found an indexing error in the first version of the reader,
+  fixed before the suite passed. Default identity against the shipped binary (`dist/`, built
+  from `a02bbb1`): `ab_bench.py --matrix` 24 of 24 rows identical on
+  `mixed_fat32.img`, `mixed_ntfs.img` and the raw twin of `DeletedImage.e01`
+  (report without timing keys, tree digest and exit code; the default digest of
+  the twin is `6b40d716...`), and 32 of 32 filesystem-aware rows (default,
+  `--metadata`, `--mode unallocated|allocated|raw`, `--fragment-recovery
+  --validate decode`, `--metadata --repair`, `--partition all --no-gaps`) on the
+  four benchmark images; bytes read by a default scan are the same (72,986,421
+  on `mixed_fat32.img`, 72,093,394 on `mixed_ntfs.img`) and 15 interleaved
+  runs show 0.172 s against 0.166 s (raw twin), 0.639 s against 0.642 s (E01)
+  and 0.047 s against 0.047 s (`mixed_fat32.img`).
+- **The bar D-78 set (H-33, design only until now):** promotion needed a
+  fixture per filesystem with a deleted file carved exactly, `regions[]`
+  tiling, and no FAT32, NTFS or golden D0 regression. (1) Carved exactly: on
+  each of the three `mkfs.fat` volumes the 4 deleted files (JPEG and PNG, one in
+  a subdirectory, one with a long name) are carved with the same SHA-256 as the
+  source files in the default and `--metadata` runs, and the one live file is
+  not among them (it is found by `--mode allocated` and `--mode raw`); for exFAT
+  `deleted_no_fat_chain_files_are_recovered_byte_exact_with_names_and_times` and
+  `the_cli_scans_an_exfat_volume_only_with_extended_fs` compare hashes with the
+  originals. (2) Tiling: new tests
+  `regions_tile_a_fat12_and_a_fat16_image_in_every_mode` and
+  `regions_tile_an_exfat_image_in_every_mode` run the default, `--mode
+  allocated`, `--mode raw` and `--metadata` scans and require rows that are
+  sorted, non-empty, disjoint and cover the whole image, with the scanned rows
+  adding up to `bytes_scanned`; in the two unallocated runs every byte of a
+  deleted file must also lie in a scanned row and no scanned row may start in the
+  metadata area. A bogus free extent over the boot area, put into the FAT12/16
+  reader and into the exFAT reader, fails them. A volume length 4,096 bytes too
+  long does not: `regions()` normalises what a reader returns, so the tiling
+  alone cannot catch a wrong extent list, and the content checks and the
+  free-space tests above do. The same checks by script on five oracle volumes
+  (the three `mkfs.fat` volumes, the exFAT writer volume and the
+  `fsck.exfat`-clean fixture) in the same four modes: 20 of 20 runs sorted,
+  disjoint, covering and equal to `bytes_scanned`, with 4 rows on FAT12/16 and 2
+  on exFAT. The two exFAT volumes held no deleted file at scan time, so for
+  exFAT that run proves tiling only; its deleted-file evidence is the in-test
+  writer. (3) No regression: the 24 of 24 and 32 of 32 identity rows below, and
+  the golden D0 step of the gate. The ZIP/OOXML half of D-78 (an independent
+  content-type check, ZIP-bomb caps) is not part of this decision and stays
+  design only.
+- **Finding, not changed here:** while checking the NTFS rules on real
+  ntfs-3g volumes two defects showed in the default metadata pass.
+  `lowest_vcn` is read at attribute offset 0x28 (the allocated size) instead of
+  0x10, and `parent_sequence_mismatch` compares the parent reference in
+  `$FILE_NAME` with the record's own sequence number instead of the parent's.
+  The result is that every real non-resident deleted file is annotated
+  `unsupported_mft_feature` and `parent_sequence_mismatch`: on the NTFS
+  benchmark images 30 of 30 and 20 of 20 deleted files, with the warning
+  `METADATA_UNSUPPORTED` ("30 deleted metadata candidate(s) used unsupported
+  features"); with `--extended-fs` the notes are empty and the warning is gone,
+  and the carved files, their offsets and hashes are the same. The shipped
+  `dist/` binary behaves like the default. The default path was left alone
+  because changing it changes default reports; it needs its own decision.
+- **Non-decisions:** not implemented, designed only: the orphan-MFT scan
+  (records whose directory is gone), the orphan FAT-directory scan (directory
+  clusters found in free space) and the known-size two-fragment carve (joining
+  two pieces with the size a deleted entry records). The attribute-list rules are verified against our own
+  builder (synthetic records and the sequence-number matrix) and one real
+  ntfs-3g volume; no file deleted by a real driver with several extension
+  records was available. exFAT is verified against the test writer, `fsck.exfat`
+  and `dump.exfat`, not against a volume written by another implementation.
+  ext4, APFS and HFS+ are untouched.
+
+## D-129. `--html-report`: a page to choose what to keep, opt-in (2026-12-12)
+
+- **Context:** lesson 2 of the same comparison: the commercial tools let a person pick
+  files from previews grouped by camera and day; Lazare wrote a JSON/CSV report
+  and a folder of numbered files.
+- **Decision:** `lazare scan ... --html-report FILE` writes one self-contained
+  page after the other reports (`src/html/`). It has no script, its content
+  security policy is `default-src 'none'; img-src data:; style-src
+  'unsafe-inline'`, every preview is a `data:` URI and every string that came
+  from the image (original name, EXIF text, notes) is escaped. JPEG and PNG
+  previews are decoded from the carved file with a box filter to at most 128
+  pixels (a half-overwritten JPEG still gets a preview of what survives);
+  PDFs, CMYK JPEGs and interlaced PNGs get a placeholder card. Photos are
+  grouped by EXIF camera make and model and by capture day (a small bounded
+  EXIF reader: make, model, `DateTimeOriginal`, orientation). Bounds
+  (`HtmlOptions`): 400 previews, 64 MiB per source file, 256 MiB of carved
+  bytes read for previews in total, pixel counts capped before allocation and
+  PNG inflation stopped at the size the header promises; a file that went
+  missing is still listed. The page is written atomically and the flag changes
+  nothing else.
+- **Evidence:** 16 unit tests (EXIF bounds, hostile segments, thumbnails) and
+  `tests/html_report.rs` (8 tests: grouping and working links, no active
+  content and no external load, hostile text inert in every field, the preview
+  budget enforced and reported, a missing carved file, the CLI creating its
+  directory, an empty scan, a damaged JPEG). Outside the tests, EXIF fields
+  were compared with `exiftool` and thumbnails with Pillow on generated photos;
+  on the real NTFS benchmark image `all-deleted_ntfs.img` the page lists 30
+  files with 18 previews (697,271 bytes). The default scan is untouched (see
+  D-128 for the identity runs).
+- **Non-decisions:** the page does not let a person select anything: it is a
+  viewer, and "choosing" is done outside it. No PDF page rendering, no CMYK or
+  interlaced PNG preview, no GPS or maker-note parsing. The page links to the
+  carved files by relative path, so it is meant to stay next to `-o`.
+
+## D-130. `--save-session` / `--resume`: keep the result of header discovery (2026-12-12)
+
+- **Context:** lesson 3 of the same comparison: commercial tools save a scan session and
+  reopen it. Finding header candidates is the stage that reads the whole
+  planned image; carving, scoring and validating read only the candidates. A
+  second look at the same image with another `--min-score`, `--validate
+  decode`, `--repair` or `--min-size` repeated the first stage for nothing.
+- **Decision:** `--save-session FILE` writes the discovery result (a JSON file,
+  `lazare-session` version 1: the discovery settings, the volume keys, an image
+  fingerprint and, per candidate, offset, extent, type and the first 8 bytes)
+  after a complete discovery; `--resume FILE` (conflicts with
+  `--save-session`) loads it and starts at the second stage (`src/session.rs`,
+  `discover_candidates` in `src/scan.rs`). The file is read as untrusted input
+  and is refused, with an error and no partial use, when it was written by
+  another tool version, for another image length or fingerprint (the length
+  and 4 KiB blocks from the start, the end and 64 evenly spread positions,
+  SHA-256), with other chunk size, alignment, mode, extents or volumes, for a
+  set of types that does not contain the requested ones, with more candidates
+  than the limit, with a candidate outside the planned extents, or when the
+  first bytes recorded for a candidate are no longer what the image holds
+  there. A session saved after the candidate limit was hit serves only the same
+  types and the same limit. A resumed run reports `SESSION_RESUMED`
+  (informational) and `bytes_scanned` 0; a discovery cut short by SIGINT or
+  `--time-budget` is not saved and says `SESSION_NOT_SAVED` (exit 3, like an
+  unwritable path, which does not discard the scan). The file is written
+  atomically next to its name. Discovery itself moved out of `run_scan` into
+  `setup_scan` and `discover_candidates` (the function stays under the
+  120-line limit); a default run takes the same path as before.
+- **Evidence:** 6 unit tests in `session.rs` (one image has a block the
+  fingerprint does not sample, so the per-candidate prefix check is the thing
+  that fails) and `tests/session.rs` (9 tests): `files[]` and the written bytes
+  of a resumed run equal a fresh run; the second-stage variants (`--min-size`,
+  `--min-score`, `--repair`) equal fresh runs; a subset of types equals the
+  fresh subset; the candidate-limit case reproduces and a wider limit is
+  refused; other image, chunk size and alignment are refused; empty, truncated,
+  garbage, wrongly shaped and hostile files are errors; a cut-short discovery
+  writes no file; an unwritable path warns and the scan completes; the CLI
+  round trip. Mutation checks: a resume that drops the last candidate fails 5
+  tests, a disabled prefix check fails its unit test. Measured, release
+  build: a 1 GiB image holding 40 embedded files, fresh 0.65 s and resumed
+  0.06 s with identical `files[]` (the session is 3,303 bytes); the real E01,
+  fresh 0.56 s and resumed 0.26 s, 254 files identical (15,950 bytes).
+- **Non-decisions:** nothing is resumed from the middle of an interrupted
+  discovery; the nested `--free-stream` scan neither saves nor resumes; the
+  fingerprint and the recorded prefixes catch a wrong or changed image, not
+  someone who can rewrite both the session and the image.
+
+## D-131. `--max-fragments`: chained PNG chunk-CRC assembly of three to eight pieces (2026-12-12)
+
+- **Context:** lesson 4 of the same comparison: commercial tools assemble
+  files of more than two fragments; Lazare's B-06 joins two (D-71) and the
+  PNG chunk-CRC oracle (H-30) is a single junction. Measured first, on a
+  synthetic FAT32 corpus (one corpus image per volume cut at random cluster
+  boundaries, gaps of 1 to 12 clusters filled with mid-file pieces of other
+  images, `--fragment-recovery --validate decode --max-gap 16`): PNG with two
+  pieces 16 of 16 exact, three pieces 0 of 16, four pieces 0 of 16; JPEG with
+  two, three and four pieces 0 of 18 each; no wrong stitch in any.
+- **Decision:** `--max-fragments N` (2 to 8, default 2; needs
+  `--fragment-recovery`, and above 2 also `--validate decode`) lets B-06 chain
+  PNG junctions (`src/scan/png_chain.rs`): after a chunk whose CRC fails or a
+  piece that ends on a chunk boundary, a depth-first search tries every
+  cluster-aligned cut and forward gap up to `--max-gap`, reads one window per
+  gap, and accepts a junction only when the chunk's CRC-32 matches (hasher
+  states are kept per cut, so a candidate costs a window read, not a re-read of
+  the chunk). A chain is emitted only when it is the single solution (two
+  chains, or more than four solutions, make it ambiguous and nothing is
+  written), the deep validator verifies the whole file and its end equals the
+  chain's end. It is one work unit for the search and one for the validation
+  against `--max-frag-candidates`; the stitch is `source="bgc"` with N entries
+  in `fragments[]` and `join_evidence.method` still `png_chunk_crc`. The report
+  records `options.max_fragments` only when it is above 2. Two-piece joins and
+  everything with the default 2 take the old code.
+- **Evidence:** `tests/png_chain.rs` (8 tests): three and four pieces exact
+  only with the option (default 2 and N-1 recover nothing), a cut on a chunk
+  boundary, a duplicated piece is ambiguous (the control without the copy
+  finds it), `--max-gap` is a limit, two-piece and contiguous files give the
+  same `files[]` JSON, a chunk interrupted twice fails closed, flag validation
+  (exit 2 or 1), and a proptest on random free space. Mutation checks: ignoring
+  ambiguity fails the duplicate test, ignoring `--max-gap` fails the limit test,
+  not checking the junction CRC fails 4. Measured with
+  `scripts/fragment_chain_profile.py` (8 PNGs x 2 seeds = 16 cases per piece count,
+  `bench/results/d131_png_chain_profile_*.json`): corpus as shipped (Pillow
+  writes IDAT chunks of about 64 KiB): three pieces 0 -> 10 of 16, four pieces
+  0 -> 9 of 16, and every one of the 13 failures is a chunk interrupted by two
+  cuts (a documented limit); the same PNGs with 8 KiB IDAT chunks (libpng's
+  default): three pieces 16 of 16, four pieces 16 of 16; 0 splices and 0
+  unexplained failures in both; two-piece results unchanged (16 of 16).
+- **Non-decisions:** JPEG is not implemented: the content-based path search
+  and the CED metric (Tang et al. DFRWS 2016) were examined and left,
+  because the measured baseline is 0 of 54 and any JPEG multi-fragment output
+  would have to stay `suspect` (D-71); `strict_baseline_scan` and
+  `content_continuity_check` are the pieces a later attempt would start from.
+  PNG limits that are documented and tested: forward gaps only, at most one cut
+  per chunk, a cut inside a chunk header, chunks above 1 MiB, duplicated
+  pieces (no output). Verified only against our own corpus builder.
+
+## D-132. `lazare image`: a read-error-tolerant raw copy (2026-12-12)
+
+- **Context:** lesson 5 of the same comparison: the commercial tools image a failing disk
+  first and work on the copy, with an error map. Lazare read evidence in
+  place and could not write one raw file out of an E01, VHD, VMDK or split
+  image either.
+- **Decision:** a fourth command, `lazare image SOURCE -o FILE [--map FILE]`
+  (`src/imaging.rs`, `src/cli/image_cmd.rs`). The source is opened with the same
+  readers as `scan`, copied in `--chunk-size` reads (4 KiB to 256 MiB, default
+  1 MiB) and hashed (SHA-256 of the full logical image) as it is written. A
+  range the reader cannot return is zero-filled and recorded; the run then
+  exits 3 and warns `IMAGE_UNREADABLE_RANGES`. `--on-read-error abort` stops
+  at the first one. `--retries N` (0 to 16, default 2) gives a failing
+  512-byte sector N more attempts inside the reader (`PolicySource`; E01 chunk
+  failures are deterministic and not retried), and `--sparse` leaves holes for
+  all-zero blocks. The image is written to a private temporary file, flushed
+  and published at the end, so an error, `abort` or a first or second SIGINT
+  (exit 4, or 130 after the second) leaves no partial image and no temporary
+  file; a third SIGINT ends the process at once (D-122) and can leave the
+  temporary file (`<output>.<ext>.tmp<pid>-<hex>`, next to the destination),
+  never a file under the destination's name; an existing
+  output or map needs `--force`, an output that is, links to or is the same
+  inode as a source file, or that is the map, is always refused, and an output
+  that appears during the copy is not replaced without `--force`. The map is a
+  JSON file (`lazare-image-map` version 1: source, format, size, SHA-256,
+  `complete`, `unreadable_regions[]` with offset, length, reason and first
+  detail, chunk size, retries, seconds); `--json` prints the same document.
+  More than 1,048,576 distinct unreadable ranges end the copy with an error
+  (a source that damaged needs a dedicated imager). `scan` and `info` open
+  images exactly as before: the retry count is 0 for them.
+- **Rejected on the way:** retrying a whole chunk after a failed read. It was
+  the first design, and `tests/imaging.rs` caught it: the E01 reader caches the
+  zero-filled chunk it returns for a bad checksum, so a second read answered
+  from the cache without recording the failure and the range vanished from the
+  map while staying zero in the image. The retry now sits where the failure is
+  detected, per sector, and re-reading a whole 1 MiB chunk of a failing disk
+  to retry one sector is gone with it.
+- **Evidence:** `tests/imaging.rs` (16 tests), 5 unit tests in `imaging.rs` and
+  1 in `image/mod.rs`. A real read error is injected under the actual reader
+  with `strace -e inject=pread64:error=EIO` (Linux; the tests skip visibly
+  where strace cannot trace, and `LAZARE_REQUIRE_STRACE=1` makes that a
+  failure): two consecutive failures are retried away with the default and
+  listed (one 512-byte range, exit 3) with `--retries 0`; a source that fails
+  from some point on is one zero-filled range to the end, and every byte of the
+  image is either the source byte or a listed zero; `abort` publishes nothing.
+  An E01 with a chunk that fails its Adler-32 gives exit 3, one 4,096-byte range
+  at the chunk's offset and an image equal to the payload with that chunk zeroed;
+  compressed and stored E01 convert to the same bytes. Mutation checks: the
+  sector retry ignored, the same-file refusal disabled, the early `--force`
+  refusal removed, the temporary file left behind and the running tally broken
+  each fail tests; one mutation survives (the exclusive hard-link publish
+  replaced by check-then-rename), because the two differ only under a race.
+  Real data: `DeletedImage.e01` (250 MiB) to raw in 1.3 s (194 MiB/s), SHA-256
+  `9a416974...199b`, equal to the raw twin made by the independent decoder
+  `bench/perf/e01raw.py`; `--sparse` gives the same hash and 158,224 KiB of disk
+  instead of 255,504 KiB; SIGINT on a 40 GiB sparse source exits 4 with no
+  output file. One, two and three SIGINTs sent while a read was held with
+  `strace -e inject=pread64:delay_enter`: exit 4 with no temporary file, exit
+  130 with none, and exit 130 with the temporary file left (and no image under
+  the destination name). Default identity (D-128) holds for this change too: the same 24
+  and 32 identical rows, the same bytes read and the same timings were measured
+  with the final build, which includes the `PolicySource` change.
+- **Non-decisions:** it is one pass. There is no trimming, reverse or scraping
+  pass, no resume of an interrupted copy, no retry pass at the end, no ddrescue
+  map interoperability (no ddrescue was available to check the format against),
+  no verify-after-write read, no pre-check of free space, and no direct I/O. The
+  copy is only as good as what the reader returns; a failing device needs a
+  dedicated imager first. Block devices are opened like any file (the length
+  comes from seeking to the end); none was available to test with.
+- **Limit found late (E01 and I/O errors):** the E01 reader applies the
+  read-error policy to chunks that fail their Adler-32 or inflate, not to an
+  I/O error on the segment file itself. Measured with
+  `strace -e inject=pread64:error=EIO`: on a 16 MiB stored-chunk E01
+  (`bench/perf/mk_e01.py`) one `EIO` ends the copy with exit 1 ("short EWF
+  chunk") and nothing is published, with the default zero-fill policy too;
+  the shipped `scan` stops the same way on that input (exit 1). On
+  `DeletedImage.e01` a single `EIO` inside a compressed chunk is zero-filled
+  and listed (exit 3, one 64 KiB range, labelled "cannot decompress EWF
+  chunk" although the cause was the read), but an error that persists from
+  some point on reaches a stored chunk and ends the copy (exit 1). The reader
+  was not changed here: it also serves `scan`, so changing it would change
+  `scan`'s error behaviour and needs its own decision. Raw, split, VHD and VMDK
+  sources go through `PolicySource` and are tolerant (sector re-reads, zero
+  fill, a listed range). The second and third SIGINT notices are the text
+  `scan` prints ("writing the report", "output directory"); they were not
+  reworded for `image`.

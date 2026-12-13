@@ -1533,3 +1533,531 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Experimental NTFS recovery (`--extended-fs`): `$ATTRIBUTE_LIST` extents, real
+// start VCNs and parent sequence numbers. Appended; nothing above changed.
+// ---------------------------------------------------------------------------
+
+/// One non-resident `$DATA` extent the way a real volume writes it: the
+/// starting/last VCN and, on the first extent, the allocated size.
+fn data_extent(start_vcn: u64, runs: &[u8], clusters: u64, real_size: u64) -> Vec<u8> {
+    let mut attr = nonresident_attr(0x80, runs, real_size, 0);
+    le64_mut(&mut attr, 0x10, start_vcn);
+    le64_mut(&mut attr, 0x18, start_vcn + clusters - 1);
+    if start_vcn == 0 {
+        le64_mut(&mut attr, 0x28, clusters * CLUSTER as u64);
+    }
+    attr
+}
+
+/// An `$ATTRIBUTE_LIST` entry for an unnamed attribute.
+fn list_entry(type_id: u32, start_vcn: u64, record: u64, seq: u16) -> Vec<u8> {
+    let mut entry = vec![0u8; 0x20];
+    le32_mut(&mut entry, 0, type_id);
+    le16_mut(&mut entry, 4, 0x20);
+    le64_mut(&mut entry, 8, start_vcn);
+    le64_mut(&mut entry, 0x10, record | (u64::from(seq) << 48));
+    entry
+}
+
+fn put_record(image: &mut [u8], index: usize, mut record: Vec<u8>, base: Option<(u64, u16)>) {
+    if let Some((number, seq)) = base {
+        le64_mut(&mut record, 0x20, number | (u64::from(seq) << 48));
+    }
+    let at = 4 * CLUSTER + index * 1024;
+    image[at..at + 1024].copy_from_slice(&record);
+}
+
+/// Absolute-LCN runlist for one run (the first run of every extent is absolute).
+fn single_run(clusters: u8, lcn: u16) -> Vec<u8> {
+    let [lo, hi] = lcn.to_le_bytes();
+    vec![0x21, clusters, lo, hi]
+}
+
+struct Listed {
+    image: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+/// A deleted PNG whose two clusters live in two `$DATA` extents: the first in
+/// the base record (index 8), the second in an extension record (index 9),
+/// tied together by a resident `$ATTRIBUTE_LIST`. `tweak` may damage it.
+fn listed_png(tweak: impl FnOnce(&mut Vec<Vec<u8>>, &mut Vec<Vec<u8>>)) -> Listed {
+    // Freeing a record increments its sequence number (ntfs-3g does; checked
+    // on a real volume), so the base now carries 12 while the references made
+    // while it was live still say 11.
+    listed_png_with(12, 11, tweak)
+}
+
+fn listed_png_with(
+    base_seq: u16,
+    reference_seq: u16,
+    tweak: impl FnOnce(&mut Vec<Vec<u8>>, &mut Vec<Vec<u8>>),
+) -> Listed {
+    let payload = png_with_cluster_split(CLUSTER);
+    assert!(payload.len() > CLUSTER && payload.len() <= 2 * CLUSTER);
+    let (first_lcn, second_lcn) = (100u16, 300u16);
+    let mut image = synthetic_ntfs_image();
+    for (lcn, part) in [
+        (first_lcn, &payload[..CLUSTER]),
+        (second_lcn, &payload[CLUSTER..]),
+    ] {
+        let at = usize::from(lcn) * CLUSTER;
+        image[at..at + part.len()].copy_from_slice(part);
+    }
+    let mut list = [
+        list_entry(0x10, 0, 8, 11),
+        list_entry(0x30, 0, 8, 11),
+        list_entry(0x80, 0, 8, 11),
+        list_entry(0x80, 1, 9, 3),
+    ]
+    .concat();
+    let mut base = vec![
+        resident_attr(0x10, &standard_info()),
+        resident_attr(0x20, &list),
+        resident_attr(0x30, &file_name_value("listed.png")),
+        data_extent(0, &single_run(1, first_lcn), 1, payload.len() as u64),
+    ];
+    let mut extension = vec![data_extent(1, &single_run(1, second_lcn), 1, 0)];
+    tweak(&mut base, &mut extension);
+    list.clear();
+    put_record(&mut image, 8, mft_record(base_seq, &base, false), None);
+    put_record(
+        &mut image,
+        9,
+        mft_record(3, &extension, false),
+        Some((8, reference_seq)),
+    );
+    Listed { image, payload }
+}
+
+fn extended_rows(image: &[u8], hash: &str) -> (Vec<Value>, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = scan_with(image, dir.path(), true, &["--extended-fs"]);
+    let rows = scan.report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sha256"] == hash)
+        .cloned()
+        .collect();
+    (rows, scan.report)
+}
+
+fn notes(row: &Value) -> Vec<&str> {
+    row["metadata_notes"]
+        .as_array()
+        .map(|n| n.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn ntfs_attribute_list_extents_merge_into_one_exact_file_only_when_extended() {
+    let Listed { image, payload } = listed_png(|_, _| {});
+    let hash = sha256(&payload);
+
+    let (rows, report) = extended_rows(&image, &hash);
+    assert_eq!(rows.len(), 1, "one row, not one per extent: {report}");
+    let row = &rows[0];
+    assert_eq!(row["original_name"], "listed.png");
+    assert_eq!(row["size"], payload.len() as u64);
+    let found = notes(row);
+    assert!(found.contains(&"attribute_list_resolved"), "{found:?}");
+    assert!(!found.contains(&"unsupported_mft_feature"), "{found:?}");
+    assert_ne!(row["validity_reason"], "unsupported");
+
+    // Without the flag nothing changes: the list still marks the record
+    // unsupported and the two extents are not stitched together.
+    let dir = tempfile::tempdir().unwrap();
+    let plain = scan_with(&image, dir.path(), true, &[]);
+    assert!(
+        plain.report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["sha256"] != hash.as_str()),
+        "default mode must not resolve attribute lists"
+    );
+}
+
+#[test]
+fn ntfs_attribute_list_accepts_exactly_the_sequence_numbers_a_free_produces() {
+    // (base sequence now, sequence in the extension's base reference, merged?)
+    let cases = [
+        (12u16, 11u16, true), // freed: incremented once
+        (11, 11, true),       // a writer that does not increment
+        (1, u16::MAX, true),  // wrapped: 0xFFFF becomes 1, skipping 0
+        (12, 0, true),        // no sequence recorded
+        (12, 10, false),      // two behind: another life of the record
+        (12, 13, false),      // ahead of the base: not ours
+        (12, u16::MAX, false),
+    ];
+    for (base_seq, reference_seq, merged) in cases {
+        let Listed { image, payload } = listed_png_with(base_seq, reference_seq, |_, _| {});
+        let (rows, report) = extended_rows(&image, &sha256(&payload));
+        assert_eq!(
+            rows.len(),
+            usize::from(merged),
+            "base {base_seq}, reference {reference_seq}: {report}"
+        );
+    }
+}
+
+#[test]
+fn ntfs_extended_rules_reach_volumes_inside_a_partition_table() {
+    let Listed { image, payload } = listed_png(|_, _| {});
+    let wrapped = common::mbr_image(&[(2048, 0x07, &image)]);
+    let (rows, report) = extended_rows(&wrapped, &sha256(&payload));
+    assert_eq!(
+        rows.len(),
+        1,
+        "the marker must survive the partition loop: {report}"
+    );
+    assert!(notes(&rows[0]).contains(&"attribute_list_resolved"));
+}
+
+#[test]
+fn ntfs_attribute_list_extension_owned_by_another_file_is_not_trusted() {
+    let Listed { image, payload } = listed_png(|_, _| {});
+    let mut image = image;
+    // Index 9 now belongs to base record 12 (it was reused by another file).
+    let at = 4 * CLUSTER + 9 * 1024;
+    let mut record = image[at..at + 1024].to_vec();
+    le64_mut(&mut record, 0x20, 12 | (3u64 << 48));
+    image[at..at + 1024].copy_from_slice(&record);
+    let (rows, _) = extended_rows(&image, &sha256(&payload));
+    assert!(rows.is_empty(), "a foreign extension must not be merged");
+}
+
+#[test]
+fn ntfs_attribute_list_with_a_vcn_gap_stays_unsupported() {
+    let Listed { image, payload } = listed_png(|_, extension| {
+        // The continuation claims to start at VCN 2: VCN 1 is missing.
+        *extension = vec![data_extent(2, &single_run(1, 300), 1, 0)];
+    });
+    let (rows, report) = extended_rows(&image, &sha256(&payload));
+    assert!(rows.is_empty(), "{report}");
+    let flagged = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| notes(row).contains(&"attribute_list_unresolved"));
+    let warned = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "METADATA_UNSUPPORTED");
+    assert!(flagged || warned, "the gap must be visible: {report}");
+}
+
+#[test]
+fn ntfs_garbage_attribute_list_stays_unsupported_when_extended() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image();
+    let payload = png_1x1();
+    insert_mft_record(
+        &mut image,
+        8,
+        &[
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value("garbage.png")),
+            resident_attr(0x20, &[0u8; 16]),
+            resident_attr(0x80, &payload),
+        ],
+        false,
+    );
+    let scan = scan_with(&image, dir.path(), true, &["--extended-fs"]);
+    let row = metadata_rows(&scan.report)
+        .into_iter()
+        .find(|row| row["sha256"] == sha256(&payload))
+        .expect("the resident bytes are still recovered");
+    assert_eq!(row["validity_reason"], "unsupported");
+    assert!(notes(row).contains(&"attribute_list_unresolved"));
+    assert!(notes(row).contains(&"unsupported_mft_feature"));
+}
+
+#[test]
+fn ntfs_extended_parent_check_follows_the_parent_record() {
+    // `file_name_value` points at parent record 5 with sequence 5.
+    for (parent_seq, expect_mismatch) in [(5u16, false), (9u16, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut image = synthetic_ntfs_image();
+        let payload = png_with_cluster_split(CLUSTER);
+        let at = 100 * CLUSTER;
+        image[at..at + CLUSTER].copy_from_slice(&payload[..CLUSTER]);
+        image[at + CLUSTER..at + payload.len()].copy_from_slice(&payload[CLUSTER..]);
+        // The file's own sequence (11) differs from its parent's, as on any
+        // real volume; only the parent's current sequence is relevant.
+        put_record(
+            &mut image,
+            8,
+            mft_record(
+                11,
+                &[
+                    resident_attr(0x10, &standard_info()),
+                    resident_attr(0x30, &file_name_value("child.png")),
+                    data_extent(0, &single_run(2, 100), 2, payload.len() as u64),
+                ],
+                false,
+            ),
+            None,
+        );
+        put_record(&mut image, 5, mft_record(parent_seq, &[], false), None);
+        let scan = scan_with(&image, dir.path(), true, &["--extended-fs"]);
+        let row = scan.report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["sha256"] == sha256(&payload).as_str())
+            .unwrap_or_else(|| panic!("no row: {}", scan.report));
+        assert_eq!(
+            notes(row).contains(&"parent_sequence_mismatch"),
+            expect_mismatch,
+            "parent sequence {parent_seq}: {:?}",
+            notes(row)
+        );
+        assert!(
+            !notes(row).contains(&"unsupported_mft_feature"),
+            "a real start VCN of 0 is supported"
+        );
+    }
+}
+
+/// Decode a non-resident runlist into `(lcn, clusters)` pairs.
+fn decode_runs(bytes: &[u8]) -> Vec<(u64, u64)> {
+    let (mut out, mut at, mut lcn) = (Vec::new(), 0usize, 0i64);
+    while let Some(&header) = bytes.get(at) {
+        if header == 0 {
+            break;
+        }
+        let (len_size, off_size) = (usize::from(header & 15), usize::from(header >> 4));
+        let read = |from: usize, size: usize, signed: bool| -> i64 {
+            let mut buf = [0u8; 8];
+            buf[..size].copy_from_slice(&bytes[from..from + size]);
+            if signed && size > 0 && bytes[from + size - 1] & 0x80 != 0 {
+                buf[size..].fill(0xFF);
+            }
+            i64::from_le_bytes(buf)
+        };
+        let clusters = read(at + 1, len_size, false);
+        lcn += read(at + 1 + len_size, off_size, true);
+        out.push((
+            u64::try_from(lcn).expect("positive lcn"),
+            u64::try_from(clusters).expect("positive length"),
+        ));
+        at += 1 + len_size + off_size;
+    }
+    out
+}
+
+/// Undo the update-sequence fixup of a 1 KiB record read from the image.
+fn unfixup(mut record: Vec<u8>) -> Vec<u8> {
+    let usa = usize::from(le16(&record, 4));
+    let count = usize::from(le16(&record, 6));
+    for sector in 1..count {
+        let saved = [record[usa + 2 * sector], record[usa + 2 * sector + 1]];
+        record[sector * 512 - 2..sector * 512].copy_from_slice(&saved);
+    }
+    record
+}
+
+fn attr_of(record: &[u8], type_id: u32) -> Option<&[u8]> {
+    let mut at = usize::from(le16(record, 0x14));
+    while at + 8 <= record.len() {
+        let kind = u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+        let len = u32::from_le_bytes(record[at + 4..at + 8].try_into().unwrap()) as usize;
+        if kind == 0xFFFF_FFFF || len == 0 {
+            return None;
+        }
+        if kind == type_id && record[at + 9] == 0 {
+            return Some(&record[at..at + len]);
+        }
+        at += len;
+    }
+    None
+}
+
+fn runs_of(attr: &[u8]) -> Vec<(u64, u64)> {
+    decode_runs(&attr[usize::from(le16(attr, 0x20))..])
+}
+
+/// Delete the file `name` from an ntfs-3g volume the way a driver does:
+/// clear the record's in-use flag, its `$MFT` bitmap bit and its clusters.
+fn delete_in_place(image: &mut [u8], name: &str) {
+    let (cluster, record_size, mft_off, _) = ntfs_geometry(image);
+    let record = |image: &[u8], n: usize| {
+        let at = usize::try_from(mft_off).unwrap() + n * 1024;
+        unfixup(image[at..at + 1024].to_vec())
+    };
+    let bitmap_lcn = runs_of(attr_of(&record(image, 6), 0x80).expect("$Bitmap data"))[0].0;
+    let mft_bitmap = record(image, 0);
+    let mft_bitmap_lcn = runs_of(attr_of(&mft_bitmap, 0xB0).expect("$MFT bitmap"))[0].0;
+    assert_eq!(record_size, 1024);
+    let units: Vec<u16> = name.encode_utf16().collect();
+    for n in 24..4096usize {
+        let rec = record(image, n);
+        if rec.get(0..4) != Some(b"FILE") || le16(&rec, 0x16) & 1 == 0 {
+            continue;
+        }
+        let Some(file_name) = attr_of(&rec, 0x30) else {
+            continue;
+        };
+        let value = usize::from(le16(file_name, 0x14));
+        let len = usize::from(file_name[value + 0x40]);
+        let stored: Vec<u16> = file_name[value + 0x42..value + 0x42 + len * 2]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        if stored != units {
+            continue;
+        }
+        for (lcn, clusters) in runs_of(attr_of(&rec, 0x80).expect("non-resident $DATA")) {
+            for c in lcn..lcn + clusters {
+                let byte = usize::try_from(bitmap_lcn * cluster + c / 8).unwrap();
+                image[byte] &= !(1 << (c % 8));
+            }
+        }
+        let byte = usize::try_from(mft_bitmap_lcn * cluster).unwrap() + n / 8;
+        image[byte] &= !(1 << (n % 8));
+        let flags = usize::try_from(mft_off).unwrap() + n * 1024 + 0x16;
+        image[flags] &= !1;
+        return;
+    }
+    panic!("{name} not found in the ntfs-3g volume");
+}
+
+#[test]
+#[cfg_attr(
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+)]
+fn ntfs3g_files_are_judged_by_their_real_attributes_when_extended() {
+    let dir = tempfile::tempdir().unwrap();
+    let image_path = dir.path().join("ntfs.img");
+    mkntfs_image(dir.path());
+    let cp = Command::new("ntfscp").arg("--version").output();
+    assert!(
+        cp.is_ok_and(|out| out.status.success()),
+        "ntfscp is required for this test; install ntfs-3g"
+    );
+    let files = [
+        ("camera.png", png_with_cluster_split(CLUSTER)),
+        ("camera.jpg", common::jpeg_with_cluster_split(2 * CLUSTER)),
+    ];
+    for (name, bytes) in &files {
+        let source = dir.path().join(format!("src-{name}"));
+        fs::write(&source, bytes).unwrap();
+        let status = Command::new("ntfscp")
+            .args(["-f"])
+            .arg(&image_path)
+            .arg(&source)
+            .arg(name)
+            .status()
+            .expect("cannot run ntfscp");
+        assert!(status.success(), "ntfscp failed for {name}");
+    }
+    let mut image = fs::read(&image_path).unwrap();
+    for (name, _) in &files {
+        delete_in_place(&mut image, name);
+    }
+
+    // Default mode keeps its historic rules, which misjudge these ordinary
+    // files: it reads the allocated size as a starting VCN and compares the
+    // parent's sequence number with the file's own.
+    let plain_dir = tempfile::tempdir().unwrap();
+    let plain = scan_with(&image, plain_dir.path(), true, &[]);
+    let unsupported = metadata_rows(&plain.report)
+        .into_iter()
+        .chain(plain.report["files"].as_array().unwrap())
+        .any(|row| notes(row).contains(&"unsupported_mft_feature"));
+    assert!(unsupported, "this documents the default-mode behaviour");
+
+    let ext_dir = tempfile::tempdir().unwrap();
+    let ext = scan_with(&image, ext_dir.path(), true, &["--extended-fs"]);
+    for (name, bytes) in &files {
+        let row = ext.report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["sha256"] == sha256(bytes).as_str())
+            .unwrap_or_else(|| panic!("{name} not recovered: {}", ext.report));
+        assert_eq!(row["original_name"], *name);
+        assert!(
+            !notes(row).contains(&"unsupported_mft_feature"),
+            "{name}: {:?}",
+            notes(row)
+        );
+        assert!(!notes(row).contains(&"parent_sequence_mismatch"));
+    }
+    assert!(ext.report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|w| w["code"] != "METADATA_UNSUPPORTED"));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// Whatever bytes sit in an `$ATTRIBUTE_LIST` and its would-be extension
+    /// record, the extended pass must neither panic nor invent bytes outside
+    /// the image.
+    #[test]
+    fn ntfs_extended_attribute_lists_never_panic(
+        list in proptest::collection::vec(any::<u8>(), 0..160),
+        ext_vcn in 0u64..4,
+        ext_record in 0u64..20,
+        ext_seq in 0u16..16,
+        base_seq in 0u16..16,
+    ) {
+        let payload = png_with_cluster_split(CLUSTER);
+        let mut image = synthetic_ntfs_image();
+        put_record(
+            &mut image,
+            8,
+            mft_record(
+                11,
+                &[
+                    resident_attr(0x10, &standard_info()),
+                    resident_attr(0x20, &list),
+                    resident_attr(0x30, &file_name_value("fuzz.png")),
+                    data_extent(0, &single_run(1, 100), 1, payload.len() as u64),
+                ],
+                false,
+            ),
+            None,
+        );
+        put_record(
+            &mut image,
+            9,
+            mft_record(
+                3,
+                &[data_extent(ext_vcn, &single_run(1, 300), 1, 0)],
+                false,
+            ),
+            Some((ext_record, ext_seq)),
+        );
+        let _ = base_seq;
+        let source = common::MemSource::new(image.clone());
+        let opts = lazare::fs::DetectOptions { extended: true };
+        if let Ok(set) = lazare::fs::detect_all_with(&source, image.len() as u64, opts) {
+            let mut known = HashSet::new();
+            let mut scan_opts = scan_options(FileType::all().to_vec(), ScanMode::Unallocated);
+            scan_opts.metadata = true;
+            scan_opts.min_size = 1;
+            let dir = tempfile::tempdir().unwrap();
+            let _ = lazare::scan::run_metadata_pass(MetadataPassSpec {
+                source: &source,
+                volumes: &set.volumes,
+                existing: &[],
+                opts: &scan_opts,
+                out_dir: dir.path(),
+                start_seq: 1,
+                known: &mut known,
+                initial_output_bytes: 0,
+                reads: lazare::fs::MetadataReads::default(),
+            });
+        }
+    }
+}

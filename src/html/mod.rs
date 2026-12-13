@@ -1,0 +1,533 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+//! A self-contained HTML report for choosing which recovered files to keep.
+//!
+//! The page has no script, loads nothing from the network (its content
+//! security policy says so) and embeds every preview as a `data:` URI, so it
+//! can be mailed or archived next to the case.  Every string that came from an
+//! image (original names, EXIF text, notes) is HTML-escaped; the previews are
+//! decoded from the carved files themselves, within the bounds in
+//! [`HtmlOptions`].  Photos are grouped by camera and capture day when their
+//! EXIF says so, which is usually how someone looks for "the holiday pictures".
+
+pub mod exif;
+pub mod thumb;
+
+use crate::scan::{CarvedFile, ScanReport};
+use crate::signatures::{FileType, Validity};
+use crate::util::{create_private_temp, human_size};
+use anyhow::{Context, Result};
+use exif::ExifInfo;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use thumb::{base64, Thumb};
+
+/// Bounds on the work a report may do.
+#[derive(Debug, Clone, Copy)]
+pub struct HtmlOptions {
+    /// Most previews decoded and embedded.
+    pub max_thumbnails: usize,
+    /// Longest side of a preview, in pixels.
+    pub thumb_side: u32,
+    /// Largest carved file read for a preview.
+    pub max_source_bytes: u64,
+    /// Most carved bytes read in total for previews.
+    pub max_decoded_bytes: u64,
+}
+
+impl Default for HtmlOptions {
+    fn default() -> Self {
+        Self {
+            max_thumbnails: 400,
+            thumb_side: 128,
+            max_source_bytes: 64 * 1024 * 1024,
+            max_decoded_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+/// What the page ended up containing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HtmlSummary {
+    /// Files listed.
+    pub cards: usize,
+    /// Files that got a preview.
+    pub thumbnails: usize,
+    /// Image files left without a preview because a bound was reached.
+    pub budget_skipped: usize,
+    /// Sections of the page.
+    pub groups: usize,
+}
+
+/// Bytes of a JPEG that are read to find its EXIF block.
+const EXIF_PREFIX: u64 = 128 * 1024;
+
+/// Escape text for an HTML text node or a double-quoted attribute.
+///
+/// Control characters and the bidirectional overrides that can make a file
+/// name read differently from what it is are replaced rather than passed on.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\n' | '\t' => out.push(' '),
+            c if c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') =>
+            {
+                out.push('\u{FFFD}');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Percent-encode one path component for use in a `href`.
+fn url_component(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// The path of `target` seen from the directory `from`, as a relative URL.
+fn relative_url(from: &Path, target: &Path) -> Option<String> {
+    let from = std::fs::canonicalize(from).ok()?;
+    let target = std::fs::canonicalize(target).ok()?;
+    let from: Vec<Component<'_>> = from.components().collect();
+    let target: Vec<Component<'_>> = target.components().collect();
+    let common = from.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in from.iter().skip(common) {
+        parts.push("..".to_string());
+    }
+    for part in target.iter().skip(common) {
+        parts.push(url_component(&part.as_os_str().to_string_lossy()));
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Where a carved file is: rows record a name relative to the output
+/// directory (an absolute path would also work, as `join` keeps it).
+fn locate(file: &CarvedFile, report: &ScanReport) -> Option<PathBuf> {
+    let path = Path::new(&report.output_dir).join(&file.path);
+    path.is_file().then_some(path)
+}
+
+fn read_prefix(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(limit)
+        .read_to_end(&mut data)
+        .ok()?;
+    Some(data)
+}
+
+fn validity_class(validity: Validity) -> &'static str {
+    match validity {
+        Validity::Verified => "verified",
+        Validity::Structural => "structural",
+        Validity::Suspect => "suspect",
+        Validity::Partial => "partial",
+        Validity::Repaired => "repaired",
+    }
+}
+
+/// One listed file together with what was read from it.
+struct Card<'a> {
+    file: &'a CarvedFile,
+    path: Option<PathBuf>,
+    exif: Option<ExifInfo>,
+    thumb: Option<Thumb>,
+}
+
+/// Ordering key of a section: cameras first, then the other image kinds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    class: u8,
+    title: String,
+    day: String,
+}
+
+fn group_key(card: &Card<'_>) -> GroupKey {
+    if let Some(camera) = card.exif.as_ref().and_then(ExifInfo::camera) {
+        let day = card
+            .exif
+            .as_ref()
+            .and_then(ExifInfo::day)
+            .map_or_else(|| "date unknown".to_string(), str::to_string);
+        return GroupKey {
+            class: 0,
+            title: camera,
+            day,
+        };
+    }
+    let (class, title) = match card.file.file_type {
+        FileType::Jpeg => (1, "JPEG without camera metadata"),
+        FileType::Png => (2, "PNG images"),
+        FileType::Pdf => (3, "PDF documents"),
+    };
+    GroupKey {
+        class,
+        title: title.to_string(),
+        day: String::new(),
+    }
+}
+
+fn gather<'a>(report: &'a ScanReport, opts: &HtmlOptions) -> (Vec<Card<'a>>, usize) {
+    let mut cards: Vec<Card<'a>> = report
+        .files
+        .iter()
+        .map(|file| {
+            let path = locate(file, report);
+            let exif = (file.file_type == FileType::Jpeg)
+                .then(|| path.as_deref().and_then(|p| read_prefix(p, EXIF_PREFIX)))
+                .flatten()
+                .and_then(|bytes| exif::parse_jpeg(&bytes));
+            Card {
+                file,
+                path,
+                exif,
+                thumb: None,
+            }
+        })
+        .collect();
+    // Previews follow the order the page shows, so the budget is spent on the
+    // top of the page first.
+    let mut order: Vec<usize> = (0..cards.len()).collect();
+    order.sort_by_cached_key(|index| {
+        cards
+            .get(*index)
+            .map(|card| (group_key(card), card.file.seq))
+    });
+    let (mut made, mut skipped, mut bytes_used) = (0usize, 0usize, 0u64);
+    for index in order {
+        let Some(card) = cards.get_mut(index) else {
+            continue;
+        };
+        if !matches!(card.file.file_type, FileType::Jpeg | FileType::Png) {
+            continue;
+        }
+        let Some(path) = card.path.clone() else {
+            continue;
+        };
+        let size = card.file.carved_size.max(1);
+        if made >= opts.max_thumbnails
+            || size > opts.max_source_bytes
+            || bytes_used.saturating_add(size) > opts.max_decoded_bytes
+        {
+            skipped += 1;
+            continue;
+        }
+        bytes_used = bytes_used.saturating_add(size);
+        card.thumb = read_prefix(&path, opts.max_source_bytes)
+            .and_then(|bytes| thumb::thumbnail(card.file.file_type, &bytes, opts.thumb_side));
+        made += usize::from(card.thumb.is_some());
+    }
+    (cards, skipped)
+}
+
+const STYLE: &str = "\
+:root{color-scheme:light dark;--bg:#fff;--fg:#1d2330;--mut:#5b6475;--line:#d8dce5;--card:#f6f7fa}\
+@media(prefers-color-scheme:dark){:root{--bg:#14171f;--fg:#e6e9f0;--mut:#9aa3b5;--line:#2c3242;--card:#1b1f2a}}\
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}\
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 4px}h3{font-size:14px;margin:14px 0 6px;color:var(--mut)}\
+.meta,.note{color:var(--mut)}.warn{border-left:3px solid #c77d00;padding:2px 10px;margin:6px 0}\
+nav ul{columns:3 260px;padding-left:18px}\
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}\
+figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:6px;overflow:hidden}\
+figure a.pic{display:flex;align-items:center;justify-content:center;height:140px;background:var(--line)}\
+figure img{max-width:100%;max-height:140px}.ph{font-weight:600;color:var(--mut)}\
+figcaption{padding:8px 10px;word-break:break-word}figcaption strong{display:block}\
+dl{margin:6px 0 0;display:grid;grid-template-columns:auto 1fr;gap:1px 8px;font-size:12px}\
+dt{color:var(--mut)}dd{margin:0}\
+.badge{display:inline-block;padding:0 7px;border-radius:9px;font-size:12px;border:1px solid var(--line)}\
+.verified{border-color:#2e9e5b}.structural{border-color:#3b82c4}.repaired{border-color:#3b82c4}\
+.suspect{border-color:#c77d00}.partial{border-color:#c77d00}";
+
+fn write_head(out: &mut String, report: &ScanReport) {
+    let name = Path::new(&report.image).file_name().map_or_else(
+        || report.image.clone(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let _ = write!(
+        out,
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>Lazare report: {}</title><style>{STYLE}</style></head><body>\n",
+        escape(&name)
+    );
+}
+
+fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
+    let filesystem = report
+        .filesystem
+        .as_ref()
+        .map_or_else(|| "none detected".to_string(), |f| f.kind.to_string());
+    let _ = writeln!(
+        out,
+        "<h1>Lazare report</h1><p class=\"meta\">{} &middot; {} &middot; mode {} &middot; filesystem {} &middot; started {} &middot; {} file(s)</p>",
+        escape(&report.image),
+        human_size(report.image_size),
+        escape(&report.mode),
+        escape(&filesystem),
+        escape(&report.started_at),
+        summary.cards
+    );
+    if let (Some(case), examiner) = (report.case_id.as_deref(), report.examiner.as_deref()) {
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">case {}{}</p>",
+            escape(case),
+            examiner.map_or_else(String::new, |e| format!(" &middot; examiner {}", escape(e)))
+        );
+    }
+    for warning in &report.warnings {
+        let _ = writeln!(
+            out,
+            "<div class=\"warn\"><strong>{}</strong> {}</div>",
+            escape(&warning.code),
+            escape(&warning.message)
+        );
+    }
+    if summary.budget_skipped > 0 {
+        let _ = writeln!(
+            out,
+            "<div class=\"warn\">{} image(s) have no preview because the preview budget ({} previews) was reached; the files are still listed and linked.</div>",
+            summary.budget_skipped, summary.thumbnails
+        );
+    }
+}
+
+fn write_card(out: &mut String, card: &Card<'_>, page_dir: &Path) {
+    let file = card.file;
+    let name = file
+        .original_name
+        .clone()
+        .or_else(|| {
+            Path::new(&file.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    let href = card.path.as_deref().and_then(|p| relative_url(page_dir, p));
+    out.push_str("<figure>");
+    let picture = match &card.thumb {
+        Some(thumb) => format!(
+            "<img alt=\"{}\" width=\"{}\" height=\"{}\" src=\"data:image/png;base64,{}\">",
+            escape(&name),
+            thumb.width,
+            thumb.height,
+            base64(&thumb.png)
+        ),
+        None => format!(
+            "<span class=\"ph\">{}</span>",
+            escape(file.file_type.label())
+        ),
+    };
+    match &href {
+        Some(href) => {
+            let _ = write!(out, "<a class=\"pic\" href=\"{href}\">{picture}</a>");
+        }
+        None => {
+            let _ = write!(out, "<a class=\"pic\">{picture}</a>");
+        }
+    }
+    let class = validity_class(file.validity);
+    let _ = write!(
+        out,
+        "<figcaption><strong>{}</strong><span class=\"badge {class}\">{class}</span> <span class=\"note\">{}</span><dl>",
+        escape(&name),
+        escape(&file.validity_reason)
+    );
+    let mut row = |key: &str, value: String| {
+        let _ = write!(out, "<dt>{key}</dt><dd>{}</dd>", escape(&value));
+    };
+    row("type", file.file_type.label().to_string());
+    row("size", human_size(file.size));
+    if let (Some(w), Some(h)) = (file.width, file.height) {
+        row("pixels", format!("{w}\u{00D7}{h}"));
+    }
+    if let Some(taken) = card.exif.as_ref().and_then(|e| e.taken.clone()) {
+        row("taken", taken);
+    }
+    if let Some(mtime) = &file.mtime {
+        row("modified", mtime.clone());
+    }
+    row("offset", format!("{:#x}", file.offset));
+    row("sha-256", file.sha256.chars().take(16).collect());
+    if let Some(notes) = file.metadata_notes.as_ref().filter(|n| !n.is_empty()) {
+        row("metadata", notes.join(", "));
+    }
+    out.push_str("</dl></figcaption></figure>\n");
+}
+
+/// Render the report page.  `page_dir` is the directory the page will live
+/// in; links to carved files are relative to it.
+pub fn render(report: &ScanReport, page_dir: &Path, opts: &HtmlOptions) -> (String, HtmlSummary) {
+    let (cards, budget_skipped) = gather(report, opts);
+    let mut sections: BTreeMap<GroupKey, Vec<&Card<'_>>> = BTreeMap::new();
+    for card in &cards {
+        sections.entry(group_key(card)).or_default().push(card);
+    }
+    for list in sections.values_mut() {
+        list.sort_by_key(|card| card.file.seq);
+    }
+    let summary = HtmlSummary {
+        cards: cards.len(),
+        thumbnails: cards.iter().filter(|c| c.thumb.is_some()).count(),
+        budget_skipped,
+        groups: sections
+            .keys()
+            .map(|k| (k.class, k.title.as_str()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+    };
+    let mut out = String::new();
+    write_head(&mut out, report);
+    write_summary(&mut out, report, &summary);
+    // Contents.
+    let mut titles: Vec<(u8, &str, usize)> = Vec::new();
+    for (key, list) in &sections {
+        match titles.last_mut() {
+            Some(last) if last.0 == key.class && last.1 == key.title => last.2 += list.len(),
+            _ => titles.push((key.class, key.title.as_str(), list.len())),
+        }
+    }
+    out.push_str("<nav><ul>");
+    for (position, (_, title, count)) in titles.iter().enumerate() {
+        let _ = write!(
+            out,
+            "<li><a href=\"#g{position}\">{}</a> ({count})</li>",
+            escape(title)
+        );
+    }
+    out.push_str("</ul></nav>\n");
+    let mut position = None::<usize>;
+    let mut current: Option<(u8, &str)> = None;
+    for (key, list) in &sections {
+        if current != Some((key.class, key.title.as_str())) {
+            let next = position.map_or(0, |p| p + 1);
+            position = Some(next);
+            current = Some((key.class, key.title.as_str()));
+            let _ = writeln!(out, "<h2 id=\"g{next}\">{}</h2>", escape(&key.title));
+        }
+        if !key.day.is_empty() {
+            let _ = writeln!(out, "<h3>{} &middot; {}</h3>", escape(&key.day), list.len());
+        }
+        out.push_str("<div class=\"grid\">");
+        for card in list {
+            write_card(&mut out, card, page_dir);
+        }
+        out.push_str("</div>\n");
+    }
+    if cards.is_empty() {
+        out.push_str("<p class=\"note\">No files were recovered.</p>\n");
+    }
+    out.push_str("</body></html>\n");
+    (out, summary)
+}
+
+/// Render the report and write it to `path` atomically.
+pub fn write_html_report(
+    report: &ScanReport,
+    path: &Path,
+    opts: &HtmlOptions,
+) -> Result<HtmlSummary> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create '{}'", parent.display()))?;
+    let (page, summary) = render(report, parent, opts);
+    let (tmp, mut file) = create_private_temp(path)?;
+    let written = file
+        .write_all(page.as_bytes())
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("cannot write '{}'", tmp.display()));
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_and_quotes_are_neutralised() {
+        let hostile = "<script>alert(1)</script>\"><img src=x onerror='boom()'>&amp;";
+        let safe = escape(hostile);
+        assert!(
+            !safe.contains('<')
+                && !safe.contains('>')
+                && !safe.contains('"')
+                && !safe.contains('\'')
+        );
+        assert!(safe.contains("&lt;script&gt;"));
+        assert!(safe.contains("&amp;amp;"));
+    }
+
+    #[test]
+    fn bidi_overrides_and_controls_do_not_survive() {
+        let spoof = "invoice\u{202E}gnp.exe\u{0007}\u{0000}\n";
+        let safe = escape(spoof);
+        assert!(
+            !safe.contains('\u{202E}') && !safe.contains('\u{0007}') && !safe.contains('\u{0000}')
+        );
+        assert!(!safe.contains('\n'));
+    }
+
+    #[test]
+    fn url_components_are_percent_encoded() {
+        assert_eq!(
+            url_component("a b#c?d%e\u{e9}.png"),
+            "a%20b%23c%3Fd%25e%C3%A9.png"
+        );
+    }
+
+    #[test]
+    fn relative_links_climb_and_descend() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("reports");
+        let out = dir.path().join("out dir");
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let file = out.join("00001_jpg_0000000000001000.jpg");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(
+            relative_url(&page, &file).as_deref(),
+            Some("../out%20dir/00001_jpg_0000000000001000.jpg")
+        );
+        assert_eq!(
+            relative_url(dir.path(), &file).as_deref(),
+            Some("out%20dir/00001_jpg_0000000000001000.jpg")
+        );
+    }
+}
