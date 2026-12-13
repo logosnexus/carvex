@@ -30,12 +30,14 @@ Detailed technical report (theoretical basis, design, experiments, limitations):
 | Area | Details |
 |---|---|
 | Formats | JPEG (baseline, progressive, EXIF thumbnail), PNG (all valid color types, CRC-32), PDF (xref table, incremental update, xref stream detection) |
-| Filesystems | FAT32 (reads the FAT table), NTFS (reads `$MFT` and `$Bitmap`), MBR/GPT, superfloppy |
+| Filesystems | FAT32 (reads the FAT table), NTFS (reads `$MFT` and `$Bitmap`), MBR/GPT, superfloppy; opt-in `--extended-fs`: FAT12, FAT16, exFAT, backup boot sectors, NTFS attribute lists |
 | Scan modes | `auto`, `unallocated`, `raw`, `allocated` |
 | Structural validation | JPEG marker/segment walk; PNG chunk walk + CRC; PDF object/xref/`startxref`/`%%EOF` |
 | Noise resistance | Structural score threshold, minimum/maximum size, nested file removal, SHA-256 dedupe (optional) |
 | Output | Filenames include the offset, JSON/CSV reports, statistics by type |
-| Operation | Parallel scanning, per-extent read limits, no writes to the source image |
+| Operation | Parallel scanning, per-extent read limits, no writes to the source image; opt-in `--save-session`/`--resume` |
+| Imaging | `carvex image`: one-pass raw copy of E01/VHD/VMDK/split/raw with an unreadable-range map |
+| Review | Opt-in `--html-report`: one self-contained page with previews grouped by camera and day |
 
 ## Quick start
 
@@ -134,7 +136,10 @@ Main options:
 | `--include-gaps` | `on` | Scan image regions outside every supported volume (gaps and partitions without a supported filesystem); on by default |
 | `--no-gaps` | `off` | Restore the historical behaviour: do not scan gaps or unsupported partitions (use with `--partition largest`) |
 | `--no-fs` | `off` | Skip filesystem detection (raw scanning only) |
+| `--extended-fs` | `off` | Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup boot sectors, NTFS attribute lists |
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
+| `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
+| `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
 | `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf |
 | `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
@@ -154,6 +159,7 @@ Main options:
 | `--max-gap <MAX_GAP>` | `16` | Maximum gap between joined fragments, in clusters (B-06) |
 | `--max-frag-candidates <MAX_FRAG_CANDIDATES>` | `1024` | Maximum candidate joins evaluated by B-06 |
 | `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |
+| `--max-fragments <MAX_FRAGMENTS>` | `2` | Join a PNG of up to this many fragments, closing each break with the chunk CRC-32 (experimental; needs --fragment-recovery and --validate decode; 2 keeps B-06 as it was) |
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
 | `--metadata` | `off` | H-28/H-29: recover deleted FAT32 directory entries and NTFS MFT records. Requires filesystem detection and at least one selected volume |
 | `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
@@ -161,6 +167,7 @@ Main options:
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |
 | `--json-report <JSON_REPORT>` | `off` | Write a machine-readable JSON report (schema 1 or 2) |
 | `--csv-report <CSV_REPORT>` | `off` | Write a CSV report |
+| `--html-report <HTML_REPORT>` | `off` | Write a self-contained HTML report with previews, grouped by camera and date |
 | `--report-schema <REPORT_SCHEMA>` | `2` | JSON report schema: 2 (current) or 1 (legacy shape) |
 | `--max-output <MAX_OUTPUT>` | `4G` | Cap on bytes written by one scan (0 = unlimited) |
 | `--sync <SYNC>` | `batch` | Output durability: each (flush every file), batch, or none |
@@ -263,6 +270,67 @@ intervals, splice count and wall time separately for zero-filled, random and
 embedded-header gaps. The stage is not a runlist/metadata reassembler, supports
 at most two fragments, remains opt-in, and is excluded from the published
 benchmark figures.
+
+### Opt-in extras (D-128 to D-132)
+
+None of these changes a default run; each is off until its flag is given.
+
+- **`--extended-fs`** (`info` and `scan`) reads FAT12, FAT16 and exFAT volumes
+  and their deleted entries (names, sizes, times), uses the backup boot sector
+  when sector 0 is wiped (`FS_BOOT_BACKUP_USED`), and reads NTFS
+  `$ATTRIBUTE_LIST` extension records. An exFAT `NoFatChain` file is exact; one
+  that had a FAT chain is carved as contiguous and marked as an assumption.
+  Verified against `mkfs.fat` volumes, `fsck.exfat`, `dump.exfat` and one real
+  ntfs-3g volume, not against volumes written by other implementations. The
+  orphan-MFT and orphan-directory scans are not implemented.
+- **`--html-report FILE`** writes one self-contained page after the other
+  reports: no script, no network access, previews embedded, text from the image
+  escaped, photos grouped by EXIF camera and capture day. JPEG and PNG get
+  previews; PDFs, CMYK JPEGs and interlaced PNGs get a placeholder. It is a
+  viewer, not a selection tool.
+- **`--save-session FILE` / `--resume FILE`** keep the result of header
+  discovery, the stage that reads the whole planned image, so that a later scan
+  of the same image with other second-stage options (`--min-score`,
+  `--validate decode`, `--repair`, `--min-size`, a subset of `--types`) skips
+  it. A session is accepted only for the same tool version, image fingerprint and
+  discovery settings, and only if each candidate still starts with the bytes
+  recorded for it. A resumed run says `SESSION_RESUMED`; a discovery that was cut
+  short is not saved (`SESSION_NOT_SAVED`, exit 3). A 1 GiB image went from
+  0.65 s to 0.06 s with identical `files[]`; there is no resume from the middle of
+  an interrupted discovery.
+- **`--max-fragments N`** (2 to 8; needs `--fragment-recovery`, and above 2
+  `--validate decode`) lets the PNG chunk-CRC oracle of B-06 chain three to
+  eight pieces. On the synthetic corpus three pieces go from 0 to 10 of 16 exact
+  and four from 0 to 9 of 16 (16 of 16 each when IDAT chunks are 8 KiB), with no
+  wrong stitch; a chunk cut twice, a backward order or duplicated pieces are not
+  recovered, and an ambiguous chain writes nothing. JPEG multi-fragment assembly
+  is not implemented.
+- **`carvex image`** copies a source to one raw file:
+
+  ```text
+  carvex image SOURCE -o FILE [--map FILE] [--retries N] [--sparse] [--force]
+  ```
+
+  `SOURCE` may be anything `scan` opens (raw, split, E01, VHD, VMDK, `-` for
+  stdin; a block device is opened like a file but was not tested). A range that cannot be read is written as zeroes and
+  listed with its reason in the JSON map; the SHA-256 is of the full image.
+  `--on-read-error abort` stops at the first one, `--retries` (default 2) gives
+  a failing 512-byte sector more attempts, `--sparse` leaves holes for zero
+  blocks. The image is written to a temporary file and published at the end:
+  nothing is replaced without `--force`, the source can never be the
+  destination, and an error, `--on-read-error abort`, or a first or second
+  SIGINT leaves no partial image and no temporary file. A third SIGINT ends the
+  process at once and can leave the temporary file (`*.tmp*`, next to the
+  destination); a partial image is never published under the destination name.
+  Exit status: 0 complete, 3 complete with unreadable ranges, 4 interrupted (130
+  after a second SIGINT), 1 error. For an E01 source only chunks that fail their
+  checksum or inflate are zero-filled and listed: an I/O error while reading a
+  stored chunk from the segment file ends the copy with exit 1 (the reader is
+  shared with `scan`, which also stops). It is a single pass with a sector
+  retry, not a data-recovery tool: for a failing disk use a dedicated imager
+  such as ddrescue first.
+  `DeletedImage.e01` (250 MiB) converted in 1.3 s to the same SHA-256 as the raw
+  twin made by an independent decoder.
 
 ### Multi-volume scanning, warnings, and exit codes
 
@@ -532,9 +600,9 @@ not supported, so those still require conversion with another forensic tool.
 
 ## Limitations and notes
 
-1. **FAT32 and NTFS only.** FAT12/FAT16, exFAT, ext4, APFS, and HFS+ are not supported; when encountering them, use `--mode raw`.
+1. **FAT32 and NTFS by default.** FAT12/FAT16 and exFAT are read only with `--extended-fs`; ext4, APFS, and HFS+ are not supported. When encountering them, use `--mode raw`.
 2. **No reliance on directory entries.** CarveX does not read original filenames, sizes, or paths from the MFT/directory; output names are only a sequence number + offset.
-3. **Fragmented files.** By default the carver relies on header/footer and extent bounds; a fragmented file may be truncated, structurally wrong, or skipped. The opt-in `--fragment-recovery` stage now has a measured D1-style development profile: exact recall 4/6 (66.7%, Wilson 95% [30.0%, 90.3%]), splice rate 0/4 (Wilson 95% [0%, 49.0%]) and junk false-positive rate 0/24 (Wilson 95% [0%, 13.8%]); the larger X15 control recalled 3/3 files. It is not a runlist/metadata reassembler, only two fragments are joined, and the frozen published benchmark excludes it.
+3. **Fragmented files.** By default the carver relies on header/footer and extent bounds; a fragmented file may be truncated, structurally wrong, or skipped. The opt-in `--fragment-recovery` stage now has a measured D1-style development profile: exact recall 4/6 (66.7%, Wilson 95% [30.0%, 90.3%]), splice rate 0/4 (Wilson 95% [0%, 49.0%]) and junk false-positive rate 0/24 (Wilson 95% [0%, 13.8%]); the larger X15 control recalled 3/3 files. It is not a runlist/metadata reassembler, only two fragments are joined (PNG only, up to eight with `--max-fragments`), and the frozen published benchmark excludes it.
 4. **Limited payload decoding.** By default, JPEG is checked for marker structure, PNG for chunk CRCs, and PDF structurally rather than by rendering. A PNG chunk-CRC mismatch is now an integrity failure: the file is still written with its unchanged score, but `validation=partial`, `validity=suspect` and a `chunk_crc` check name the chunk and offset. Decode mode recomputes every CRC and sets `validated_bytes` to the contiguous prefix ending at the last good chunk. `--validate decode` and B-06 stitches invoke the deep validator. PNG inflation streams IDAT through a fixed buffer and downgrades a declared image above `--max-decode-bytes` (default 256 MiB) to `partial` before inflating; JPEG and PDF decoder internals are not fully instrumented. A byte-aligned baseline JPEG tail swap between files with identical headers can still pass every implemented check and receive `validity=verified`; the measured residual rate is disclosed in `docs/baseline/jpeg_splice_v0.2.0.txt`. PDF decode mode now verifies bounded xref/trailer/catalog structure and stream lengths, but unsupported or budget-limited checks are `unverified`/`structural`, and no PDF rendering or content verification is performed. A verified PDF row carries `validity_reason=decoded_object_graph`; only the chosen revision contributes the xref score.
 5. **Complex PDFs.** Encrypted PDFs, PDFs with severe structural errors, or fake `%%EOF` inside a stream can cause the parser to choose the wrong boundary. Try `--pdf-eof first/last` or `--keep-nested`.
 6. **Noise in free space.** Unallocated space may contain multiple old versions of the same file. The benchmark uses freshly created images, so this phenomenon is not fully simulated.
@@ -554,13 +622,19 @@ carvex/
 │   ├── cli.rs               # CLI definitions
 │   ├── io.rs                # ImageSource + RawFile
 │   ├── image/               # split raw, E01, VHD, VMDK, stdin sources
+│   ├── imaging.rs           # `carvex image`: raw copy with an unreadable-range map
+│   ├── session.rs           # --save-session / --resume
+│   ├── html/                # --html-report (page, EXIF reader, thumbnails)
 │   ├── scan.rs              # scanning engine, carving, filtering, reporting
+│   ├── scan/png_chain.rs    # --max-fragments: chained PNG chunk-CRC assembly
 │   ├── report.rs            # JSON/CSV output
 │   ├── util.rs              # image reading, extents, hashing, size parsing
 │   ├── fs/
 │   │   ├── mod.rs           # detect, MBR/GPT, FsInfo
-│   │   ├── fat32.rs         # BPB + FAT table
-│   │   └── ntfs.rs          # $MFT + $Bitmap
+│   │   ├── fat32.rs         # BPB + FAT table (FAT12/16 with --extended-fs)
+│   │   ├── exfat.rs         # exFAT (--extended-fs)
+│   │   ├── backup.rs        # backup boot sectors (--extended-fs)
+│   │   └── ntfs.rs          # $MFT + $Bitmap, $ATTRIBUTE_LIST (--extended-fs)
 │   └── signatures/
 │       ├── mod.rs           # FileType, analyze, scoring
 │       ├── jpeg.rs
@@ -614,7 +688,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 419 tests (164 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 36 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 527 tests (197 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 14 `exfat` + 11 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 9 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

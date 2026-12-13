@@ -25,12 +25,17 @@
 /// Command-line argument parsing and top-level command dispatch.
 pub mod cli;
 pub mod fs;
+pub mod html;
 pub mod image;
+/// Read-error-tolerant copy of a source to a raw image (`carvex image`).
+pub mod imaging;
 pub mod io;
 /// Report serialization, schema validation helpers, and output formatting.
 pub mod report;
 /// Scan planning, carving pipeline, post-filtering, and report assembly.
 pub mod scan;
+/// Save and resume the result of header discovery.
+pub mod session;
 pub mod signatures;
 pub mod ui;
 /// Shared utility helpers (sizes, hashes, time, formatting).

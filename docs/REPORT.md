@@ -59,7 +59,8 @@ CarveX was built to address these three problems for three common formats — JP
 - EWF2/Ex01, encrypted E01, L01/Lx01, AFF, differencing VHD, ESX/COWD and
   compressed streamOptimized VMDK (classic E01, split raw, fixed/dynamic VHD and
   flat/sparse VMDK are supported read-only; see §6.4 item 10).
-- FAT12/FAT16, exFAT, ext4, APFS, HFS+.
+- ext4, APFS, HFS+. FAT12/FAT16 and exFAT are read only with the opt-in
+  `--extended-fs` (§3.17).
 - Reassembling fragmented files based on the deleted file's runlist. The
   opt-in BGC stage in §3.6 joins only two cluster-aligned fragments and does not
   use metadata.
@@ -911,7 +912,7 @@ only.
 
 ### 3.14. CLI and reporting
 
-- Three commands: `info`, `scan`, `signatures`.
+- Four commands: `info`, `scan`, `image` (D-132, section 3.17) and `signatures`.
 - `--json-report` outputs all metadata and the file list.
 - `--csv-report` outputs a flat table.
 - `--quiet` and `--verbose` control the log level.
@@ -969,6 +970,74 @@ error instead of substituting an empty table. PDF xref-stream decoding requires
 the payload to cover `entries x stride`; a short payload fails `xref_entries`
 and stays `partial`/`suspect`. A zero-width `/W[0]` now defaults each entry to
 type 1, per PDF 32000-1 7.5.8.2.
+
+### 3.17. Opt-in features from the comparison with commercial tools (D-128 to D-132)
+
+Five features were added behind their own flags or command after comparing CarveX
+with commercial recovery tools. None of them changes a default
+run: `ab_bench.py --matrix` against the shipped binary gives 24 of 24 identical
+rows (report without timing keys, tree digest, exit code) on `mixed_fat32.img`,
+`mixed_ntfs.img` and the raw twin of `DeletedImage.e01`, 32 of 32
+filesystem-aware rows on the four benchmark images, identical bytes read by a
+default scan and, in 15 interleaved runs, medians of 0.172 s against 0.166 s
+(raw twin), 0.639 s against 0.642 s (E01) and 0.047 s against 0.047 s
+(`mixed_fat32.img`). Each is described in `docs/DECISIONS.md` with its evidence
+and what it does not do.
+
+- **`--extended-fs` (D-128).** FAT12, FAT16 and exFAT volumes, their deleted
+  entries and names, the backup boot sector (FAT32 sector 6, exFAT sector 12,
+  NTFS last sector; warning `FS_BOOT_BACKUP_USED`, informational) and NTFS
+  `$ATTRIBUTE_LIST` extension records. An exFAT `NoFatChain` file is exact; a
+  deleted file that had a FAT chain is carved as contiguous from its first
+  cluster and says so (`exfat_chain_assumed_contiguous`). Checked against three
+  `mkfs.fat` volumes (4 of 4 deleted files recovered with names on each),
+  `fsck.exfat` and `dump.exfat` on the test writer's exFAT volume, and one real
+  ntfs-3g volume (the exFAT volumes held no deleted file, so their deleted-file
+  evidence is the in-test writer only). Orphan MFT and orphan FAT-directory scans are not
+  implemented. While checking NTFS on real volumes the default metadata pass
+  was found to flag every real non-resident deleted file `unsupported_mft_feature`
+  and `parent_sequence_mismatch` (30 of 30 and 20 of 20 on the NTFS benchmark
+  images); the default was left unchanged and `--extended-fs` does not have the
+  problem.
+- **`--html-report FILE` (D-129).** One self-contained page (no script, content
+  security policy `default-src 'none'`, previews as `data:` URIs, every string
+  from the image escaped), files grouped by EXIF camera and day. JPEG and PNG
+  previews of at most 128 pixels within fixed memory and work bounds; PDFs, CMYK
+  JPEGs and interlaced PNGs get placeholders. It is a viewer: nothing can be
+  selected in it.
+- **`--save-session FILE` / `--resume FILE` (D-130).** The result of header
+  discovery (the stage that reads the whole planned image) is kept as a JSON
+  file and a later scan of the same image with other second-stage options
+  starts after it. The file is untrusted input: another tool version, image
+  length or fingerprint, other discovery settings, a candidate outside the
+  planned extents or changed candidate bytes are refused. A resumed run reports
+  `SESSION_RESUMED` and `bytes_scanned` 0; a discovery that was cut short, or
+  an unwritable path, gives `SESSION_NOT_SAVED` (incomplete, exit 3) and the
+  scan still completes. Measured: 0.65 s fresh against 0.06 s resumed on a
+  1 GiB image, 0.56 s against 0.26 s on the E01, `files[]` identical. There is
+  no resume from the middle of an interrupted discovery.
+- **`--max-fragments N` (D-131).** With `--fragment-recovery --validate decode`,
+  B-06 chains PNG chunk-CRC junctions through three to eight pieces. On a
+  synthetic FAT32 corpus (8 PNGs x 2 seeds per piece count) three pieces go from
+  0 to 10 of 16 exact and four pieces from 0 to 9 of 16 with Pillow's 64 KiB IDAT
+  chunks (the 13 failures are all a chunk cut twice, a documented limit), and
+  16 of 16 each with 8 KiB chunks; no splice, no unexplained failure. A chain is
+  written only when it is the single solution and the deep validator verifies
+  the whole file. JPEG (content-based path search, CED) is not implemented; the
+  baseline is 0 of 54 for two to four pieces.
+- **`carvex image SOURCE -o FILE` (D-132).** A one-pass raw copy of an E01, VHD,
+  VMDK, split or raw source through the same readers as `scan`: unreadable
+  ranges are zero-filled and listed in a JSON map (exit 3), `--retries` gives
+  a failing sector more attempts, `--sparse` leaves holes, the SHA-256 is of the
+  full image, nothing is replaced without `--force`, the source can never be the
+  destination, and an error or a first or second SIGINT (exit 4, then 130)
+  leaves no partial image; a third SIGINT ends the process at once and can
+  leave the temporary file. Real read errors were injected under the actual
+  reader with `strace`. For an E01 only chunks that fail their checksum or
+  inflate are zero-filled; an I/O error while reading a stored chunk ends the
+  copy with exit 1, as it does for `scan` (the reader is shared and was not
+  changed). It is not a multi-pass recovery imager (no trimming, reverse or
+  retry pass, no resume).
 
 ---
 
@@ -1332,7 +1401,7 @@ On the test corpus, CarveX unallocated achieved a perfect 100/100 exact, 0 FP. T
 
 1. **Metadata-assisted fragmented file reassembly:** extend the two-fragment BGC stage by reading the deleted file's runlist from the MFT (NTFS) or directory entries (FAT32) when metadata remains, and measure recall/splice rate on fragmented profiles.
 2. **Additional formats:** HEIC, TIFF, DOCX, ZIP, MP4; prioritize formats with a clear structure.
-3. **Support exFAT, FAT12/16, ext4.**
+3. **File systems:** exFAT, FAT12 and FAT16 exist behind `--extended-fs` (D-128; verified against our own writers and `mkfs.fat`/`fsck.exfat`, not against volumes written by other implementations); ext4, APFS and HFS+ are not supported.
 4. **Broader container support:** add EWF2/Ex01, encrypted E01, L01,
    differencing VHD, ESX/COWD and compressed streamOptimized VMDK behind the
    same `ImageSource` interface, with real acquisition-tool interoperability
@@ -1340,7 +1409,7 @@ On the test corpus, CarveX unallocated achieved a perfect 100/100 exact, 0 FP. T
 5. **Deeper validation:** decode JPEG entropy data to detect errors, fully parse PDF xref streams, and extend PNG validation beyond chunk structure, filter bytes and decoded length.
 6. **Speedups:** direct I/O, `io_uring`, or memory-mapping for large images.
 7. **Evaluate on CFReDS and real-world images**, adding independent ground truth.
-8. **Interface:** a TUI or visual HTML reports.
+8. **Interface:** the terminal UI (D-126) and a read-only `--html-report` (D-129) exist; a page that lets a person mark files to keep does not.
 
 ---
 

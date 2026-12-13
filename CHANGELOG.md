@@ -8,6 +8,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Five opt-in features from the comparison with commercial recovery tools
+  (D-128 to D-132). Every default run is unchanged: against the shipped
+  `dist/` binary `ab_bench.py --matrix` gives 24 of 24 identical rows on three
+  images, 32 of 32 filesystem-aware rows (report, tree digest, exit code) on
+  the four benchmark images, the same bytes read, and the same timings.
+  - `--extended-fs` (`info`, `scan`; D-128): FAT12, FAT16 and exFAT volumes,
+    deleted-entry names for them (exFAT `NoFatChain` files byte-exact, a chained
+    file marked as an assumption), the backup boot sector when sector 0 is wiped
+    (`FS_BOOT_BACKUP_USED`), and NTFS `$ATTRIBUTE_LIST` extension records. The
+    report's volume `kind` gains `fat12`, `fat16`, `exfat`. Not implemented:
+    orphan MFT and orphan FAT-directory scans.
+  - `--html-report FILE` (`scan`; D-129): one self-contained page (no script,
+    no network, previews as `data:` URIs, text escaped) with files grouped by
+    EXIF camera and day. JPEG and PNG previews; PDFs, CMYK JPEGs and interlaced
+    PNGs get placeholders.
+  - `--save-session FILE` / `--resume FILE` (`scan`; D-130): the result of
+    header discovery is kept and a second look at the same image with other
+    second-stage options starts after it (1 GiB image: 0.65 s fresh, 0.06 s
+    resumed; `files[]` identical). A session is refused for another tool
+    version, image, settings or changed candidate bytes. New warnings:
+    `SESSION_RESUMED`, and `SESSION_NOT_SAVED` (exit 3).
+  - `--max-fragments N` (`scan`, 2 to 8, needs `--fragment-recovery` and for
+    more than 2 also `--validate decode`; D-131): B-06 chains PNG chunk-CRC
+    junctions through three to eight pieces. On the synthetic corpus three
+    pieces go from 0 to 10 of 16 exact and four pieces from 0 to 9 of 16 (16 of
+    16 each with 8 KiB IDAT chunks), with no splice; the failures are chunks cut
+    twice. `options.max_fragments` in the report only when above 2. JPEG
+    multi-fragment assembly is not implemented (baseline 0 of 54).
+  - `carvex image SOURCE -o FILE [--map FILE]` (D-132): copy an E01, VHD, VMDK,
+    split or raw source to one raw file, zero-filling and recording unreadable
+    ranges (`--retries` per sector, `--on-read-error abort`, `--sparse`,
+    `--force`), SHA-256 of the image, a JSON map, exit 3 when ranges were
+    unreadable, and no partial image under the output name on error or SIGINT
+    (exit 4; a third SIGINT exits at once and can leave a `*.tmp*` file). An
+    I/O error on an E01 segment file ends the copy (exit 1) when it hits a
+    stored chunk; chunks that fail their checksum or inflate are zero-filled.
+    One pass, not a multi-pass recovery imager. `open_image_with_read_retries` is the new
+    library entry point; `open_image_with_options` is unchanged.
 - Terminal UI redesign (D-126, `docs/UI.md`): `carvex scan` now shows a banner
   (terminal only), an aligned run-configuration block, `[HH:MM:SS] [*]` log
   lines, one in-place status line (bytes, percent, rate, ETA, candidates), a

@@ -27,6 +27,45 @@ fn le32(boot: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(b)
 }
 
+/// Which FAT width a volume uses (the entry size of its allocation table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FatWidth {
+    /// 12-bit entries (at most 4084 clusters).
+    Fat12,
+    /// 16-bit entries (at most 65524 clusters).
+    Fat16,
+    /// 32-bit entries, 28 of them significant.
+    Fat32,
+}
+
+impl FatWidth {
+    fn kind(self) -> FsKind {
+        match self {
+            Self::Fat12 => FsKind::Fat12,
+            Self::Fat16 => FsKind::Fat16,
+            Self::Fat32 => FsKind::Fat32,
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::Fat12 => "fat12_dir_entry",
+            Self::Fat16 => "fat16_dir_entry",
+            Self::Fat32 => "fat32_dir_entry",
+        }
+    }
+}
+
+/// A parsed volume geometry plus what only FAT12/16 add: the FAT width and the
+/// fixed root directory region that sits before the data area.
+struct FatLayout {
+    geom: Fat32Geometry,
+    width: FatWidth,
+    /// Absolute offset and size of the fixed FAT12/16 root directory; zero for FAT32.
+    root_dir_offset: u64,
+    root_dir_bytes: u64,
+}
+
 struct Fat32Geometry {
     bps: u32,
     spc: u32,
@@ -281,6 +320,234 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
     })
 }
 
+/// True when the BPB describes a FAT12/16 volume (fixed root directory and a
+/// 16-bit FAT size), which FAT32 formatting forbids.
+#[must_use]
+pub fn is_legacy_bpb(boot: &[u8]) -> bool {
+    le16(boot, 0x11) != 0 && le16(boot, 0x16) != 0
+}
+
+/// Cheap plausibility test for a FAT12/16 boot sector (used only when
+/// extended detection is on, so default scans never reach it).
+#[must_use]
+pub fn looks_like_legacy_fat(boot: &[u8]) -> bool {
+    let bps = le16(boot, 0x0b);
+    let spc = boot.get(0x0d).copied().unwrap_or(0);
+    let fats = boot.get(0x10).copied().unwrap_or(0);
+    boot.get(510..512) == Some(&[0x55, 0xAA])
+        && matches!(bps, 512 | 1024 | 2048 | 4096)
+        && spc != 0
+        && spc.is_power_of_two()
+        && le16(boot, 0x0e) != 0
+        && (1..=4).contains(&fats)
+        && is_legacy_bpb(boot)
+        && (le16(boot, 0x13) != 0 || le32(boot, 0x20) != 0)
+        && boot.get(0x15).is_some_and(|media| *media >= 0xF0)
+}
+
+fn parse_geometry_legacy(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLayout> {
+    if boot.len() < 512 {
+        bail!("FAT12/16: boot sector is shorter than 512 bytes");
+    }
+    let bps = u32::from(le16(boot, 0x0b));
+    let spc = u32::from(boot.get(0x0d).copied().unwrap_or(0));
+    let reserved = u32::from(le16(boot, 0x0e));
+    let num_fats = u32::from(boot.get(0x10).copied().unwrap_or(0));
+    let root_entries = u64::from(le16(boot, 0x11));
+    let total16 = u64::from(le16(boot, 0x13));
+    let total32 = u64::from(le32(boot, 0x20));
+    let fat_size = u64::from(le16(boot, 0x16));
+    if !(512..=4096).contains(&bps) || !bps.is_power_of_two() {
+        bail!("FAT12/16: invalid bytes/sector {bps}");
+    }
+    if spc == 0 || spc > 128 || !spc.is_power_of_two() {
+        bail!("FAT12/16: invalid sectors/cluster {spc}");
+    }
+    if reserved == 0 || num_fats == 0 || num_fats > 4 || fat_size == 0 || root_entries == 0 {
+        bail!("FAT12/16: invalid reserved/FAT/root-directory fields");
+    }
+    let total_from_boot = if total16 != 0 { total16 } else { total32 };
+    if total_from_boot == 0 {
+        bail!("FAT12/16: total sector count is zero");
+    }
+    let bps64 = u64::from(bps);
+    let root_bytes = root_entries * 32;
+    let root_sectors = root_bytes.div_ceil(bps64);
+    let fat_sectors = u64::from(num_fats)
+        .checked_mul(fat_size)
+        .context("FAT12/16: FAT area overflow")?;
+    let root_sector = u64::from(reserved) + fat_sectors;
+    let data_start_sector = root_sector + root_sectors;
+    let available_sectors = max_len / bps64;
+    let total_sectors = total_from_boot.min(available_sectors);
+    if data_start_sector >= total_sectors {
+        bail!("FAT12/16: data region starts beyond end of volume");
+    }
+    let total_clusters = (total_sectors - data_start_sector) / u64::from(spc);
+    if total_clusters == 0 {
+        bail!("FAT12/16: volume has no data clusters");
+    }
+    let width = if total_clusters < 4085 {
+        FatWidth::Fat12
+    } else if total_clusters < 65525 {
+        FatWidth::Fat16
+    } else {
+        bail!("FAT12/16: {total_clusters} clusters is too many for FAT16");
+    };
+    let entries = total_clusters + 2;
+    let raw_bytes = match width {
+        FatWidth::Fat12 => (entries * 3).div_ceil(2),
+        _ => entries * 2,
+    };
+    if raw_bytes > fat_size * bps64 {
+        bail!(
+            "FAT12/16: FAT is too small ({} bytes, {raw_bytes} needed)",
+            fat_size * bps64
+        );
+    }
+    let cluster_size = bps64 * u64::from(spc);
+    let base = |sector: u64| {
+        offset
+            .checked_add(sector * bps64)
+            .context("FAT12/16: offset overflow")
+    };
+    Ok(FatLayout {
+        width,
+        root_dir_offset: base(root_sector)?,
+        root_dir_bytes: root_bytes,
+        geom: Fat32Geometry {
+            bps,
+            spc,
+            reserved,
+            num_fats,
+            fat_size,
+            total_from_boot,
+            available_sectors,
+            total_sectors,
+            data_start_sector,
+            data_start_byte: base(data_start_sector)?,
+            total_clusters,
+            cluster_size,
+            fat_bytes_needed: raw_bytes,
+            fat_offset: base(u64::from(reserved))?,
+            volume_len: total_sectors * bps64,
+            root_cluster: 0,
+            serial: le32(boot, 0x27),
+        },
+    })
+}
+
+/// Geometry for either family: the legacy BPB when it describes FAT12/16.
+fn layout_for(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLayout> {
+    if is_legacy_bpb(boot) {
+        return parse_geometry_legacy(boot, offset, max_len);
+    }
+    Ok(FatLayout {
+        geom: parse_geometry(boot, offset, max_len)?,
+        width: FatWidth::Fat32,
+        root_dir_offset: 0,
+        root_dir_bytes: 0,
+    })
+}
+
+fn legacy_entry(raw: &[u8], width: FatWidth, cluster: usize) -> Option<u32> {
+    let value = match width {
+        FatWidth::Fat12 => {
+            let at = cluster.checked_add(cluster / 2)?;
+            let pair = u16::from(*raw.get(at)?) | u16::from(*raw.get(at + 1)?) << 8;
+            u32::from(if cluster % 2 == 0 {
+                pair & 0x0FFF
+            } else {
+                pair >> 4
+            })
+        }
+        _ => {
+            let at = cluster.checked_mul(2)?;
+            u32::from(u16::from_le_bytes([*raw.get(at)?, *raw.get(at + 1)?]))
+        }
+    };
+    let (bad, eoc) = match width {
+        FatWidth::Fat12 => (0x0FF7, 0x0FF8),
+        _ => (0xFFF7, 0xFFF8),
+    };
+    Some(if value == bad {
+        FAT_BAD
+    } else if value >= eoc {
+        0x0FFF_FFFF
+    } else {
+        value
+    })
+}
+
+/// Expand a packed FAT12/16 table into the 32-bit layout the FAT32 code reads.
+fn normalise_legacy_fat(raw: &[u8], width: FatWidth, total_clusters: u64) -> Result<Vec<u8>> {
+    let entries = usize::try_from(total_clusters.saturating_add(2)).context("FAT12/16: size")?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(entries.saturating_mul(4))
+        .context("FAT12/16: cannot reserve the FAT table")?;
+    for cluster in 0..entries {
+        let value =
+            legacy_entry(raw, width, cluster).context("FAT12/16: FAT entry outside the table")?;
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// The FAT as 32-bit little-endian entries, whatever the on-disk width.
+fn read_fat(ctx: &VolumeCtx<'_>, layout: &FatLayout) -> Result<Vec<u8>> {
+    let geom = &layout.geom;
+    let len = usize::try_from(geom.fat_bytes_needed).context("FAT: table too large")?;
+    let raw = ctx
+        .read_vec(geom.fat_offset, len)
+        .with_context(|| format!("FAT: cannot read FAT at byte {}", geom.fat_offset))?;
+    match layout.width {
+        FatWidth::Fat32 => Ok(raw),
+        width => normalise_legacy_fat(&raw, width, geom.total_clusters),
+    }
+}
+
+/// Parse a FAT12 or FAT16 volume (experimental; reached only through
+/// extended detection).
+pub fn parse_legacy(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
+    let layout = parse_geometry_legacy(boot, ctx.offset, ctx.max_len)?;
+    let geom = &layout.geom;
+    let fat = read_fat(ctx, &layout)?;
+    let (free_clusters, bad_clusters, extents) = fat_free_extents(
+        &fat,
+        geom.data_start_byte,
+        geom.total_clusters,
+        geom.cluster_size,
+    )?;
+    let extents = clamp_free_extents(extents, ctx.offset, geom.volume_len);
+    let mut details = fat32_details(geom, bad_clusters);
+    details.insert("fat_width".into(), layout.width.kind().to_string());
+    details.insert(
+        "root_entries".into(),
+        (layout.root_dir_bytes / 32).to_string(),
+    );
+    details.remove("root_cluster");
+    let label = String::from_utf8_lossy(boot.get(0x2b..0x36).unwrap_or(&[]))
+        .trim_end_matches([' ', '\0'])
+        .to_string();
+    Ok(FsInfo {
+        kind: layout.width.kind(),
+        offset: ctx.offset,
+        length: geom.volume_len,
+        bytes_per_sector: geom.bps,
+        sectors_per_cluster: geom.spc,
+        cluster_size: geom.cluster_size,
+        data_start: geom.data_start_byte,
+        total_clusters: geom.total_clusters,
+        free_clusters,
+        free_extents: extents,
+        partition_index: ctx.partition_index,
+        partition_type: ctx.partition_type.clone(),
+        label: Some(label),
+        details,
+        fat_cache: Some(fat.into()),
+    })
+}
+
 fn le16_at(buf: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([
         buf.get(off).copied().unwrap_or(0),
@@ -338,7 +605,7 @@ fn reused_clusters(
     (overwritten, runs)
 }
 
-fn dos_datetime(date: u16, time: u16) -> Option<String> {
+pub(super) fn dos_datetime(date: u16, time: u16) -> Option<String> {
     let year = 1980u32.saturating_add((date >> 9) as u32);
     let month = (date >> 5) & 0x0F;
     let day = date & 0x1F;
@@ -458,7 +725,7 @@ fn short_display_name(raw: &[u8], limit: usize) -> Option<String> {
     sanitize_name(&text, limit)
 }
 
-fn signature_match(head: &[u8]) -> Option<&'static str> {
+pub(super) fn signature_match(head: &[u8]) -> Option<&'static str> {
     FileType::all()
         .into_iter()
         .find(|kind| head.starts_with(kind.header()))
@@ -469,6 +736,15 @@ fn fat32_start(entry: &[u8]) -> u64 {
     let start_high = u64::from(le16_at(entry, 0x14));
     let start_low = u64::from(le16_at(entry, 0x1A));
     (start_high << 16 | start_low) & 0x0FFF_FFFF
+}
+
+/// First cluster of a directory entry. FAT12/16 have no high word: those two
+/// bytes hold an extended-attribute index on some systems, so they are ignored.
+fn dir_start(entry: &[u8], width: FatWidth) -> u64 {
+    match width {
+        FatWidth::Fat32 => fat32_start(entry),
+        _ => u64::from(le16_at(entry, 0x1A)),
+    }
 }
 
 fn fat32_queue_done(
@@ -625,27 +901,155 @@ fn build_fat32_deleted_entry(
     Ok(Some(entry_out))
 }
 
-/// Recover deleted FAT32 directory entries. Bounded in depth, entries and bytes.
+struct DirScan<'a, 'b> {
+    ctx: &'a VolumeCtx<'b>,
+    layout: &'a FatLayout,
+    fat: &'a [u8],
+    limits: &'a MetadataLimits,
+    volume_end: u64,
+}
+
+struct DirState {
+    queue: VecDeque<(u64, usize, bool)>,
+    out: Vec<DeletedEntry>,
+}
+
+/// One block of directory entries: a cluster, or the fixed FAT12/16 root.
+struct DirBlock<'a> {
+    data: &'a [u8],
+    phys: u64,
+    depth: usize,
+}
+
+fn scan_dir_block(
+    scan: &DirScan<'_, '_>,
+    block: &DirBlock<'_>,
+    state: &mut DirState,
+) -> Result<()> {
+    let DirScan {
+        ctx,
+        layout,
+        fat,
+        limits,
+        volume_end,
+    } = *scan;
+    let geom = &layout.geom;
+    let mut lfn_parts: Vec<(u8, Vec<u16>, u8)> = Vec::new();
+    for (entry_index, entry) in block.data.chunks_exact(32).enumerate() {
+        if state.out.len() >= limits.max_entries {
+            break;
+        }
+        let first = entry.first().copied().unwrap_or(0);
+        let attr = entry.get(11).copied().unwrap_or(0);
+        if attr == 0x0F {
+            match parse_fat32_lfn_slot(entry, lfn_parts.len()) {
+                Some(slot) => lfn_parts.push((slot.seq, slot.chars, slot.checksum)),
+                None => lfn_parts.clear(),
+            }
+            continue;
+        }
+
+        let start = dir_start(entry, layout.width);
+        if first != 0xE5 {
+            // Live subdirectories are traversed too: deleted files are
+            // often left inside a directory whose own entry is intact.
+            if attr & 0x10 != 0 && start >= 2 && start < geom.total_clusters.saturating_add(2) {
+                state
+                    .queue
+                    .push_back((start, block.depth.saturating_add(1), false));
+            }
+            lfn_parts.clear();
+            continue;
+        }
+
+        // For a deleted entry byte 0 has been overwritten with 0xE5;
+        // the LFN checksum must be checked against the original name.
+        let short: Vec<u8> = entry.iter().take(11).copied().collect();
+        let is_dir = attr & 0x10 != 0;
+        let size = u64::from(le32_at(entry, 0x1C));
+
+        if is_dir && start >= 2 && start < geom.total_clusters.saturating_add(2) {
+            state
+                .queue
+                .push_back((start, block.depth.saturating_add(1), true));
+            lfn_parts.clear();
+            continue;
+        }
+        if size < limits.min_size || size > limits.max_size || size > limits.max_bytes {
+            lfn_parts.clear();
+            continue;
+        }
+        if start < 2 || start >= geom.total_clusters.saturating_add(2) {
+            lfn_parts.clear();
+            continue;
+        }
+
+        let spec = Fat32DeletedEntryCtx {
+            ctx,
+            geom,
+            fat,
+            limits,
+            volume_end,
+            phys: block.phys,
+            entry_index,
+        };
+        if let Some(mut entry_out) =
+            build_fat32_deleted_entry(&spec, entry, &short, &lfn_parts, start, size)?
+        {
+            entry_out.metadata_source = layout.width.source();
+            state.out.push(entry_out);
+        }
+        lfn_parts.clear();
+    }
+    Ok(())
+}
+
+/// Recover deleted FAT directory entries (FAT12, FAT16 and FAT32). Bounded in
+/// depth, entries and bytes.
 pub fn deleted_entries(
     ctx: &VolumeCtx<'_>,
     boot: &[u8],
     limits: &MetadataLimits,
 ) -> Result<Vec<DeletedEntry>> {
-    let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
+    let layout = layout_for(boot, ctx.offset, ctx.max_len)?;
+    let geom = &layout.geom;
     let fat = match ctx.fat {
         Some(fat) => std::borrow::Cow::Borrowed(fat),
-        None => {
+        None if layout.width == FatWidth::Fat32 => {
             std::borrow::Cow::Owned(ctx.read_vec(geom.fat_offset, geom.fat_bytes_needed as usize)?)
         }
+        None => std::borrow::Cow::Owned(read_fat(ctx, &layout)?),
     };
     let cluster_bytes = usize::try_from(geom.cluster_size).context("FAT32: cluster too large")?;
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
-    let mut out = Vec::new();
-    let mut queue = VecDeque::from([(geom.root_cluster, 0usize, false)]);
+    let scan = DirScan {
+        ctx,
+        layout: &layout,
+        fat: &fat,
+        limits,
+        volume_end,
+    };
+    let mut state = DirState {
+        queue: VecDeque::new(),
+        out: Vec::new(),
+    };
+    if layout.width == FatWidth::Fat32 {
+        state.queue.push_back((geom.root_cluster, 0, false));
+    } else {
+        // FAT12/16: the root directory is a fixed region before the data area.
+        let root_len = usize::try_from(layout.root_dir_bytes).context("FAT12/16: root size")?;
+        let root = ctx.read_vec(layout.root_dir_offset, root_len)?;
+        let block = DirBlock {
+            data: &root,
+            phys: layout.root_dir_offset,
+            depth: 0,
+        };
+        scan_dir_block(&scan, &block, &mut state)?;
+    }
     let mut visited = BTreeSet::new();
 
-    while let Some((cluster, depth, deleted_chain)) = queue.pop_front() {
-        if fat32_queue_done(depth, out.len(), queue.len(), limits) {
+    while let Some((cluster, depth, deleted_chain)) = state.queue.pop_front() {
+        if fat32_queue_done(depth, state.out.len(), state.queue.len(), limits) {
             break;
         }
         if cluster < 2
@@ -658,7 +1062,7 @@ pub fn deleted_entries(
         let mut steps = 0usize;
         loop {
             if steps >= limits.max_depth.saturating_mul(16).max(16)
-                || out.len() >= limits.max_entries
+                || state.out.len() >= limits.max_entries
             {
                 break;
             }
@@ -671,72 +1075,12 @@ pub fn deleted_entries(
                 break;
             }
             let data = ctx.read_vec(phys, cluster_bytes)?;
-            let mut lfn_parts: Vec<(u8, Vec<u16>, u8)> = Vec::new();
-
-            for (entry_index, entry) in data.chunks_exact(32).enumerate() {
-                if out.len() >= limits.max_entries {
-                    break;
-                }
-                let first = entry.first().copied().unwrap_or(0);
-                let attr = entry.get(11).copied().unwrap_or(0);
-                if attr == 0x0F {
-                    match parse_fat32_lfn_slot(entry, lfn_parts.len()) {
-                        Some(slot) => lfn_parts.push((slot.seq, slot.chars, slot.checksum)),
-                        None => lfn_parts.clear(),
-                    }
-                    continue;
-                }
-
-                let start = fat32_start(entry);
-                if first != 0xE5 {
-                    // Live subdirectories are traversed too: deleted files are
-                    // often left inside a directory whose own entry is intact.
-                    if attr & 0x10 != 0
-                        && start >= 2
-                        && start < geom.total_clusters.saturating_add(2)
-                    {
-                        queue.push_back((start, depth.saturating_add(1), false));
-                    }
-                    lfn_parts.clear();
-                    continue;
-                }
-
-                // For a deleted entry byte 0 has been overwritten with 0xE5;
-                // the LFN checksum must be checked against the original name.
-                let short: Vec<u8> = entry.iter().take(11).copied().collect();
-                let is_dir = attr & 0x10 != 0;
-                let size = u64::from(le32_at(entry, 0x1C));
-
-                if is_dir && start >= 2 && start < geom.total_clusters.saturating_add(2) {
-                    queue.push_back((start, depth.saturating_add(1), true));
-                    lfn_parts.clear();
-                    continue;
-                }
-                if size < limits.min_size || size > limits.max_size || size > limits.max_bytes {
-                    lfn_parts.clear();
-                    continue;
-                }
-                if start < 2 || start >= geom.total_clusters.saturating_add(2) {
-                    lfn_parts.clear();
-                    continue;
-                }
-
-                let spec = Fat32DeletedEntryCtx {
-                    ctx,
-                    geom: &geom,
-                    fat: &fat,
-                    limits,
-                    volume_end,
-                    phys,
-                    entry_index,
-                };
-                if let Some(entry_out) =
-                    build_fat32_deleted_entry(&spec, entry, &short, &lfn_parts, start, size)?
-                {
-                    out.push(entry_out);
-                }
-                lfn_parts.clear();
-            }
+            let block = DirBlock {
+                data: &data,
+                phys,
+                depth,
+            };
+            scan_dir_block(&scan, &block, &mut state)?;
 
             let next = fat32_next_cluster(&fat, current, geom.total_clusters, deleted_chain);
             if next < 2 || next >= geom.total_clusters.saturating_add(2) || visited.contains(&next)
@@ -746,7 +1090,7 @@ pub fn deleted_entries(
             current = next;
         }
     }
-    Ok(out)
+    Ok(state.out)
 }
 
 /// A read-only slice source used only by the fuzz harness (never by the CLI).

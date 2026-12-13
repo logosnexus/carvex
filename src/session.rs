@@ -1,0 +1,588 @@
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+//! Save and resume the result of header discovery (`--save-session`,
+//! `--resume`).
+//!
+//! Finding header candidates reads the whole planned image; carving, scoring
+//! and validating them reads only the candidates.  A session keeps the first
+//! stage's answer so a second look at the same image (a different `--min-score`,
+//! `--validate decode`, `--repair`, `--min-size`, ...) starts at the second
+//! stage.
+//!
+//! A session file is read as untrusted input.  It is accepted only when it was
+//! written by the same tool version for the same image and the same discovery
+//! settings, every candidate lies inside the planned extents, and the first
+//! bytes recorded for each candidate are still what the image holds there.
+//! The image fingerprint and those prefixes catch the wrong image or a changed
+//! one; they are a consistency check, not protection against someone who can
+//! rewrite both the session and the image.
+
+use crate::io::{read_exact_at, ImageSource};
+use crate::signatures::FileType;
+use crate::util::{create_private_temp, sha256_hex};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::Path;
+
+/// `format` value of every session file.
+pub const SESSION_FORMAT: &str = "carvex-session";
+/// Layout version of the session file.
+pub const SESSION_VERSION: u32 = 1;
+/// Largest session file that is read.
+const MAX_SESSION_BYTES: u64 = 512 * 1024 * 1024;
+/// Bytes of a candidate's header kept to recognise the image again.
+const PREFIX_LEN: usize = 8;
+/// Block size and counts of the image fingerprint.
+const FINGERPRINT_BLOCK: u64 = 4096;
+const FINGERPRINT_EDGE_BLOCKS: u64 = 16;
+const FINGERPRINT_SPREAD_BLOCKS: u64 = 64;
+
+/// What a run does with a session file.
+#[derive(Debug, Clone, Default)]
+pub struct SessionSpec {
+    /// Write the discovery result here once discovery has completed.
+    pub save: Option<std::path::PathBuf>,
+    /// Skip discovery and carve the candidates saved here.
+    pub resume: Option<std::path::PathBuf>,
+}
+
+/// Everything that decides which header candidates a scan finds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discovery {
+    /// Resolved scan mode.
+    pub mode: String,
+    /// Selected file types, as labels, sorted.
+    pub types: Vec<String>,
+    /// Alignment mode.
+    pub align: String,
+    /// Read chunk size; candidate quotas are assigned per chunk.
+    pub chunk_size: u64,
+    /// Effective candidate limit.
+    pub max_candidates: u64,
+    /// Planned `(offset, length)` extents.
+    pub extents: Vec<(u64, u64)>,
+    /// The volumes alignment refers to.
+    pub volumes: Vec<VolumeKey>,
+}
+
+/// The part of a volume that decides cluster alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeKey {
+    /// First byte of the volume.
+    pub offset: u64,
+    /// Length of the volume.
+    pub length: u64,
+    /// Cluster size.
+    pub cluster_size: u64,
+    /// First byte of cluster number zero (where cluster boundaries start).
+    pub cluster_base: u64,
+}
+
+/// One header candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionCandidate {
+    /// Offset of the header.
+    pub offset: u64,
+    /// End of the planned extent that holds it.
+    pub extent_end: u64,
+    /// Index of that extent in the plan.
+    pub extent_id: usize,
+    /// Detected type.
+    pub kind: FileType,
+}
+
+/// What [`load`] hands back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    /// The candidates to carve, restricted to the requested types.
+    pub candidates: Vec<SessionCandidate>,
+    /// Whether the saved discovery had stopped at its candidate limit.
+    pub candidate_limit_hit: bool,
+}
+
+/// `[offset, extent_end, extent_id, type, header prefix]`.
+type Entry = (u64, u64, usize, String, String);
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    format: String,
+    version: u32,
+    tool_version: String,
+    image_len: u64,
+    fingerprint: String,
+    discovery: Discovery,
+    candidate_limit_hit: bool,
+    candidates: Vec<Entry>,
+}
+
+/// The lowercase name a file type goes by in a session.
+pub fn kind_name(kind: FileType) -> String {
+    kind.label().to_ascii_lowercase()
+}
+
+fn kind_from_name(name: &str) -> Option<FileType> {
+    FileType::all()
+        .into_iter()
+        .find(|kind| kind_name(*kind) == name)
+}
+
+fn hex_prefix(bytes: &[u8]) -> String {
+    crate::util::hex(bytes)
+}
+
+/// Fingerprint of an image: its length and the content of its first and last
+/// 64 KiB plus 64 blocks spread evenly in between.
+pub fn fingerprint(source: &dyn ImageSource, len: u64) -> Result<String> {
+    let blocks = len.div_ceil(FINGERPRINT_BLOCK);
+    let mut offsets: Vec<u64> = (0..FINGERPRINT_EDGE_BLOCKS.min(blocks)).collect();
+    offsets.extend(
+        blocks
+            .saturating_sub(FINGERPRINT_EDGE_BLOCKS)
+            .max(FINGERPRINT_EDGE_BLOCKS)..blocks,
+    );
+    for step in 0..FINGERPRINT_SPREAD_BLOCKS {
+        offsets.push(blocks.saturating_mul(step) / FINGERPRINT_SPREAD_BLOCKS);
+    }
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut material = len.to_le_bytes().to_vec();
+    for block in offsets {
+        let offset = block.saturating_mul(FINGERPRINT_BLOCK);
+        let want = usize::try_from(len.saturating_sub(offset).min(FINGERPRINT_BLOCK))
+            .context("fingerprint block")?;
+        let mut buf = vec![0u8; want];
+        read_exact_at(source, &mut buf, offset).with_context(|| {
+            format!("cannot read the image at offset {offset} for the session fingerprint")
+        })?;
+        material.extend_from_slice(&offset.to_le_bytes());
+        material.extend_from_slice(&buf);
+    }
+    Ok(sha256_hex(&material))
+}
+
+fn read_prefix(source: &dyn ImageSource, offset: u64, image_len: u64) -> Result<String> {
+    let want = usize::try_from(image_len.saturating_sub(offset))
+        .unwrap_or(usize::MAX)
+        .min(PREFIX_LEN);
+    let mut buf = vec![0u8; want];
+    read_exact_at(source, &mut buf, offset)
+        .with_context(|| format!("cannot read the header at offset {offset}"))?;
+    Ok(hex_prefix(&buf))
+}
+
+/// Write a session file atomically.
+pub fn save(
+    path: &Path,
+    source: &dyn ImageSource,
+    image_len: u64,
+    discovery: &Discovery,
+    candidates: &[SessionCandidate],
+    candidate_limit_hit: bool,
+) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create '{}'", parent.display()))?;
+    }
+    let mut entries = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        entries.push((
+            candidate.offset,
+            candidate.extent_end,
+            candidate.extent_id,
+            kind_name(candidate.kind),
+            read_prefix(source, candidate.offset, image_len)?,
+        ));
+    }
+    let session = Session {
+        format: SESSION_FORMAT.to_string(),
+        version: SESSION_VERSION,
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        image_len,
+        fingerprint: fingerprint(source, image_len)?,
+        discovery: discovery.clone(),
+        candidate_limit_hit,
+        candidates: entries,
+    };
+    let (tmp, file) = create_private_temp(path)?;
+    let mut writer = BufWriter::new(file);
+    let written = serde_json::to_writer(&mut writer, &session)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| writer.flush().map_err(anyhow::Error::from))
+        .and_then(|()| writer.get_ref().sync_all().map_err(anyhow::Error::from))
+        .with_context(|| format!("cannot write '{}'", tmp.display()));
+    drop(writer);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
+    }
+    Ok(())
+}
+
+/// Why a saved discovery cannot serve the current one, if it cannot.
+fn compatibility(saved: &Discovery, current: &Discovery, limit_hit: bool) -> Result<()> {
+    ensure!(
+        saved.mode == current.mode,
+        "it was made in mode '{}', this run uses '{}'",
+        saved.mode,
+        current.mode
+    );
+    ensure!(
+        saved.align == current.align,
+        "it used alignment '{}', this run uses '{}'",
+        saved.align,
+        current.align
+    );
+    ensure!(
+        saved.chunk_size == current.chunk_size,
+        "it used a read chunk of {} bytes, this run uses {}",
+        saved.chunk_size,
+        current.chunk_size
+    );
+    ensure!(
+        saved.extents == current.extents,
+        "the scanned extents differ (a different mode, volume or partition)"
+    );
+    ensure!(saved.volumes == current.volumes, "the volumes differ");
+    let subset = current.types.iter().all(|t| saved.types.contains(t));
+    ensure!(
+        subset,
+        "it did not search for every requested type (it has {:?}, this run asks for {:?})",
+        saved.types,
+        current.types
+    );
+    if saved.types != current.types || saved.max_candidates != current.max_candidates {
+        ensure!(
+            !limit_hit,
+            "it stopped at its candidate limit, so only the exact same types and limit reproduce a fresh scan"
+        );
+    }
+    Ok(())
+}
+
+/// Read and validate a session file for the current scan.
+pub fn load(
+    path: &Path,
+    source: &dyn ImageSource,
+    image_len: u64,
+    current: &Discovery,
+) -> Result<Loaded> {
+    let file =
+        File::open(path).with_context(|| format!("cannot open session '{}'", path.display()))?;
+    let size = file.metadata().map_or(0, |m| m.len());
+    ensure!(
+        size <= MAX_SESSION_BYTES,
+        "session '{}' is {size} bytes; the limit is {MAX_SESSION_BYTES}",
+        path.display()
+    );
+    let session: Session = serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES)))
+        .with_context(|| format!("'{}' is not a CarveX session", path.display()))?;
+    let refuse = |reason: String| -> anyhow::Error {
+        anyhow::anyhow!("cannot resume from '{}': {reason}", path.display())
+    };
+    if session.format != SESSION_FORMAT || session.version != SESSION_VERSION {
+        return Err(refuse(format!(
+            "unsupported session format '{}' version {}",
+            session.format, session.version
+        )));
+    }
+    if session.tool_version != env!("CARGO_PKG_VERSION") {
+        return Err(refuse(format!(
+            "it was written by CarveX {}, this is {} (discovery rules may differ)",
+            session.tool_version,
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
+    if session.image_len != image_len {
+        return Err(refuse(format!(
+            "it is for an image of {} bytes, this one has {image_len}",
+            session.image_len
+        )));
+    }
+    if session.fingerprint != fingerprint(source, image_len)? {
+        return Err(refuse(
+            "the image content no longer matches its fingerprint".into(),
+        ));
+    }
+    compatibility(&session.discovery, current, session.candidate_limit_hit)
+        .map_err(|reason| refuse(reason.to_string()))?;
+    if u64::try_from(session.candidates.len()).unwrap_or(u64::MAX)
+        > session.discovery.max_candidates
+    {
+        return Err(refuse("it lists more candidates than its own limit".into()));
+    }
+    let mut candidates = Vec::with_capacity(session.candidates.len());
+    for (offset, extent_end, extent_id, kind, prefix) in &session.candidates {
+        let kind =
+            kind_from_name(kind).ok_or_else(|| refuse(format!("unknown file type '{kind}'")))?;
+        if !current.types.contains(&kind_name(kind)) {
+            continue;
+        }
+        let extent = current.extents.get(*extent_id).ok_or_else(|| {
+            refuse(format!(
+                "candidate at {offset} names extent {extent_id}, which does not exist"
+            ))
+        })?;
+        let end = extent.0.saturating_add(extent.1);
+        if *offset < extent.0 || *offset >= end || *extent_end != end || *offset >= image_len {
+            return Err(refuse(format!(
+                "candidate at {offset} does not lie inside planned extent {extent_id}"
+            )));
+        }
+        if read_prefix(source, *offset, image_len)? != *prefix {
+            return Err(refuse(format!(
+                "the bytes at {offset} are not what the session recorded"
+            )));
+        }
+        candidates.push(SessionCandidate {
+            offset: *offset,
+            extent_end: *extent_end,
+            extent_id: *extent_id,
+            kind,
+        });
+    }
+    if candidates.is_empty() && !session.candidates.is_empty() {
+        bail!(
+            "cannot resume from '{}': none of its candidates is of a requested type",
+            path.display()
+        );
+    }
+    Ok(Loaded {
+        candidates,
+        candidate_limit_hit: session.candidate_limit_hit,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    struct Mem(Vec<u8>);
+
+    impl ImageSource for Mem {
+        fn len(&self) -> u64 {
+            u64::try_from(self.0.len()).unwrap()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = usize::try_from(offset).unwrap().min(self.0.len());
+            let n = buf.len().min(self.0.len() - start);
+            buf[..n].copy_from_slice(&self.0[start..start + n]);
+            Ok(n)
+        }
+    }
+
+    /// 4 MiB: large enough that some blocks are not part of the fingerprint.
+    const LEN: usize = 4 * 1024 * 1024;
+    /// A header in block 21, which no fingerprint sample covers.
+    const SECOND: usize = 21 * 4096;
+
+    fn len() -> u64 {
+        u64::try_from(LEN).unwrap()
+    }
+
+    fn image() -> Mem {
+        let mut data: Vec<u8> = (0..LEN).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        data[4096..4100].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        data[SECOND..SECOND + 4].copy_from_slice(&[0x89, b'P', b'N', b'G']);
+        Mem(data)
+    }
+
+    fn discovery(types: &[&str]) -> Discovery {
+        Discovery {
+            mode: "raw".into(),
+            types: types.iter().map(|t| (*t).to_string()).collect(),
+            align: "None".into(),
+            chunk_size: 65_536,
+            max_candidates: 1000,
+            extents: vec![(0, len())],
+            volumes: Vec::new(),
+        }
+    }
+
+    fn candidates() -> Vec<SessionCandidate> {
+        vec![
+            SessionCandidate {
+                offset: 4096,
+                extent_end: len(),
+                extent_id: 0,
+                kind: FileType::Jpeg,
+            },
+            SessionCandidate {
+                offset: u64::try_from(SECOND).unwrap(),
+                extent_end: len(),
+                extent_id: 0,
+                kind: FileType::Png,
+            },
+        ]
+    }
+
+    fn saved(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("s.json");
+        save(
+            &path,
+            &image(),
+            len(),
+            &discovery(&["jpeg", "png"]),
+            &candidates(),
+            false,
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn a_saved_session_loads_back_identically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path());
+        let loaded = load(&path, &image(), len(), &discovery(&["jpeg", "png"])).unwrap();
+        assert_eq!(loaded.candidates, candidates());
+        assert!(!loaded.candidate_limit_hit);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temporary file stays"
+        );
+    }
+
+    #[test]
+    fn a_subset_of_the_types_keeps_only_those() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path());
+        let loaded = load(&path, &image(), len(), &discovery(&["png"])).unwrap();
+        assert_eq!(loaded.candidates, candidates()[1..]);
+        assert!(load(&path, &image(), len(), &discovery(&["pdf"])).is_err());
+    }
+
+    #[test]
+    fn a_different_image_or_discovery_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path());
+        let ok = discovery(&["jpeg", "png"]);
+        // Same length, different content in a sampled block.
+        let mut other = image();
+        other.0[0] ^= 1;
+        let error = load(&path, &other, len(), &ok).unwrap_err().to_string();
+        assert!(error.contains("fingerprint"), "{error}");
+        // A candidate's header changed in a block the fingerprint does not
+        // sample: the per-candidate prefix still notices.
+        let mut moved = image();
+        moved.0[SECOND + 1] = b'X';
+        let error = load(&path, &moved, len(), &ok).unwrap_err().to_string();
+        assert!(error.contains(&SECOND.to_string()), "{error}");
+        // Other length.
+        assert!(load(&path, &image(), len() - 1, &ok).is_err());
+        for change in [
+            Discovery {
+                mode: "unallocated".into(),
+                ..ok.clone()
+            },
+            Discovery {
+                align: "Cluster".into(),
+                ..ok.clone()
+            },
+            Discovery {
+                chunk_size: 1 << 20,
+                ..ok.clone()
+            },
+            Discovery {
+                extents: vec![(0, len() / 2)],
+                ..ok.clone()
+            },
+            Discovery {
+                volumes: vec![VolumeKey {
+                    offset: 0,
+                    length: 4096,
+                    cluster_size: 512,
+                    cluster_base: 0,
+                }],
+                ..ok.clone()
+            },
+        ] {
+            assert!(load(&path, &image(), len(), &change).is_err(), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_hit_its_limit_only_serves_the_identical_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("limit.json");
+        save(
+            &path,
+            &image(),
+            len(),
+            &discovery(&["jpeg", "png"]),
+            &candidates(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            load(&path, &image(), len(), &discovery(&["jpeg", "png"]))
+                .unwrap()
+                .candidate_limit_hit
+        );
+        assert!(load(&path, &image(), len(), &discovery(&["png"])).is_err());
+        let wider = Discovery {
+            max_candidates: 5000,
+            ..discovery(&["jpeg", "png"])
+        };
+        assert!(load(&path, &image(), len(), &wider).is_err());
+    }
+
+    #[test]
+    fn tampered_files_are_refused_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path());
+        let ok = discovery(&["jpeg", "png"]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let edit = |from: &str, to: &str| {
+            let broken = dir.path().join("broken.json");
+            std::fs::write(&broken, text.replacen(from, to, 1)).unwrap();
+            load(&broken, &image(), len(), &ok)
+        };
+        let end = len();
+        let at = |offset: u64, end: u64, id: usize| format!("{offset},{end},{id}");
+        assert!(
+            edit(&at(4096, end, 0), &at(4096, end + 1, 0)).is_err(),
+            "extent end must match the plan"
+        );
+        assert!(
+            edit(&at(4096, end, 0), &at(4096, end, 7)).is_err(),
+            "extent id out of range"
+        );
+        assert!(
+            edit(&at(4096, end, 0), &at(99_999_999, end, 0)).is_err(),
+            "offset outside the image"
+        );
+        assert!(edit("\"jpeg\"", "\"gif\"").is_err(), "unknown type");
+        assert!(edit("\"version\":1", "\"version\":2").is_err());
+        assert!(edit(env!("CARGO_PKG_VERSION"), "0.0.0").is_err());
+        assert!(edit("carvex-session", "other").is_err());
+        let garbage = dir.path().join("garbage.json");
+        std::fs::write(&garbage, b"{\"format\": 1").unwrap();
+        assert!(load(&garbage, &image(), len(), &ok).is_err());
+        assert!(load(&dir.path().join("missing.json"), &image(), len(), &ok).is_err());
+    }
+
+    #[test]
+    fn the_fingerprint_covers_both_ends_and_the_middle() {
+        let base = fingerprint(&image(), len()).unwrap();
+        // First block, a block in the first 64 KiB, the last byte, and a block
+        // on the spread grid (every 16th block of 1024) all matter.
+        for at in [0usize, 65_535, 16 * 4096 + 5, 32 * 4096, LEN - 1] {
+            let mut changed = image();
+            changed.0[at] ^= 0xFF;
+            assert_ne!(base, fingerprint(&changed, len()).unwrap(), "byte {at}");
+        }
+        // A block that is neither at an edge nor on the grid is not sampled.
+        let mut between = image();
+        between.0[21 * 4096 + 100] ^= 0xFF;
+        assert_eq!(base, fingerprint(&between, len()).unwrap());
+        assert_ne!(base, fingerprint(&image(), len() - 1).unwrap());
+    }
+}

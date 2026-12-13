@@ -170,6 +170,9 @@ struct PolicySource {
     inner: Box<dyn ImageSource>,
     policy: OnReadError,
     regions: RegionLog,
+    /// Extra attempts for a sector that failed to read (D-132); 0 for `scan`
+    /// and `info`, which keep the single sector retry.
+    retries: u32,
 }
 
 impl PolicySource {
@@ -178,7 +181,20 @@ impl PolicySource {
             inner,
             policy,
             regions,
+            retries: 0,
         }
+    }
+
+    fn with_retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
+    }
+
+    /// Read one sector-sized range, trying again up to `retries` more times.
+    /// Only a complete read counts; the buffer holds the last attempt.
+    fn read_sector(&self, offset: u64, buf: &mut [u8]) -> bool {
+        let want = buf.len();
+        (0..=self.retries).any(|_| matches!(self.inner.read_at(offset, buf), Ok(n) if n == want))
     }
 
     fn handle_error(&self, offset: u64, buf: &mut [u8], error: &io::Error) -> io::Result<usize> {
@@ -207,8 +223,7 @@ impl PolicySource {
             let tmp = sector.get_mut(..want).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "read-error sector slice")
             })?;
-            let ok = matches!(self.inner.read_at(lo, tmp), Ok(n) if n == want);
-            if ok {
+            if self.read_sector(lo, tmp) {
                 let from = (lo - offset) as usize;
                 let end = from.checked_add(want).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "read-error range")
@@ -531,17 +546,40 @@ pub fn open_image_with_options(
     format: InputFormat,
     options: &OpenOptions,
 ) -> Result<OpenedImage> {
+    open_guarded(path, format, options, 0)
+}
+
+/// Like [`open_image_with_options`], and a raw, split, VHD or VMDK source
+/// tries a sector that fails to read up to `read_retries` more times before it
+/// is zero-filled and recorded (`carvex image --retries`, D-132). An E01 chunk
+/// that fails its checksum is deterministic and is not retried.
+pub fn open_image_with_read_retries(
+    path: &Path,
+    format: InputFormat,
+    options: &OpenOptions,
+    read_retries: u32,
+) -> Result<OpenedImage> {
+    open_guarded(path, format, options, read_retries)
+}
+
+fn open_guarded(
+    path: &Path,
+    format: InputFormat,
+    options: &OpenOptions,
+    read_retries: u32,
+) -> Result<OpenedImage> {
     // A malformed container must produce a typed error, never an unwind that
     // escapes the CLI. The closure is unwind-safe by construction: it only
     // builds owned values and returns them after all parsers have finished.
-    catch_unwind(AssertUnwindSafe(|| open_image_inner(path, format, options))).map_err(
-        |payload| {
-            anyhow!(
-                "image parser panicked: {}",
-                parser_panic_message(payload.as_ref())
-            )
-        },
-    )?
+    catch_unwind(AssertUnwindSafe(|| {
+        open_image_inner(path, format, options, read_retries)
+    }))
+    .map_err(|payload| {
+        anyhow!(
+            "image parser panicked: {}",
+            parser_panic_message(payload.as_ref())
+        )
+    })?
 }
 
 /// Describe a missing split segment before the first gap (H-36).
@@ -573,6 +611,7 @@ fn open_image_inner(
     path: &Path,
     format: InputFormat,
     options: &OpenOptions,
+    read_retries: u32,
 ) -> Result<OpenedImage> {
     if TEST_PANIC_IN_OPEN.load(Ordering::SeqCst) {
         panic!("test-only panic injected in image open");
@@ -600,11 +639,10 @@ fn open_image_inner(
     let (source, len, paths): (Box<dyn ImageSource>, u64, Vec<PathBuf>) = match chosen {
         InputFormat::Auto => unreachable!("auto was resolved above"),
         InputFormat::Raw => (
-            Box::new(PolicySource::new(
-                Box::new(probe),
-                options.on_read_error,
-                Arc::clone(&regions),
-            )),
+            Box::new(
+                PolicySource::new(Box::new(probe), options.on_read_error, Arc::clone(&regions))
+                    .with_retries(read_retries),
+            ),
             len,
             vec![path.to_path_buf()],
         ),
@@ -616,11 +654,10 @@ fn open_image_inner(
             let len = image.len();
             let paths = image.source_paths();
             (
-                Box::new(PolicySource::new(
-                    Box::new(image),
-                    options.on_read_error,
-                    Arc::clone(&regions),
-                )),
+                Box::new(
+                    PolicySource::new(Box::new(image), options.on_read_error, Arc::clone(&regions))
+                        .with_retries(read_retries),
+                ),
                 len,
                 paths,
             )
@@ -643,11 +680,10 @@ fn open_image_inner(
             let len = image.len();
             let paths = image.source_paths();
             (
-                Box::new(PolicySource::new(
-                    Box::new(image),
-                    options.on_read_error,
-                    Arc::clone(&regions),
-                )),
+                Box::new(
+                    PolicySource::new(Box::new(image), options.on_read_error, Arc::clone(&regions))
+                        .with_retries(read_retries),
+                ),
                 len,
                 paths,
             )
@@ -657,11 +693,10 @@ fn open_image_inner(
             let len = image.len();
             let paths = image.source_paths();
             (
-                Box::new(PolicySource::new(
-                    Box::new(image),
-                    options.on_read_error,
-                    Arc::clone(&regions),
-                )),
+                Box::new(
+                    PolicySource::new(Box::new(image), options.on_read_error, Arc::clone(&regions))
+                        .with_retries(read_retries),
+                ),
                 len,
                 paths,
             )
@@ -955,6 +990,72 @@ mod tests {
         assert_eq!(regions[2].reason, "overflow");
         assert_eq!(regions[3].offset, 0);
         assert_eq!(regions[3].reason, "overflow");
+    }
+
+    /// A source whose first `failures` reads of the sector at `fail_at` fail,
+    /// then work: the initial read counts, so `failures = 2` makes the
+    /// sector re-read fail once as well.
+    struct FlakySource {
+        data: Vec<u8>,
+        fail_at: u64,
+        failures: std::sync::atomic::AtomicU32,
+    }
+
+    impl ImageSource for FlakySource {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            use std::sync::atomic::Ordering;
+            if (offset..offset + buf.len() as u64).contains(&self.fail_at)
+                && self.failures.load(Ordering::SeqCst) > 0
+            {
+                self.failures.fetch_sub(1, Ordering::SeqCst);
+                return Err(io::Error::other("mock transient failure"));
+            }
+            let start = usize::try_from(offset).unwrap();
+            let n = buf.len().min(self.data.len().saturating_sub(start));
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+    }
+
+    /// D-132: `--retries` gives a failing sector more attempts before it is
+    /// zero-filled; with none, scan's single sector retry is unchanged.
+    #[test]
+    fn read_retries_give_a_flaky_sector_more_chances() {
+        let sector = READ_ERROR_SECTOR;
+        let read = |failures: u32, retries: u32| {
+            let regions: RegionLog = Arc::new(Mutex::new(Vec::new()));
+            let source = PolicySource::new(
+                Box::new(FlakySource {
+                    data: vec![0xA5; usize::try_from(sector).unwrap() * 3],
+                    fail_at: sector * 2,
+                    failures: std::sync::atomic::AtomicU32::new(failures),
+                }),
+                OnReadError::ZeroFill,
+                Arc::clone(&regions),
+            )
+            .with_retries(retries);
+            let mut buf = vec![1u8; usize::try_from(sector).unwrap()];
+            assert_eq!(source.read_at(sector * 2, &mut buf).unwrap(), buf.len());
+            let logged = regions.lock().unwrap().len();
+            (
+                buf.iter().all(|b| *b == 0xA5),
+                buf.iter().all(|b| *b == 0),
+                logged,
+            )
+        };
+        // One failure: the existing sector re-read already recovers it.
+        assert_eq!(read(1, 0), (true, false, 0));
+        // Two failures: the re-read fails too. No retries zero-fills it ...
+        assert_eq!(read(2, 0), (false, true, 1));
+        // ... one retry recovers it ...
+        assert_eq!(read(2, 1), (true, false, 0));
+        // ... and three failures need two retries.
+        assert_eq!(read(3, 1), (false, true, 1));
+        assert_eq!(read(3, 2), (true, false, 0));
     }
 
     #[test]

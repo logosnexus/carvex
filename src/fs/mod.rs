@@ -4,6 +4,9 @@
 //! and return the free extents reported by the FAT or NTFS `$Bitmap`.
 
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+/// Backup boot sectors, used only by extended detection.
+mod backup;
+pub mod exfat;
 /// FAT12/16/32 volume parsing and free-space extent enumeration.
 pub mod fat32;
 /// NTFS volume parsing and free-space cluster run enumeration.
@@ -89,6 +92,22 @@ impl DeletedEntry {
             unsupported: false,
             allocation_unknown: false,
         }
+    }
+
+    /// True for the FAT-family directory-entry sources (FAT12, FAT16, FAT32).
+    #[must_use]
+    pub fn is_fat_source(&self) -> bool {
+        matches!(
+            self.metadata_source,
+            "fat32_dir_entry" | "fat16_dir_entry" | "fat12_dir_entry"
+        )
+    }
+
+    /// True when the contiguity of the clusters is an assumption, not a fact:
+    /// FAT deletes the chain, and an `exFAT` file without `NoFatChain` loses it too.
+    #[must_use]
+    pub fn contiguity_assumed(&self) -> bool {
+        self.is_fat_source() || self.notes.iter().any(|n| n == exfat::NOTE_CHAIN_ASSUMED)
     }
 
     /// Sum of all piece lengths.
@@ -211,11 +230,37 @@ pub struct DeletedEntries {
     pub scan: MetadataScanStats,
 }
 
+/// Key in [`FsInfo::details`] that records a volume was detected with
+/// [`DetectOptions::extended`]; the metadata pass then uses the experimental
+/// recovery extensions for it too.
+pub const EXTENDED_MARKER: &str = "extended_recovery";
+
 /// Dispatch metadata recovery for a selected volume.
 pub fn deleted_entries(ctx: &VolumeCtx<'_>, limits: &MetadataLimits) -> Result<DeletedEntries> {
-    let boot = ctx.read_vec(ctx.offset, 512)?;
+    deleted_entries_with(ctx, limits, false)
+}
+
+/// [`deleted_entries`] with the experimental extensions switched on by `extended`.
+pub fn deleted_entries_with(
+    ctx: &VolumeCtx<'_>,
+    limits: &MetadataLimits,
+    extended: bool,
+) -> Result<DeletedEntries> {
+    let mut boot = ctx.read_vec(ctx.offset, 512)?;
+    if !backup::boot_is_recognised(&boot) {
+        // A volume found through its backup boot sector keeps a damaged
+        // primary one; read the metadata through the same backup.
+        if let Some(found) = backup::find_backup_boot(ctx.source, ctx.offset, ctx.max_len) {
+            boot = found.boot;
+        }
+    }
     if boot.get(3..7) == Some(b"NTFS") {
-        ntfs::deleted_entries(ctx, &boot, limits)
+        ntfs::deleted_entries_with(ctx, &boot, limits, extended)
+    } else if exfat::looks_like_exfat(&boot) {
+        exfat::deleted_entries(ctx, &boot, limits).map(|entries| DeletedEntries {
+            entries,
+            scan: MetadataScanStats::default(),
+        })
     } else {
         fat32::deleted_entries(ctx, &boot, limits).map(|entries| DeletedEntries {
             entries,
@@ -232,6 +277,13 @@ pub enum FsKind {
     Fat32,
     /// The `Ntfs` variant of `FsKind`.
     Ntfs,
+    /// FAT with 12-bit entries (extended detection only).
+    Fat12,
+    /// FAT with 16-bit entries (extended detection only).
+    Fat16,
+    /// `exFAT` (extended detection only).
+    #[serde(rename = "exfat")]
+    ExFat,
 }
 
 impl std::fmt::Display for FsKind {
@@ -239,6 +291,9 @@ impl std::fmt::Display for FsKind {
         match self {
             FsKind::Fat32 => write!(f, "FAT32"),
             FsKind::Ntfs => write!(f, "NTFS"),
+            FsKind::Fat12 => write!(f, "FAT12"),
+            FsKind::Fat16 => write!(f, "FAT16"),
+            FsKind::ExFat => write!(f, "exFAT"),
         }
     }
 }
@@ -879,6 +934,29 @@ impl VolumeCtx<'_> {
     }
 }
 
+/// Probe one offset, falling back to the backup boot sector when `opts.extended`
+/// is set and the primary one identifies nothing.
+fn probe_or_backup(
+    source: &dyn ImageSource,
+    at: (u64, u64, u64),
+    identity: (Option<usize>, Option<String>),
+    opts: DetectOptions,
+) -> Result<Option<FsInfo>> {
+    let (offset, image_len, volume_len) = at;
+    let found = probe_with(
+        source,
+        offset,
+        image_len,
+        identity.0,
+        identity.1.clone(),
+        opts,
+    )?;
+    if found.is_none() && opts.extended {
+        return probe_backup(source, offset, volume_len, image_len, identity);
+    }
+    Ok(found)
+}
+
 /// Detect a supported filesystem.
 ///
 /// `--offset` overrides partition parsing; `--partition` selects a 1-based MBR
@@ -891,24 +969,42 @@ pub fn detect(
     forced_offset: Option<u64>,
     wanted_partition: Option<usize>,
 ) -> Result<FsInfo> {
+    detect_with(
+        source,
+        len,
+        forced_offset,
+        wanted_partition,
+        DetectOptions::default(),
+    )
+}
+
+/// [`detect`] with optional detection features.
+pub fn detect_with(
+    source: &dyn ImageSource,
+    len: u64,
+    forced_offset: Option<u64>,
+    wanted_partition: Option<usize>,
+    opts: DetectOptions,
+) -> Result<FsInfo> {
+    let supported = opts.supported();
     if let Some(off) = forced_offset {
         if off >= len {
             bail!("volume offset {off} is outside the image ({len} bytes)");
         }
-        let fs = probe(source, off, len, None, None)?
-            .with_context(|| format!("no supported FAT32/NTFS volume at offset {off}"))?;
+        let fs = probe_or_backup(source, (off, len, len - off), (None, None), opts)?
+            .with_context(|| format!("no supported {supported} volume at offset {off}"))?;
         return Ok(fs);
     }
 
     // Superfloppy / directly formatted volume image.
-    if let Ok(Some(mut fs)) = probe(source, 0, len, None, None) {
+    if let Ok(Some(mut fs)) = probe_or_backup(source, (0, len, len), (None, None), opts) {
         fs.partition_index = None;
         return Ok(fs);
     }
 
     let parts = read_partition_table(source, len)?;
     if parts.is_empty() {
-        bail!("no FAT32/NTFS filesystem found at offset 0 and no usable MBR/GPT partition table");
+        bail!("no {supported} filesystem found at offset 0 and no usable MBR/GPT partition table");
     }
 
     if let Some(want) = wanted_partition {
@@ -923,16 +1019,15 @@ pub fn detect(
             )
         })?;
         let offset = p.byte_offset(512);
-        let fs = probe(
+        let fs = probe_or_backup(
             source,
-            offset,
-            len,
-            Some(p.index),
-            Some(p.type_name.clone()),
+            (offset, len, p.byte_len(512)),
+            (Some(p.index), Some(p.type_name.clone())),
+            opts,
         )?
         .with_context(|| {
             format!(
-                "partition {} (type {}, offset {}) is not a supported FAT32/NTFS volume",
+                "partition {} (type {}, offset {}) is not a supported {supported} volume",
                 p.index, p.type_name, offset
             )
         })?;
@@ -942,12 +1037,11 @@ pub fn detect(
     let mut candidates: Vec<FsInfo> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     for p in &parts {
-        match probe(
+        match probe_or_backup(
             source,
-            p.byte_offset(512),
-            len,
-            Some(p.index),
-            Some(p.type_name.clone()),
+            (p.byte_offset(512), len, p.byte_len(512)),
+            (Some(p.index), Some(p.type_name.clone())),
+            opts,
         ) {
             Ok(Some(fs)) => candidates.push(fs),
             Ok(None) => {}
@@ -958,7 +1052,7 @@ pub fn detect(
     if let Some(fs) = candidates.into_iter().next() {
         return Ok(fs);
     }
-    let mut msg = String::from("no FAT32/NTFS filesystem found in the partition table");
+    let mut msg = format!("no {supported} filesystem found in the partition table");
     if !errors.is_empty() {
         msg.push_str(":\n  - ");
         msg.push_str(&errors.join("\n  - "));
@@ -977,8 +1071,25 @@ pub fn detect_guarded(
     forced_offset: Option<u64>,
     wanted_partition: Option<usize>,
 ) -> Result<FsInfo> {
+    detect_guarded_with(
+        source,
+        len,
+        forced_offset,
+        wanted_partition,
+        DetectOptions::default(),
+    )
+}
+
+/// [`detect_guarded`] with optional detection features.
+pub fn detect_guarded_with(
+    source: &dyn ImageSource,
+    len: u64,
+    forced_offset: Option<u64>,
+    wanted_partition: Option<usize>,
+    opts: DetectOptions,
+) -> Result<FsInfo> {
     match catch_unwind(AssertUnwindSafe(|| {
-        detect(source, len, forced_offset, wanted_partition)
+        detect_with(source, len, forced_offset, wanted_partition, opts)
     })) {
         Ok(result) => result,
         Err(_) => bail!(
@@ -995,10 +1106,19 @@ pub fn detect_guarded(
 /// this returns the full picture so callers can warn about everything they do
 /// not scan and report it in `regions[]`.
 pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
+    detect_all_with(source, len, DetectOptions::default())
+}
+
+/// [`detect_all`] with optional detection features.
+pub fn detect_all_with(
+    source: &dyn ImageSource,
+    len: u64,
+    opts: DetectOptions,
+) -> Result<VolumeSet> {
     // Superfloppy / directly formatted volume image: the whole image is one
     // volume and there is no partition structure to report (same precedence
     // as `detect`).
-    if let Ok(Some(mut fs)) = probe(source, 0, len, None, None) {
+    if let Ok(Some(mut fs)) = probe_or_backup(source, (0, len, len), (None, None), opts) {
         fs.partition_index = None;
         return Ok(VolumeSet {
             volumes: vec![fs],
@@ -1013,19 +1133,21 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
 
     let parts = read_partition_table(source, len)?;
     if parts.is_empty() {
-        bail!("no FAT32/NTFS filesystem found at offset 0 and no usable MBR/GPT partition table");
+        bail!(
+            "no {} filesystem found at offset 0 and no usable MBR/GPT partition table",
+            opts.supported()
+        );
     }
 
     let mut volumes = Vec::new();
     let mut unsupported = Vec::new();
     let mut errors = Vec::new();
     for p in &parts {
-        match probe(
+        match probe_or_backup(
             source,
-            p.byte_offset(512),
-            len,
-            Some(p.index),
-            Some(p.type_name.clone()),
+            (p.byte_offset(512), len, p.byte_len(512)),
+            (Some(p.index), Some(p.type_name.clone())),
+            opts,
         ) {
             Ok(Some(fs)) => volumes.push(fs),
             Ok(None) => unsupported.push(p.clone()),
@@ -1053,7 +1175,16 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
 
 /// [`detect_all`] with panics from malformed metadata converted to errors.
 pub fn detect_all_guarded(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
-    match catch_unwind(AssertUnwindSafe(|| detect_all(source, len))) {
+    detect_all_guarded_with(source, len, DetectOptions::default())
+}
+
+/// [`detect_all_guarded`] with optional detection features.
+pub fn detect_all_guarded_with(
+    source: &dyn ImageSource,
+    len: u64,
+    opts: DetectOptions,
+) -> Result<VolumeSet> {
+    match catch_unwind(AssertUnwindSafe(|| detect_all_with(source, len, opts))) {
         Ok(result) => result,
         Err(_) => bail!(
             "filesystem parser panicked on malformed metadata; \
@@ -1157,6 +1288,27 @@ fn gap_regions(parts: &[Partition], len: u64) -> Vec<Extent> {
     gaps
 }
 
+/// Optional detection features.
+///
+/// The default reproduces the historical FAT32/NTFS-only behaviour exactly;
+/// every extension is opt-in so a default scan's output cannot change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DetectOptions {
+    /// Also recognise FAT12, FAT16 and `exFAT` volumes, and fall back to a
+    /// backup boot sector when the primary one is unusable.
+    pub extended: bool,
+}
+
+impl DetectOptions {
+    fn supported(self) -> &'static str {
+        if self.extended {
+            "FAT12/16/32, exFAT or NTFS"
+        } else {
+            "FAT32/NTFS"
+        }
+    }
+}
+
 /// Probe one absolute offset. Returns `Ok(None)` if the sector is not FAT32/NTFS.
 pub fn probe(
     source: &dyn ImageSource,
@@ -1164,6 +1316,47 @@ pub fn probe(
     image_len: u64,
     partition_index: Option<usize>,
     partition_type: Option<String>,
+) -> Result<Option<FsInfo>> {
+    probe_with(
+        source,
+        offset,
+        image_len,
+        partition_index,
+        partition_type,
+        DetectOptions::default(),
+    )
+}
+
+/// [`probe`] with optional detection features.
+pub fn probe_with(
+    source: &dyn ImageSource,
+    offset: u64,
+    image_len: u64,
+    partition_index: Option<usize>,
+    partition_type: Option<String>,
+    opts: DetectOptions,
+) -> Result<Option<FsInfo>> {
+    let mut found = probe_inner(
+        source,
+        offset,
+        image_len,
+        partition_index,
+        partition_type,
+        opts,
+    )?;
+    if let (Some(fs), true) = (found.as_mut(), opts.extended) {
+        fs.details.insert(EXTENDED_MARKER.into(), "on".into());
+    }
+    Ok(found)
+}
+
+fn probe_inner(
+    source: &dyn ImageSource,
+    offset: u64,
+    image_len: u64,
+    partition_index: Option<usize>,
+    partition_type: Option<String>,
+    opts: DetectOptions,
 ) -> Result<Option<FsInfo>> {
     if offset.saturating_add(512) > image_len {
         return Ok(None);
@@ -1186,7 +1379,35 @@ pub fn probe(
         return Ok(Some(fs));
     }
 
-    let is_fat32 = boot.get(510..512) == Some(&[0x55, 0xAA])
+    let is_fat32 = looks_like_fat32(&boot);
+    if is_fat32 {
+        let fs = fat32::parse(&ctx, &boot).with_context(|| {
+            format!("FAT32 boot sector at byte {offset} but metadata unreadable")
+        })?;
+        return Ok(Some(fs));
+    }
+
+    if opts.extended {
+        if exfat::looks_like_exfat(&boot) {
+            let fs = exfat::parse(&ctx, &boot).with_context(|| {
+                format!("exFAT boot sector at byte {offset} but metadata unreadable")
+            })?;
+            return Ok(Some(fs));
+        }
+        if fat32::looks_like_legacy_fat(&boot) {
+            let fs = fat32::parse_legacy(&ctx, &boot).with_context(|| {
+                format!("FAT12/16 boot sector at byte {offset} but metadata unreadable")
+            })?;
+            return Ok(Some(fs));
+        }
+    }
+
+    Ok(None)
+}
+
+/// The historical FAT32 boot-sector test, shared with backup-sector probing.
+pub(crate) fn looks_like_fat32(boot: &[u8]) -> bool {
+    boot.get(510..512) == Some(&[0x55, 0xAA])
         && (boot.get(0x52..0x57) == Some(b"FAT32")
             || (boot.get(0x0b..0x0d) != Some(&[0, 0])
                 && boot.get(0x10).copied().unwrap_or(0) != 0
@@ -1203,15 +1424,49 @@ pub fn probe(
                     boot.get(0x25).copied().unwrap_or(0),
                     boot.get(0x26).copied().unwrap_or(0),
                     boot.get(0x27).copied().unwrap_or(0),
-                ]) > 0));
-    if is_fat32 {
-        let fs = fat32::parse(&ctx, &boot).with_context(|| {
-            format!("FAT32 boot sector at byte {offset} but metadata unreadable")
-        })?;
-        return Ok(Some(fs));
-    }
+                ]) > 0))
+}
 
-    Ok(None)
+/// Probe a volume whose primary boot sector is unusable through its backup
+/// boot sector. Extended detection only; `volume_len` is the partition (or
+/// remaining image) length.
+pub fn probe_backup(
+    source: &dyn ImageSource,
+    offset: u64,
+    volume_len: u64,
+    image_len: u64,
+    identity: (Option<usize>, Option<String>),
+) -> Result<Option<FsInfo>> {
+    let Some(found) = backup::find_backup_boot(source, offset, volume_len) else {
+        return Ok(None);
+    };
+    let (partition_index, partition_type) = identity;
+    let ctx = VolumeCtx {
+        source,
+        offset,
+        max_len: image_len.saturating_sub(offset),
+        partition_index,
+        partition_type,
+        reads: MetadataReads::default(),
+        fat: None,
+    };
+    let parsed = if found.boot.get(3..7) == Some(b"NTFS") {
+        ntfs::parse(&ctx, &found.boot)
+    } else if exfat::looks_like_exfat(&found.boot) {
+        exfat::parse(&ctx, &found.boot)
+    } else {
+        fat32::parse(&ctx, &found.boot)
+    };
+    let mut fs = parsed.with_context(|| {
+        format!(
+            "backup boot sector at byte {} found but the volume at byte {offset} is unreadable",
+            found.at
+        )
+    })?;
+    fs.details
+        .insert("boot_sector".into(), format!("backup at byte {}", found.at));
+    fs.details.insert(EXTENDED_MARKER.into(), "on".into());
+    Ok(Some(fs))
 }
 
 /// Read MBR (and, when the protective 0xEE type is present, GPT) partitions.

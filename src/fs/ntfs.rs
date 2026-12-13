@@ -732,7 +732,12 @@ struct DeletedAttr {
     runs: Vec<Run>,
     data_size: u64,
     initialized_size: u64,
+    /// Historic field, read from offset 0x28 (the *allocated size* of a
+    /// non-resident attribute).  Default mode keeps judging records by it so
+    /// that its output does not change; see [`DeletedAttr::start_vcn`].
     lowest_vcn: u64,
+    /// The real starting VCN of this extent (offset 0x10).
+    start_vcn: u64,
 }
 
 fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<DeletedAttr>> {
@@ -783,7 +788,7 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             sanitize_name(&String::from_utf16_lossy(&units), limits.max_name_bytes)
         };
 
-        let (resident, runs, data_size, initialized_size, lowest_vcn) = if non_resident {
+        let (resident, runs, data_size, initialized_size, lowest_vcn, start_vcn) = if non_resident {
             let lowest_vcn = u64_at(rec, pos.saturating_add(0x28))?;
             let data_size = u64_at(rec, pos.saturating_add(0x30))?;
             let initialized_size = u64_at(rec, pos.saturating_add(0x38))?;
@@ -802,7 +807,14 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             for r in &mut runs {
                 r.vcn = r.vcn.saturating_add(start_vcn);
             }
-            (None, runs, data_size, initialized_size, lowest_vcn)
+            (
+                None,
+                runs,
+                data_size,
+                initialized_size,
+                lowest_vcn,
+                start_vcn,
+            )
         } else {
             let value_len = u32_at(rec, pos.saturating_add(0x10))? as usize;
             let value_off = u16_at(rec, pos.saturating_add(0x14))? as usize;
@@ -825,6 +837,7 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
                 value_len as u64,
                 value_len as u64,
                 0,
+                0,
             )
         };
         out.push(DeletedAttr {
@@ -837,6 +850,7 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             data_size,
             initialized_size,
             lowest_vcn,
+            start_vcn,
         });
         pos = attr_end;
     }
@@ -944,6 +958,45 @@ fn bitmap_used(bitmap: &[u8], lcn: u64) -> bool {
         .is_some_and(|byte| (byte >> (lcn % 8)) & 1 != 0)
 }
 
+/// A record's current sequence number and whether it is in use.
+#[derive(Clone, Copy)]
+struct SeqState {
+    seq: u16,
+    in_use: bool,
+}
+
+/// The sequence number a record had before it was freed.
+///
+/// Freeing a record increments its sequence number, skipping zero (checked
+/// with ntfs-3g, which does so in `ntfs_mft_record_free`), so a reference made
+/// while the record was live is one behind the freed record.
+fn previous_sequence(seq: u16) -> u16 {
+    match seq {
+        0 => 0,
+        1 => u16::MAX,
+        n => n.saturating_sub(1),
+    }
+}
+
+/// Does a reference carrying `reference` still name the record in `current`?
+/// A zero sequence in the reference means none was recorded.
+fn reference_names(reference: u16, current: SeqState) -> bool {
+    reference == 0
+        || reference == current.seq
+        || (!current.in_use && reference == previous_sequence(current.seq))
+}
+
+/// How the `$FILE_NAME` parent reference is validated.
+#[derive(Clone, Copy)]
+enum ParentCheck {
+    /// Historic rule: compare the reference's sequence number with the
+    /// record's *own* sequence number.
+    OwnSequence,
+    /// Compare with the parent record's current state; `None` when that record
+    /// could not be read, in which case nothing is claimed.
+    Parent(Option<SeqState>),
+}
+
 struct NtfsRecordMetaCtx<'a> {
     attrs: &'a [DeletedAttr],
     data: &'a DeletedAttr,
@@ -951,6 +1004,7 @@ struct NtfsRecordMetaCtx<'a> {
     limits: &'a MetadataLimits,
     count: u64,
     seq: u16,
+    parent: ParentCheck,
 }
 
 struct NtfsRecordMeta {
@@ -1004,7 +1058,13 @@ fn ntfs_record_meta(ctx: &NtfsRecordMetaCtx<'_>) -> NtfsRecordMeta {
     {
         let parent_seq = (parent >> 48) as u16;
         let parent_no = parent & 0x0000_FFFF_FFFF_FFFF;
-        if parent_seq != 0 && parent_seq != ctx.seq {
+        let mismatch = match ctx.parent {
+            ParentCheck::OwnSequence => parent_seq != 0 && parent_seq != ctx.seq,
+            ParentCheck::Parent(current) => {
+                current.is_some_and(|current| !reference_names(parent_seq, current))
+            }
+        };
+        if mismatch {
             notes.push("parent_sequence_mismatch".to_string());
             unsupported = true;
         }
@@ -1167,11 +1227,336 @@ fn ntfs_nonresident_pieces(
     Ok((head, head_unreadable))
 }
 
+/// Everything the per-record deleted-entry builder needs.
+struct MftScan<'a, 'b> {
+    ctx: &'a VolumeCtx<'b>,
+    ntfs: NtfsCtx<'b>,
+    geom: NtfsGeometry,
+    mft_runs: Vec<Run>,
+    bitmap: Option<Vec<u8>>,
+    limits: &'a MetadataLimits,
+    volume_end: u64,
+    total_records: u64,
+    extended: bool,
+    /// Current sequence number of parent records already looked up.
+    parents: std::cell::RefCell<BTreeMap<u64, Option<SeqState>>>,
+}
+
+impl MftScan<'_, '_> {
+    /// Current sequence number and in-use state of record `number`, if it is
+    /// a readable `FILE` record.
+    fn record_sequence(&self, number: u64) -> Option<SeqState> {
+        if let Some(known) = self.parents.borrow().get(&number) {
+            return *known;
+        }
+        let found = (number < self.total_records)
+            .then(|| {
+                self.ntfs
+                    .read_record_raw(&self.mft_runs, number, self.geom.record_size)
+                    .ok()
+            })
+            .flatten()
+            .filter(|rec| rec.get(0..4) == Some(b"FILE".as_slice()))
+            .and_then(|rec| {
+                Some(SeqState {
+                    seq: u16_at(&rec, 0x10).ok()?,
+                    in_use: u16_at(&rec, 0x16).ok()? & 1 != 0,
+                })
+            });
+        self.parents.borrow_mut().insert(number, found);
+        found
+    }
+}
+
+/// What one `$MFT` slot turned out to be.
+enum RecordOutcome {
+    /// Not a deleted file record (unused, in use, no `$DATA`, not recoverable).
+    Nothing,
+    /// A record that looked real but could not be read or fixed up.
+    Damaged,
+    /// A deleted record worth reporting.
+    Entry(Box<DeletedEntry>),
+}
+
+/// Limit on the extension records one `$ATTRIBUTE_LIST` may pull in.
+const MAX_EXTENSION_RECORDS: usize = 32;
+
+/// One entry of an `$ATTRIBUTE_LIST`.
+struct ListEntry {
+    type_id: u32,
+    named: bool,
+    record: u64,
+}
+
+fn parse_attribute_list(bytes: &[u8]) -> Option<Vec<ListEntry>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos.checked_add(0x1A).is_some_and(|end| end <= bytes.len()) {
+        let len = usize::from(u16_at(bytes, pos + 4).ok()?);
+        if len < 0x1A || pos.checked_add(len)? > bytes.len() || out.len() >= 4096 {
+            return None;
+        }
+        out.push(ListEntry {
+            type_id: u32_at(bytes, pos).ok()?,
+            named: u8_at(bytes, pos + 6).ok()? != 0,
+            record: u64_at(bytes, pos + 0x10).ok()? & 0x0000_FFFF_FFFF_FFFF,
+        });
+        pos += len;
+    }
+    (pos == bytes.len() && !out.is_empty()).then_some(out)
+}
+
+/// Resolve a record's `$ATTRIBUTE_LIST`: read the extension records it names,
+/// check each really belongs to this base record, and merge the `$DATA`
+/// extents by starting VCN. Returns the merged attributes and a stable note,
+/// or the original attributes with an "unresolved" note when anything about
+/// the list is inconsistent (the record then stays unsupported).
+fn resolve_attribute_list(
+    scan: &MftScan<'_, '_>,
+    base: (u64, u16),
+    attrs: Vec<DeletedAttr>,
+) -> (Vec<DeletedAttr>, &'static str) {
+    const UNRESOLVED: &str = "attribute_list_unresolved";
+    let merged = (|| {
+        let list = attrs.iter().find(|a| a.type_id == 0x20)?;
+        let bytes = match &list.resident {
+            Some(bytes) => bytes.clone(),
+            None if list.data_size <= 1024 * 1024 => {
+                scan.ntfs.read_logical(&list.runs, 0, list.data_size).ok()?
+            }
+            None => return None,
+        };
+        let entries = parse_attribute_list(&bytes)?;
+        let mut extensions: Vec<u64> = entries
+            .iter()
+            .filter(|e| matches!(e.type_id, 0x10 | 0x30 | 0x80) && !(e.type_id == 0x80 && e.named))
+            .map(|e| e.record)
+            .filter(|record| *record != base.0)
+            .collect();
+        extensions.sort_unstable();
+        extensions.dedup();
+        if extensions.len() > MAX_EXTENSION_RECORDS {
+            return None;
+        }
+        let mut from_extensions: Vec<DeletedAttr> = Vec::new();
+        for record in extensions {
+            if record >= scan.total_records {
+                return None;
+            }
+            let rec = scan
+                .ntfs
+                .read_record(&scan.mft_runs, record, scan.geom.record_size)
+                .ok()?;
+            if rec.get(0..4) != Some(b"FILE") {
+                return None;
+            }
+            // The extension record must name this record as its base.
+            let owner = u64_at(&rec, 0x20).ok()?;
+            let owner_seq = u16::try_from(owner >> 48).ok()?;
+            let freed_base = SeqState {
+                seq: base.1,
+                in_use: false,
+            };
+            if owner & 0x0000_FFFF_FFFF_FFFF != base.0 || !reference_names(owner_seq, freed_base) {
+                return None;
+            }
+            for attr in parse_deleted_attrs(&rec, scan.limits).ok()? {
+                if matches!(attr.type_id, 0x10 | 0x30 | 0x80) {
+                    from_extensions.push(attr);
+                }
+            }
+        }
+        let base_attrs: Vec<DeletedAttr> = attrs
+            .iter()
+            .filter(|a| a.type_id != 0x20)
+            .cloned()
+            .collect();
+        merge_data_extents(base_attrs, from_extensions, scan.limits)
+    })();
+    match merged {
+        Some(merged) => (merged, "attribute_list_resolved"),
+        None => (attrs, UNRESOLVED),
+    }
+}
+
+/// Merge the unnamed non-resident `$DATA` extents of one file by starting VCN.
+/// The first extent carries the sizes; the extents must be VCN-contiguous.
+/// Every other base attribute is kept, so compressed/encrypted flags on them
+/// still mark the record unsupported; an extension's `$STANDARD_INFORMATION`
+/// or `$FILE_NAME` is added only when the base record has none.
+fn merge_data_extents(
+    base: Vec<DeletedAttr>,
+    extensions: Vec<DeletedAttr>,
+    limits: &MetadataLimits,
+) -> Option<Vec<DeletedAttr>> {
+    let is_data = |a: &DeletedAttr| a.type_id == 0x80 && a.name.is_none();
+    let (mut data, mut rest): (Vec<DeletedAttr>, Vec<DeletedAttr>) =
+        base.into_iter().partition(is_data);
+    for attr in extensions {
+        if is_data(&attr) {
+            data.push(attr);
+        } else if !rest.iter().any(|a| a.type_id == attr.type_id) {
+            rest.push(attr);
+        }
+    }
+    if data.is_empty() || data.iter().any(|a| !a.non_resident) {
+        return None;
+    }
+    data.sort_by_key(|a| a.start_vcn);
+    let mut merged = data.first()?.clone();
+    if merged.start_vcn != 0 {
+        return None;
+    }
+    let end_vcn = |a: &DeletedAttr, floor: u64| {
+        a.runs
+            .last()
+            .map_or(floor, |run| run.vcn.saturating_add(run.clusters))
+    };
+    let mut next_vcn = end_vcn(&merged, 0);
+    for part in data.iter().skip(1) {
+        if part.start_vcn != next_vcn {
+            return None;
+        }
+        merged.runs.extend(part.runs.iter().copied());
+        next_vcn = end_vcn(part, next_vcn);
+        if merged.runs.len() > limits.max_runlist_entries {
+            return None;
+        }
+    }
+    rest.push(merged);
+    Some(rest)
+}
+
+/// Record number named by the resident `$FILE_NAME`'s parent reference.
+fn parent_reference(attrs: &[DeletedAttr]) -> Option<u64> {
+    let value = attrs
+        .iter()
+        .find(|a| a.type_id == 0x30 && !a.non_resident)?
+        .resident
+        .as_ref()?;
+    u64_at(value, 0)
+        .ok()
+        .map(|parent| parent & 0x0000_FFFF_FFFF_FFFF)
+}
+
+fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> {
+    let limits = scan.limits;
+    let geom = &scan.geom;
+    let Ok(mut rec) = scan
+        .ntfs
+        .read_record_raw(&scan.mft_runs, index, geom.record_size)
+    else {
+        return Ok(RecordOutcome::Damaged);
+    };
+    if rec.get(0..4) != Some(b"FILE") {
+        // Unused/zeroed MFT slots are not damaged records.
+        return Ok(RecordOutcome::Nothing);
+    }
+    if apply_fixup(&mut rec, geom.bps).is_err() {
+        return Ok(RecordOutcome::Damaged);
+    }
+    let seq = u16_at(&rec, 0x10).unwrap_or(0);
+    if seq == 0 || u8_at(&rec, 0x16).unwrap_or(0) & 1 != 0 {
+        return Ok(RecordOutcome::Nothing);
+    }
+    // An extension record continues another file's attributes; it is read
+    // through that file's `$ATTRIBUTE_LIST`, never as a file of its own.
+    if scan.extended && u64_at(&rec, 0x20).is_ok_and(|base| base & 0x0000_FFFF_FFFF_FFFF != 0) {
+        return Ok(RecordOutcome::Nothing);
+    }
+    let Ok(mut attrs) = parse_deleted_attrs(&rec, limits) else {
+        return Ok(RecordOutcome::Nothing);
+    };
+    let mut list_note = None;
+    let mut parent = ParentCheck::OwnSequence;
+    if scan.extended {
+        // The experimental path judges records by their real start VCN and by
+        // the parent's current sequence number; default mode keeps its
+        // historic rules unchanged (they misjudge ordinary real-volume files).
+        for attr in &mut attrs {
+            attr.lowest_vcn = attr.start_vcn;
+        }
+        if attrs.iter().any(|a| a.type_id == 0x20) {
+            let (resolved, note) = resolve_attribute_list(scan, (index, seq), attrs);
+            attrs = resolved;
+            list_note = Some(note);
+        }
+        parent = ParentCheck::Parent(
+            parent_reference(&attrs).and_then(|number| scan.record_sequence(number)),
+        );
+    }
+    let Some(data) = attrs.iter().find(|a| a.type_id == 0x80 && a.name.is_none()) else {
+        return Ok(RecordOutcome::Nothing);
+    };
+    let meta = ntfs_record_meta(&NtfsRecordMetaCtx {
+        attrs: &attrs,
+        data,
+        geom,
+        limits,
+        count: scan.total_records,
+        seq,
+        parent,
+    });
+    let unsupported = meta.unsupported;
+    let mut entry = DeletedEntry::new("ntfs_deleted_mft");
+    entry.name = meta.name;
+    entry.mtime = meta.mtime;
+    entry.notes = meta.notes;
+    entry.notes.extend(list_note.map(str::to_string));
+    entry.unsupported = unsupported;
+    let record_phys = scan
+        .ntfs
+        .record_physical(&scan.mft_runs, index.saturating_mul(geom.record_size));
+    entry.record_offset = record_phys;
+
+    if let Some(bytes) = &data.resident {
+        return Ok(ntfs_resident_entry(limits, bytes, unsupported, entry)
+            .map_or(RecordOutcome::Nothing, |e| {
+                RecordOutcome::Entry(Box::new(e))
+            }));
+    }
+    let run_spec = NtfsRunSpecCtx {
+        ctx: scan.ctx,
+        ntfs: &scan.ntfs,
+        geom,
+        bitmap: scan.bitmap.as_deref(),
+        limits,
+        volume_end: scan.volume_end,
+    };
+    let (head, head_unreadable) = ntfs_nonresident_pieces(&run_spec, data, &mut entry)?;
+    if entry.pieces.is_empty() {
+        return Ok(if entry.unsupported {
+            RecordOutcome::Entry(Box::new(entry))
+        } else {
+            RecordOutcome::Nothing
+        });
+    }
+    if ntfs_signature_match(&head).is_none()
+        && !entry.unsupported
+        && !head_unreadable
+        && entry.overwritten_clusters == 0
+    {
+        return Ok(RecordOutcome::Nothing);
+    }
+    Ok(RecordOutcome::Entry(Box::new(entry)))
+}
+
 /// Recover deleted NTFS `$MFT` records, bounded by `limits`.
 pub fn deleted_entries(
     ctx: &VolumeCtx<'_>,
     boot: &[u8],
     limits: &MetadataLimits,
+) -> Result<DeletedEntries> {
+    deleted_entries_with(ctx, boot, limits, false)
+}
+
+/// [`deleted_entries`] with the experimental extensions (`$ATTRIBUTE_LIST`
+/// resolution) switched on by `extended`.
+pub fn deleted_entries_with(
+    ctx: &VolumeCtx<'_>,
+    boot: &[u8],
+    limits: &MetadataLimits,
+    extended: bool,
 ) -> Result<DeletedEntries> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
     let ntfs = NtfsCtx {
@@ -1205,85 +1590,29 @@ pub fn deleted_entries(
     };
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
     let bitmap = bitmap_for_scan(ctx, &ntfs, &mft_runs, &geom, limits)?;
+    let record_scan = MftScan {
+        ctx,
+        ntfs,
+        geom,
+        mft_runs,
+        bitmap,
+        limits,
+        volume_end,
+        total_records,
+        extended,
+        parents: std::cell::RefCell::default(),
+    };
     let mut out = Vec::new();
-
     for index in 0..scan_records {
         if out.len() >= limits.max_entries {
             break;
         }
         scan.mft_scanned = scan.mft_scanned.saturating_add(1);
-        let Ok(mut rec) = ntfs.read_record_raw(&mft_runs, index, geom.record_size) else {
-            scan.mft_skipped = scan.mft_skipped.saturating_add(1);
-            continue;
-        };
-        if rec.get(0..4) != Some(b"FILE") {
-            // Unused/zeroed MFT slots are not damaged records.
-            continue;
+        match scan_mft_record(&record_scan, index)? {
+            RecordOutcome::Nothing => {}
+            RecordOutcome::Damaged => scan.mft_skipped = scan.mft_skipped.saturating_add(1),
+            RecordOutcome::Entry(entry) => out.push(*entry),
         }
-        if apply_fixup(&mut rec, geom.bps).is_err() {
-            scan.mft_skipped = scan.mft_skipped.saturating_add(1);
-            continue;
-        }
-        if u16_at(&rec, 0x10).unwrap_or(0) == 0 {
-            continue;
-        }
-        if u8_at(&rec, 0x16).unwrap_or(0) & 1 != 0 {
-            continue;
-        }
-        let Ok(attrs) = parse_deleted_attrs(&rec, limits) else {
-            continue;
-        };
-        let Some(data) = attrs.iter().find(|a| a.type_id == 0x80 && a.name.is_none()) else {
-            continue;
-        };
-        let seq = u16_at(&rec, 0x10).unwrap_or(0);
-        let record_phys = ntfs.record_physical(&mft_runs, index.saturating_mul(geom.record_size));
-        let meta = ntfs_record_meta(&NtfsRecordMetaCtx {
-            attrs: &attrs,
-            data,
-            geom: &geom,
-            limits,
-            count: total_records,
-            seq,
-        });
-        let unsupported = meta.unsupported;
-        let mut entry = DeletedEntry::new("ntfs_deleted_mft");
-        entry.name = meta.name;
-        entry.mtime = meta.mtime;
-        entry.notes = meta.notes;
-        entry.unsupported = unsupported;
-        entry.record_offset = record_phys;
-
-        if let Some(bytes) = &data.resident {
-            if let Some(entry) = ntfs_resident_entry(limits, bytes, unsupported, entry) {
-                out.push(entry);
-            }
-            continue;
-        }
-
-        let run_spec = NtfsRunSpecCtx {
-            ctx,
-            ntfs: &ntfs,
-            geom: &geom,
-            bitmap: bitmap.as_deref(),
-            limits,
-            volume_end,
-        };
-        let (head, head_unreadable) = ntfs_nonresident_pieces(&run_spec, data, &mut entry)?;
-        if entry.pieces.is_empty() {
-            if entry.unsupported {
-                out.push(entry);
-            }
-            continue;
-        }
-        if ntfs_signature_match(&head).is_none()
-            && !entry.unsupported
-            && !head_unreadable
-            && entry.overwritten_clusters == 0
-        {
-            continue;
-        }
-        out.push(entry);
     }
     Ok(DeletedEntries { entries: out, scan })
 }

@@ -11,7 +11,7 @@ pub(crate) const GENERIC: &str =
     "re-run with --debug for the full error chain; `carvex scan --help` lists every option";
 
 /// The fragments of an error message that have a more specific hint.
-const BY_MESSAGE: [(&str, &str); 6] = [
+const BY_MESSAGE: [(&str, &str); 9] = [
     (
         "is not empty",
         "pass an empty directory to -o, or --force to write into this one \
@@ -37,6 +37,19 @@ const BY_MESSAGE: [(&str, &str); 6] = [
     (
         "B-06 limits require",
         "add --fragment-recovery, or remove --max-gap/--max-frag-candidates/--frag-time-limit",
+    ),
+    (
+        "use --force to replace it",
+        "nothing was changed; add --force to replace the file, or choose another name",
+    ),
+    (
+        "are the same file",
+        "an image must go to a file other than its source; nothing was written",
+    ),
+    (
+        "appeared during the copy",
+        "another process created that file while the copy ran; the copy was discarded, so \
+         re-run with a new name or --force",
     ),
 ];
 
@@ -89,6 +102,16 @@ mod tests {
             .context("cannot open 'x'")
             .unwrap_err();
         assert!(hint_for(&denied).contains("permission"));
+    }
+
+    #[test]
+    fn image_errors_get_their_own_hints() {
+        let err = anyhow::anyhow!("the output 'x.raw' exists; use --force to replace it");
+        assert!(hint_for(&err).contains("--force"), "{}", hint_for(&err));
+        let err = anyhow::anyhow!("the source 'a' and the destination 'a' are the same file");
+        assert!(hint_for(&err).contains("other than its source"));
+        let err = anyhow::anyhow!("the output 'x.raw' appeared during the copy");
+        assert!(hint_for(&err).contains("discarded"));
     }
 
     #[test]

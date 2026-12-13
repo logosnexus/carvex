@@ -69,6 +69,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 }
 
 mod interrupt;
+mod png_chain;
 
 pub use interrupt::{install_interrupt_handler, Interrupt};
 
@@ -91,6 +92,10 @@ pub const SCHEMA_VERSION: u8 = 2;
 pub const DEFAULT_MAX_GAP_CLUSTERS: u64 = 16;
 /// Default bound on candidate joins evaluated by B-06.
 pub const DEFAULT_MAX_FRAG_CANDIDATES: usize = 1024;
+/// Default `--max-fragments`: the two-fragment joins of B-06 only.
+pub const DEFAULT_MAX_FRAGMENTS: usize = 2;
+/// Largest accepted `--max-fragments`.
+pub const MAX_FRAGMENTS_LIMIT: usize = 8;
 /// Default wall-clock budget for B-06 (milliseconds).
 pub const DEFAULT_FRAG_TIME_LIMIT_MS: u64 = 5_000;
 /// Default hard limit on header candidates evaluated in one run.
@@ -665,6 +670,8 @@ pub struct ScanOptions {
     pub max_frag_candidates: usize,
     /// Wall-clock budget for the fragment-recovery stage.
     pub frag_time_limit: Duration,
+    /// Most fragments one PNG may be assembled from (2 = B-06 as before).
+    pub max_fragments: usize,
     /// H-27: opt in to a second pass over one volume's free-space stream.
     pub free_stream: bool,
     /// H-28/H-29: opt in to deleted filesystem metadata recovery.
@@ -713,6 +720,8 @@ impl ScanOptions {
             frag_time_limit_ms: self
                 .fragment_recovery
                 .then_some(self.frag_time_limit.as_millis() as u64),
+            max_fragments: (self.fragment_recovery && self.max_fragments > DEFAULT_MAX_FRAGMENTS)
+                .then_some(self.max_fragments as u64),
             free_stream: self.free_stream.then_some(true),
             metadata: self.metadata.then_some(true),
         }
@@ -757,6 +766,7 @@ impl Default for ScanOptions {
             max_gap: DEFAULT_MAX_GAP_CLUSTERS,
             max_frag_candidates: DEFAULT_MAX_FRAG_CANDIDATES,
             frag_time_limit: Duration::from_millis(DEFAULT_FRAG_TIME_LIMIT_MS),
+            max_fragments: DEFAULT_MAX_FRAGMENTS,
             free_stream: false,
             metadata: false,
         }
@@ -927,6 +937,8 @@ pub struct ScanContext {
     pub input_format: String,
     /// Physical backing size for sources without a `SourceIdentity` (stdin).
     pub input_physical_size: Option<u64>,
+    /// Optional save/resume of the header-discovery result.
+    pub session: crate::session::SessionSpec,
 }
 
 impl Default for ScanContext {
@@ -939,6 +951,7 @@ impl Default for ScanContext {
             image_mtime: None,
             input_format: "raw".into(),
             input_physical_size: None,
+            session: crate::session::SessionSpec::default(),
         }
     }
 }
@@ -1075,6 +1088,9 @@ pub struct ReportOptions {
     /// Fragment recovery time limit in milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frag_time_limit_ms: Option<u64>,
+    /// Most fragments of one PNG chain (omitted unless above 2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_fragments: Option<u64>,
     /// H-27 free-space stream pass was enabled (omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_stream: Option<bool>,
@@ -1180,6 +1196,7 @@ impl Warning {
                 | "METADATA_CANDIDATE_LIMIT"
                 | "METADATA_MFT_SKIPPED"
                 | "METADATA_MFT_LIMIT"
+                | "SESSION_NOT_SAVED"
         )
     }
 }
@@ -1436,6 +1453,18 @@ pub struct ScanStats {
     pub extents: usize,
     /// Total bytes in scanned extents.
     pub bytes_in_extents: u64,
+}
+
+impl ScanStats {
+    /// The counters known before any candidate is carved.
+    fn for_plan(plan: &ScanPlan, candidates: usize) -> Self {
+        Self {
+            candidates,
+            extents: plan.extents.len(),
+            bytes_in_extents: plan.bytes_in_extents,
+            ..Self::default()
+        }
+    }
 }
 
 /// Configuration/data structure.
@@ -1716,6 +1745,14 @@ fn validate_scan_options(opts: &ScanOptions) -> Result<()> {
         if opts.frag_time_limit.is_zero() {
             bail!("--frag-time-limit must be at least 1 millisecond");
         }
+        if !(DEFAULT_MAX_FRAGMENTS..=MAX_FRAGMENTS_LIMIT).contains(&opts.max_fragments) {
+            bail!(
+                "--max-fragments must be between {DEFAULT_MAX_FRAGMENTS} and {MAX_FRAGMENTS_LIMIT}"
+            );
+        }
+        if opts.max_fragments > DEFAULT_MAX_FRAGMENTS && opts.validate != ValidationMode::Decode {
+            bail!("--max-fragments above {DEFAULT_MAX_FRAGMENTS} requires --validate decode");
+        }
     }
     Ok(())
 }
@@ -1851,6 +1888,219 @@ fn candidate_limit_warning(opts: &ScanOptions) -> Warning {
             effective_max_candidates(opts)
         ),
     )
+}
+
+/// The settings that decide which candidates discovery finds.
+fn session_discovery(
+    opts: &ScanOptions,
+    volumes: &[FsInfo],
+    plan: &ScanPlan,
+) -> crate::session::Discovery {
+    let mut types: Vec<String> = opts
+        .types
+        .iter()
+        .map(|kind| crate::session::kind_name(*kind))
+        .collect();
+    types.sort();
+    types.dedup();
+    crate::session::Discovery {
+        mode: plan.mode.as_str().to_string(),
+        types,
+        align: format!("{:?}", opts.align),
+        chunk_size: opts.chunk_size,
+        max_candidates: effective_max_candidates(opts),
+        extents: plan.extents.iter().map(|e| (e.offset, e.len)).collect(),
+        volumes: volumes
+            .iter()
+            .map(|v| crate::session::VolumeKey {
+                offset: v.offset,
+                length: v.length,
+                cluster_size: v.cluster_size,
+                cluster_base: cluster_base(v),
+            })
+            .collect(),
+    }
+}
+
+/// What the discovery stage hands to carving: the candidates and the progress
+/// of the header search, which is `None` when the candidates came from a saved
+/// session and no image bytes were read to find them.
+type Discovered = (Vec<Candidate>, Option<Arc<Progress>>);
+
+/// Everything the discovery stage needs from `run_scan`.
+struct DiscoveryRun<'a> {
+    input: &'a ScanInput<'a>,
+    opts: &'a ScanOptions,
+    ctx: &'a ScanContext,
+    plan: &'a ScanPlan,
+    pool: &'a rayon::ThreadPool,
+    stop: &'a Stop,
+    budget: &'a Arc<MemoryBudget>,
+}
+
+/// Output directory, plan, worker pool and memory budget of one scan.
+struct ScanSetup {
+    plan: ScanPlan,
+    thread_count: usize,
+    pool: rayon::ThreadPool,
+    budget: Arc<MemoryBudget>,
+}
+
+/// Prepare everything a scan needs before it reads the image.
+fn setup_scan(
+    input: &ScanInput<'_>,
+    opts: &ScanOptions,
+    warnings: &mut Vec<Warning>,
+) -> Result<ScanSetup> {
+    prepare_output_dir(input.out_dir, opts.force)?;
+    if let Some(warning) = insecure_output_dir_warning(input.out_dir) {
+        warnings.push(warning);
+    }
+    let plan = prepare_scan_plan(opts, input.volumes, input.extra_extents, input.image_len)?;
+    let (thread_count, pool) = worker_pool(opts.threads)?;
+    // H-49/Q21: container readers may retain decoded chunks; size that cache
+    // from the worker count and charge the applied bytes to `--max-memory`
+    // before the working-memory pool exists.
+    input
+        .source
+        .set_cache_bytes(container_cache_bytes(thread_count, opts.max_memory));
+    let cache_charge = input.source.cache_bytes().min(opts.max_memory);
+    let budget = Arc::new(MemoryBudget::new(
+        opts.max_memory.saturating_sub(cache_charge),
+    ));
+    Ok(ScanSetup {
+        plan,
+        thread_count,
+        pool,
+        budget,
+    })
+}
+
+/// Find the header candidates, or load them from a saved session, and save
+/// them when asked. A candidate-limit hit is reported here as a warning.
+fn discover_candidates(run: DiscoveryRun<'_>, warnings: &mut Vec<Warning>) -> Result<Discovered> {
+    let DiscoveryRun {
+        input,
+        opts,
+        ctx,
+        plan,
+        pool,
+        stop,
+        budget,
+    } = run;
+    let discovery = session_discovery(opts, input.volumes, plan);
+    let resumed = ctx.session.resume.is_some();
+    let (candidates, progress, candidate_limit_hit) = if let Some(path) = &ctx.session.resume {
+        let loaded = crate::session::load(path, input.source, input.image_len, &discovery)?;
+        let candidates = resumed_candidates(path, &loaded.candidates);
+        warnings.push(resumed_warning(path, candidates.len(), plan));
+        (candidates, None, loaded.candidate_limit_hit)
+    } else {
+        let (candidates, progress, hit) =
+            find_scan_candidates(input.source, plan, opts, input.volumes, pool, stop, budget)?;
+        (candidates, Some(progress), hit)
+    };
+    if candidate_limit_hit {
+        warnings.push(candidate_limit_warning(opts));
+    }
+    if let Some(path) = ctx.session.save.as_ref().filter(|_| !resumed) {
+        warnings.extend(save_session(
+            path,
+            SessionSave {
+                source: input.source,
+                image_len: input.image_len,
+                discovery: &discovery,
+                candidates: &candidates,
+                candidate_limit_hit,
+                complete: !stop.check(),
+            },
+        ));
+    }
+    Ok((candidates, progress))
+}
+
+/// The candidates of a validated session, in the order a fresh scan produces.
+fn resumed_candidates(path: &Path, saved: &[crate::session::SessionCandidate]) -> Vec<Candidate> {
+    let mut candidates: Vec<Candidate> = saved
+        .iter()
+        .map(|c| Candidate {
+            offset: c.offset,
+            extent_end: c.extent_end,
+            extent_id: c.extent_id,
+            kind: c.kind,
+        })
+        .collect();
+    candidates.sort_by_key(|c| (c.offset, c.kind as u8));
+    candidates.dedup_by(|a, b| a.offset == b.offset && a.kind == b.kind);
+    crate::ui::info(format_args!(
+        "resumed {} header candidate(s) from {} (discovery skipped)",
+        candidates.len(),
+        path.display()
+    ));
+    announce_signature_matches(&candidates);
+    candidates
+}
+
+fn resumed_warning(path: &Path, count: usize, plan: &ScanPlan) -> Warning {
+    Warning::new(
+        "SESSION_RESUMED",
+        format!(
+            "header discovery was skipped: {count} candidate(s) were loaded from {} and checked against the image; the run that saved them covered {} of planned extents",
+            path.display(),
+            human_size(plan.bytes_in_extents)
+        ),
+    )
+}
+
+struct SessionSave<'a> {
+    source: &'a dyn ImageSource,
+    image_len: u64,
+    discovery: &'a crate::session::Discovery,
+    candidates: &'a [Candidate],
+    candidate_limit_hit: bool,
+    complete: bool,
+}
+
+/// Write the session file; a failure or an unfinished discovery is reported
+/// as a warning rather than discarding the scan that already ran.
+fn save_session(path: &Path, save: SessionSave<'_>) -> Option<Warning> {
+    if !save.complete {
+        return Some(Warning::new(
+            "SESSION_NOT_SAVED",
+            "header discovery was cut short, so its result is not a complete session and was not saved",
+        ));
+    }
+    let entries: Vec<crate::session::SessionCandidate> = save
+        .candidates
+        .iter()
+        .map(|c| crate::session::SessionCandidate {
+            offset: c.offset,
+            extent_end: c.extent_end,
+            extent_id: c.extent_id,
+            kind: c.kind,
+        })
+        .collect();
+    match crate::session::save(
+        path,
+        save.source,
+        save.image_len,
+        save.discovery,
+        &entries,
+        save.candidate_limit_hit,
+    ) {
+        Ok(()) => {
+            crate::ui::info(format_args!(
+                "session saved: {} header candidate(s) in {} (resume with --resume)",
+                entries.len(),
+                path.display()
+            ));
+            None
+        }
+        Err(error) => Some(Warning::new(
+            "SESSION_NOT_SAVED",
+            format!("cannot write the session to {}: {error:#}", path.display()),
+        )),
+    }
 }
 
 fn find_scan_candidates(
@@ -2116,10 +2366,15 @@ fn finish_scan_warnings(
 fn scan_throughput(
     t0: Instant,
     stop: &Stop,
-    scan_progress: &Progress,
+    scan_progress: Option<&Progress>,
     total_to_scan: u64,
 ) -> (Duration, u64, f64) {
     let elapsed = t0.elapsed();
+    let Some(scan_progress) = scan_progress else {
+        // A resumed run read no image bytes to find its candidates; the
+        // SESSION_RESUMED warning says where its coverage came from.
+        return (elapsed, 0, 0.0);
+    };
     // A SIGINT or an expired wall-clock budget can stop the scan pass. Report
     // only finished scan tasks in that case; an in-flight chunk is a lower
     // bound rather than claiming the whole image was read (H-34). A run that
@@ -2241,7 +2496,7 @@ pub fn run_scan(
         image_identity,
         image_len,
         volumes,
-        extra_extents,
+        extra_extents: _,
         out_dir,
         unreadable_regions,
         skip_unreadable,
@@ -2253,31 +2508,25 @@ pub fn run_scan(
     let mut warnings = Vec::new();
     let mut internal_errors = Vec::new();
     apply_test_panic_offset();
-    prepare_output_dir(out_dir, opts.force)?;
-    if let Some(warning) = insecure_output_dir_warning(out_dir) {
-        warnings.push(warning);
-    }
-    let plan = prepare_scan_plan(opts, volumes, extra_extents, image_len)?;
-    let (thread_count, pool) = worker_pool(opts.threads)?;
-    // H-49/Q21: container readers may retain decoded chunks; size that cache
-    // from the worker count and charge the applied bytes to `--max-memory`
-    // before the working-memory pool exists.
-    source.set_cache_bytes(container_cache_bytes(thread_count, opts.max_memory));
-    let cache_charge = source.cache_bytes().min(opts.max_memory);
-    let budget = Arc::new(MemoryBudget::new(
-        opts.max_memory.saturating_sub(cache_charge),
-    ));
-    let (candidates, scan_progress, candidate_limit_hit) =
-        find_scan_candidates(source, &plan, opts, volumes, &pool, &stop, &budget)?;
-    if candidate_limit_hit {
-        warnings.push(candidate_limit_warning(opts));
-    }
-    let mut stats = ScanStats {
-        candidates: candidates.len(),
-        extents: plan.extents.len(),
-        bytes_in_extents: plan.bytes_in_extents,
-        ..Default::default()
-    };
+    let ScanSetup {
+        plan,
+        thread_count,
+        pool,
+        budget,
+    } = setup_scan(input, opts, &mut warnings)?;
+    let (candidates, scan_progress) = discover_candidates(
+        DiscoveryRun {
+            input,
+            opts,
+            ctx,
+            plan: &plan,
+            pool: &pool,
+            stop: &stop,
+            budget: &budget,
+        },
+        &mut warnings,
+    )?;
+    let mut stats = ScanStats::for_plan(&plan, candidates.len());
     let (outcomes, budget) = carve_candidates(
         source,
         &candidates,
@@ -2331,7 +2580,7 @@ pub fn run_scan(
         &mut warnings,
     );
     let (elapsed, bytes_scanned, throughput) =
-        scan_throughput(t0, &stop, &scan_progress, plan.bytes_in_extents);
+        scan_throughput(t0, &stop, scan_progress.as_deref(), plan.bytes_in_extents);
     let input_info = build_input_info(image, image_len, image_identity, ctx);
     push_input_warnings(&input_info, &mut warnings);
     Ok(assemble_scan_report(ScanReportAssembly {
@@ -6154,9 +6403,14 @@ fn recover_fragments(
                 frag_deadline: state.deadline(opts),
                 gap_flags: &gap_flags,
             };
-            if let Some(data) =
-                attempt_head_joins(&join_ctx, &mut state, warnings, internal_errors)?
+            let joined = match attempt_head_joins(&join_ctx, &mut state, warnings, internal_errors)?
             {
+                Some(data) => Some(data),
+                None => {
+                    png_chain::attempt_png_chain(&join_ctx, &mut state, warnings, internal_errors)?
+                }
+            };
+            if let Some(data) = joined {
                 state.successful_keys.insert((cand.offset, cand.kind));
                 state.successes.push(data);
             }
@@ -6818,7 +7072,7 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
         entry.metadata_source,
     ));
     match entry.metadata_source {
-        "fat32_dir_entry" => {
+        _ if entry.is_fat_source() => {
             if entry.lfn_recovered || entry.lfn_checksum_mismatch {
                 checks.push(ValidationCheck::new(
                     "lfn_checksum",
@@ -6830,6 +7084,21 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
                     },
                 ));
             }
+        }
+        crate::fs::exfat::METADATA_SOURCE => {
+            let mismatch = entry
+                .notes
+                .iter()
+                .any(|n| n == "entry_set_checksum_mismatch");
+            checks.push(ValidationCheck::new(
+                "entry_set",
+                Some(!mismatch),
+                if mismatch {
+                    "exFAT entry-set checksum does not match the deleted entries"
+                } else {
+                    "exFAT entry-set checksum matches the deleted entries"
+                },
+            ));
         }
         _ => {
             checks.push(ValidationCheck::new(
@@ -6844,7 +7113,10 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
             ));
         }
     }
-    if entry.metadata_source == "fat32_dir_entry" || entry.metadata_source == "ntfs_deleted_mft" {
+    if entry.is_fat_source()
+        || entry.metadata_source == "ntfs_deleted_mft"
+        || entry.metadata_source == crate::fs::exfat::METADATA_SOURCE
+    {
         if entry.allocation_unknown {
             checks.push(ValidationCheck::new(
                 "overwritten_clusters",
@@ -6983,7 +7255,11 @@ fn deleted_entries_for_volume(
         fat: volume.fat_cache.as_deref(),
     };
     match catch_unwind(AssertUnwindSafe(|| {
-        fsx::deleted_entries(&volume_ctx, ctx.limits)
+        fsx::deleted_entries_with(
+            &volume_ctx,
+            ctx.limits,
+            volume.details.contains_key(fsx::EXTENDED_MARKER),
+        )
     })) {
         Ok(Ok(deleted)) => {
             state.stats.mft_scanned = state
@@ -7351,7 +7627,7 @@ fn process_metadata_entry(
                 validity,
                 reason,
                 notes,
-                contiguous_assumed: entry.metadata_source == "fat32_dir_entry" && attachable,
+                contiguous_assumed: entry.contiguity_assumed() && attachable,
             },
             ctx,
         ),
@@ -8021,8 +8297,8 @@ fn allocation_metadata(
                 }
                 let index = rel / fs.cluster_size;
                 Some(match fs.kind {
-                    crate::fs::FsKind::Fat32 => index.saturating_add(2),
                     crate::fs::FsKind::Ntfs => index,
+                    _ => index.saturating_add(2),
                 })
             });
             let allocated = match mode {
