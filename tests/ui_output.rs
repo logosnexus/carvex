@@ -956,3 +956,378 @@ fn the_first_sigint_ends_with_a_partial_summary_and_exit_4() {
         "stdout stays empty without --json: {data:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// D-134: the window banner, the designed layout and the character-set rules.
+// ---------------------------------------------------------------------------
+
+/// The non-ASCII characters the window banner may use: box drawing, block
+/// elements and the middle dot.
+#[cfg(target_os = "linux")]
+fn is_banner_glyph(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259f}' | '\u{b7}')
+}
+
+/// The first row of the wordmark, without its indent.
+#[cfg(target_os = "linux")]
+const WORDMARK_FIRST_ROW: &str = "██╗      █████╗ ███████╗ █████╗ ██████╗ ███████╗";
+
+#[test]
+fn a_pipe_never_gets_a_non_ascii_byte_even_when_everything_else_says_unicode() {
+    // Every variable a terminal or a locale could set to ask for Unicode, on
+    // a stream that is a pipe: a reader may decode it with a legacy code
+    // page, so the pipe gets the ASCII banner and the plain layout, on every
+    // operating system.
+    let env = [
+        ("LC_ALL", "C.UTF-8"),
+        ("LANG", "en_US.UTF-8"),
+        ("TERM", "xterm-256color"),
+        ("TERM_PROGRAM", "iTerm.app"),
+        ("WT_SESSION", "1"),
+        ("ConEmuPID", "1"),
+    ];
+    let log_dir = tempfile::tempdir().unwrap();
+    let log = log_dir.path().join("run.log");
+    let log_arg = log.to_str().unwrap().to_string();
+    let (o, _dir) = run_scan_env(&["--color", "always", "--log-file", &log_arg], &env);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    let raw = err(&o);
+    let odd: String = raw.chars().filter(|c| !c.is_ascii()).collect();
+    assert!(odd.is_empty(), "non-ASCII {odd:?} on a pipe:\n{raw}");
+    assert!(has_ansi(&raw), "--color always still colours it");
+    let e = strip_ansi(&raw);
+    assert!(
+        e.contains("authorized forensic") && e.contains("L   A   Z   A   R   E"),
+        "forced colour shows the ASCII banner:\n{e}"
+    );
+    // The plain layout that scripts read.
+    assert!(
+        e.contains(&format!("Version    : {}", env!("CARGO_PKG_VERSION"))),
+        "{e}"
+    );
+    assert!(e.contains("  Started"), "{e}");
+    assert!(!e.contains("OFFSET"), "no finding header on a pipe: {e}");
+    assert!(
+        e.lines().any(|l| l == "-".repeat(60)),
+        "the closing rule of a pipe is 60 columns:\n{e}"
+    );
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(logged.is_ascii(), "the log file is ASCII: {logged:?}");
+    assert!(!has_ansi(&logged), "{logged:?}");
+}
+
+#[test]
+fn a_pipe_keeps_its_plain_layout_without_the_designed_parts() {
+    let (o, _dir) = run_scan(&[]);
+    let e = err(&o);
+    assert!(!e.contains("TYPE  OFFSET"), "{e}");
+    let lines: Vec<&str> = e.lines().collect();
+    let config = lines
+        .iter()
+        .position(|l| l.starts_with("-- Run configuration -"))
+        .unwrap();
+    assert_eq!(lines[config].chars().count(), 60, "{e}");
+    let closing = lines[config..]
+        .iter()
+        .position(|l| !l.is_empty() && l.chars().all(|c| c == '-'))
+        .expect("a closing rule");
+    assert_eq!(lines[config + closing].chars().count(), 60, "{e}");
+    let results = lines
+        .iter()
+        .position(|l| l.starts_with("-- Results -"))
+        .unwrap();
+    assert_ne!(
+        lines[results - 1],
+        "",
+        "no blank line before the table: {e}"
+    );
+}
+
+/// A run on a terminal `cols` wide: what the screen shows, the raw
+/// transcript and the exit status. `None` when `script` is missing.
+#[cfg(target_os = "linux")]
+fn on_terminal(
+    cols: u32,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> Option<(Vec<String>, String, i32)> {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let args = pty::scan_args(dir.path(), &image);
+    let mut list: Vec<&str> = pty::as_strs(&args);
+    list.extend_from_slice(extra);
+    let (raw, code) = pty::run(cols, &list, env)?;
+    let rows = replay(&strip_ansi(&raw));
+    Some((rows, raw, code))
+}
+
+#[cfg(target_os = "linux")]
+const UTF8: [(&str, &str); 1] = [("LC_ALL", "C.UTF-8")];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_utf8_terminal_gets_the_window_banner_and_the_designed_layout() {
+    let Some((rows, raw, code)) = on_terminal(100, &[], &UTF8) else {
+        return;
+    };
+    let text = rows.join("\n");
+    assert_eq!(code, 0, "{text}");
+
+    // The window banner, in the order of the design.
+    let top = rows
+        .iter()
+        .position(|r| r.starts_with("┌── FF D8 FF ") && r.ends_with(" 0x0000A000 ──┐"))
+        .unwrap_or_else(|| panic!("no top frame:\n{text}"));
+    assert_eq!(rows[top].chars().count(), 58, "{text}");
+    assert_eq!(rows[top - 1], "", "a blank row above the frame");
+    assert_eq!(rows[top + 1], "");
+    for (n, row) in rows[top + 2..top + 8].iter().enumerate() {
+        assert!(row.starts_with("    "), "wordmark row {n}: {row:?}");
+        assert!(
+            row.chars().skip(4).all(|c| c == ' ' || is_banner_glyph(c)),
+            "{row:?}"
+        );
+    }
+    assert_eq!(rows[top + 2].trim_start(), WORDMARK_FIRST_ROW);
+    let bottom = top + 9;
+    assert!(
+        rows[bottom].starts_with("└── 0x0000D133 ") && rows[bottom].ends_with(" FF D9 ──┘"),
+        "{text}"
+    );
+    assert_eq!(rows[bottom].chars().count(), 58, "{text}");
+    assert!(
+        rows[bottom + 1].starts_with("    carve · recover · restore"),
+        "{text}"
+    );
+    assert!(rows[bottom + 1].ends_with("JPEG · PNG · PDF"), "{text}");
+    assert!(
+        rows[bottom + 2].starts_with(&format!("    v{}", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+    assert!(rows[bottom + 2].ends_with("FAT/exFAT · NTFS"), "{text}");
+    assert_eq!(
+        rows[bottom + 5],
+        "For authorized forensic and educational use only. Always work on a copy."
+    );
+
+    // The configuration block: no Version/Started (the banner and the closing
+    // line carry them), and a blank row instead of a closing rule.
+    let config = rows
+        .iter()
+        .position(|r| r.starts_with("-- Run configuration -"))
+        .unwrap_or_else(|| panic!("no configuration block:\n{text}"));
+    assert_eq!(rows[config].chars().count(), 78, "{text}");
+    let body: Vec<&String> = rows[config + 1..]
+        .iter()
+        .take_while(|r| r.starts_with("  "))
+        .collect();
+    assert!(body.iter().any(|r| r.starts_with("  Input ")), "{text}");
+    assert!(
+        !body
+            .iter()
+            .any(|r| r.starts_with("  Version") || r.starts_with("  Started")),
+        "{text}"
+    );
+    assert_eq!(rows[config + 1 + body.len()], "", "a blank row closes it");
+    assert!(
+        rows[config + 2 + body.len()].starts_with('['),
+        "the log follows the blank row:\n{text}"
+    );
+
+    // The column header sits above the first finding, after a blank row.
+    let first = rows.iter().position(|r| r.starts_with("[+] ")).unwrap();
+    assert_eq!(
+        rows[first - 1].trim_end(),
+        "    TYPE  OFFSET                         SIZE  VALIDITY    FILE"
+    );
+    assert_eq!(rows[first - 2], "");
+    assert_eq!(finding_lines(&text).len(), 3, "{text}");
+
+    // The table and the summary: green rules as wide as the table, a blank
+    // row before the table, a closing rule after the summary.
+    let results = rows
+        .iter()
+        .position(|r| r.starts_with("-- Results -"))
+        .unwrap();
+    assert_eq!(rows[results].chars().count(), 78, "{text}");
+    assert_eq!(rows[results - 1], "", "a blank row before the table");
+    let summary = rows
+        .iter()
+        .position(|r| r.starts_with("-- Summary -"))
+        .unwrap();
+    assert_eq!(rows[summary].chars().count(), 78, "{text}");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("  Status     : finished")),
+        "{text}"
+    );
+    let ending = rows
+        .iter()
+        .position(|r| r.starts_with("[*] ending @ "))
+        .unwrap();
+    assert_eq!(rows[ending - 1], "-".repeat(78), "{text}");
+    assert!(rows.iter().all(|r| r.chars().count() <= 100), "{text}");
+
+    // The colours that matter end to end: green status, gray frame, green
+    // heading, no 256-colour or true-colour sequence anywhere.
+    assert!(
+        raw.contains("\u{1b}[32mfinished"),
+        "a finished run is green: {raw:?}"
+    );
+    assert!(raw.contains("\u{1b}[90m"), "gray is used");
+    assert!(raw.contains("\u{1b}[32m-- Summary"), "headings are green");
+    assert!(!raw.contains("\u{1b}[38;"), "only the 16 basic colours");
+    assert!(!raw.contains("\u{1b}[48;"), "only the 16 basic colours");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_non_utf8_terminal_gets_the_ascii_banner_in_the_same_layout() {
+    for locale in ["C", "POSIX", "en_US.ISO-8859-1"] {
+        let Some((rows, raw, code)) = on_terminal(100, &[], &[("LC_ALL", locale)]) else {
+            return;
+        };
+        let text = rows.join("\n");
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            strip_ansi(&raw).is_ascii(),
+            "LC_ALL={locale}: not ASCII:\n{text}"
+        );
+        assert!(
+            text.contains("L   A   Z   A   R   E"),
+            "LC_ALL={locale}:\n{text}"
+        );
+        assert!(!text.contains("FF D8 FF"), "LC_ALL={locale}:\n{text}");
+        assert!(text.contains("authorized forensic"), "{text}");
+        // The layout does not depend on the banner: the header, the blank
+        // rows and the missing Version row are the same.
+        assert!(text.contains("    TYPE  OFFSET"), "{text}");
+        assert!(!text.contains("  Version"), "{text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_east_asian_locale_gets_the_ascii_banner() {
+    // Box-drawing characters are often drawn two columns wide there.
+    for locale in ["ja_JP.UTF-8", "zh_CN.UTF-8", "ko_KR.UTF-8"] {
+        // The shell that `script` starts inherits the variable too and may
+        // print an ASCII `setlocale` warning for a locale that is not
+        // installed; nothing below depends on the first rows being clean.
+        let Some((rows, raw, code)) = on_terminal(100, &[], &[("LC_ALL", locale)]) else {
+            return;
+        };
+        let text = rows.join("\n");
+        assert_eq!(code, 0, "{text}");
+        let odd: String = strip_ansi(&raw).chars().filter(|c| !c.is_ascii()).collect();
+        assert!(odd.is_empty(), "LC_ALL={locale}: {odd:?}\n{text}");
+        assert!(text.contains("L   A   Z   A   R   E"), "{text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn no_color_strips_the_colour_but_keeps_the_window_banner_glyphs() {
+    let env = [("LC_ALL", "C.UTF-8"), ("NO_COLOR", "1")];
+    let Some((rows, raw, code)) = on_terminal(100, &[], &env) else {
+        return;
+    };
+    let text = rows.join("\n");
+    assert_eq!(code, 0, "{text}");
+    assert!(!has_ansi(&raw), "NO_COLOR removes every sequence: {raw:?}");
+    assert!(
+        rows.iter().any(|r| r.trim_start() == WORDMARK_FIRST_ROW),
+        "the stripper must not mangle multi-byte characters:\n{text}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("┌── FF D8 FF ")),
+        "{text}"
+    );
+    assert!(text.contains("carve · recover · restore"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_window_banner_needs_59_columns_and_never_wraps() {
+    for cols in [59u32, 60, 64] {
+        let Some((rows, _, code)) = on_terminal(cols, &[], &UTF8) else {
+            return;
+        };
+        let text = rows.join("\n");
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            rows.iter().any(|r| r.starts_with("┌── FF D8 FF ")),
+            "{cols}:\n{text}"
+        );
+        let widest = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+        assert!(
+            widest <= cols as usize,
+            "{cols}: a row is {widest} wide:\n{text}"
+        );
+        // The notice is wrapped, not cut: its rows read as the whole sentence.
+        let notice: Vec<&str> = rows
+            .iter()
+            .map(String::as_str)
+            .skip_while(|r| !r.starts_with("For authorized"))
+            .take_while(|r| !r.is_empty())
+            .collect();
+        assert_eq!(
+            notice.join(" "),
+            "For authorized forensic and educational use only. Always work on a copy.",
+            "{cols}:\n{text}"
+        );
+        let banner_end = rows
+            .iter()
+            .position(|r| r.starts_with("-- Run configuration"))
+            .unwrap();
+        assert!(
+            rows[..banner_end].iter().all(|r| r.chars().count() < cols as usize),
+            "{cols}: no banner row reaches the last column (a legacy console would wrap it):\n{text}"
+        );
+    }
+    // One column fewer than the frame needs: the title-only banner, in ASCII.
+    let Some((rows, raw, code)) = on_terminal(58, &[], &UTF8) else {
+        return;
+    };
+    let text = rows.join("\n");
+    assert_eq!(code, 0, "{text}");
+    assert!(strip_ansi(&raw).is_ascii(), "{text}");
+    assert!(text.contains("Lazare v"), "{text}");
+    assert!(!text.contains("FF D8 FF"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dumb_terminal_no_banner_and_quiet_stay_ascii_in_a_utf8_locale() {
+    let dumb = [("LC_ALL", "C.UTF-8"), ("TERM", "dumb")];
+    let Some((rows, raw, _)) = on_terminal(100, &[], &dumb) else {
+        return;
+    };
+    assert!(strip_ansi(&raw).is_ascii(), "dumb:\n{}", rows.join("\n"));
+    assert!(
+        rows.iter().any(|r| r.starts_with("  Version")),
+        "no banner, so the version row stays"
+    );
+
+    let (rows, raw, _) = on_terminal(100, &["--no-banner"], &UTF8).unwrap();
+    let text = rows.join("\n");
+    assert!(
+        strip_ansi(&raw).is_ascii(),
+        "--no-banner leaves no glyph:\n{text}"
+    );
+    assert!(rows.iter().any(|r| r.starts_with("  Version")), "{text}");
+    assert!(rows.iter().any(|r| r.starts_with("  Started")), "{text}");
+    assert!(
+        text.contains("    TYPE  OFFSET"),
+        "the designed layout stays:\n{text}"
+    );
+
+    let (rows, raw, _) = on_terminal(100, &["-q"], &UTF8).unwrap();
+    let text = rows.join("\n");
+    assert!(strip_ansi(&raw).is_ascii(), "-q:\n{text}");
+    assert!(
+        !text.contains("OFFSET"),
+        "-q prints no column header:\n{text}"
+    );
+    assert_eq!(finding_lines(&text).len(), 3, "{text}");
+}

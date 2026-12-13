@@ -7,7 +7,9 @@
 
 use super::status::{self, RateEstimator, StatusView};
 use super::table::TypeRow;
-use super::{lines, term, Counters, Event, Finding, Level, Phase, Settings, Shared};
+use super::{
+    lines, term, BlockKind, Counters, Event, Finding, Level, Phase, Row, Settings, Shared,
+};
 use anstream::{AutoStream, StripStream};
 use anstyle::{AnsiColor, Style};
 use std::fs::File;
@@ -59,10 +61,19 @@ pub(super) struct Renderer {
     status_cols: usize,
     spinner: usize,
     last_draw: Instant,
+    /// A banner is on the screen, so the configuration block leaves out the
+    /// rows the banner and the closing line already carry.
+    banner_shown: bool,
+    /// The column header above the findings has been printed.
+    header_shown: bool,
 }
 
+/// Rows of the configuration block that a terminal with a banner does not
+/// repeat: the banner shows the version, the closing line the date.
+const BANNER_ROWS: [&str; 2] = ["Version", "Started"];
+
 fn status_style() -> Style {
-    Style::new().fg_color(Some(AnsiColor::Cyan.into()))
+    Style::new().fg_color(Some(AnsiColor::Green.into()))
 }
 
 impl Renderer {
@@ -85,6 +96,8 @@ impl Renderer {
             status_cols: 0,
             spinner: 0,
             last_draw: Instant::now(),
+            banner_shown: false,
+            header_shown: false,
         };
         renderer.log_header();
         renderer
@@ -137,7 +150,7 @@ impl Renderer {
             Event::Hint(text) => self.hint(&text),
             Event::Finding(finding) => self.finding(&finding),
             Event::Banner => self.banner(),
-            Event::Block { title, rows } => self.block(title, &rows),
+            Event::Block { kind, rows } => self.block(kind, &rows),
             Event::Table(rows) => self.table(&rows),
             Event::Ending(unix) => self.ending(unix),
             Event::Data(text) => self.data(&text),
@@ -191,6 +204,12 @@ impl Renderer {
 
     fn finding(&mut self, finding: &Finding) {
         let limit = self.settings.tty.then(|| self.width());
+        if self.settings.rich && !self.header_shown {
+            self.header_shown = true;
+            let mut header = String::from("\n");
+            lines::finding_header(limit, &mut header);
+            self.emit(&header, false);
+        }
         let mut terminal = String::new();
         lines::finding_line(finding, limit, &mut terminal);
         if limit.is_none() {
@@ -206,28 +225,61 @@ impl Renderer {
         if !self.settings.banner {
             return;
         }
+        let version = env!("CARGO_PKG_VERSION");
+        let width = self.width();
         let mut text = String::new();
-        lines::banner_block(env!("CARGO_PKG_VERSION"), self.width(), &mut text);
+        let window = self.settings.charset == term::Charset::Unicode
+            && lines::window_banner_block(version, width, &mut text);
+        if !window {
+            lines::banner_block(version, width, &mut text);
+        }
+        self.banner_shown = true;
         self.emit(&text, false);
     }
 
-    fn block(&mut self, title: &str, rows: &[(String, String)]) {
-        let limit = self.settings.tty.then(|| self.width().saturating_sub(1));
-        let mut terminal = String::new();
-        lines::block(title, rows, limit, &mut terminal);
-        if limit.is_none() {
-            self.emit(&terminal, true);
+    fn block(&mut self, kind: BlockKind, rows: &[Row]) {
+        let title = kind.title();
+        let pairs: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| (row.key.clone(), row.value.clone()))
+            .collect();
+        let mut full = String::new();
+        lines::block(title, &pairs, None, &mut full);
+        if !self.settings.tty {
+            self.emit(&full, true);
             return;
         }
-        let mut full = String::new();
-        lines::block(title, rows, None, &mut full);
+        let end = match kind {
+            BlockKind::Config => lines::BlockEnd::Blank,
+            BlockKind::Summary => lines::BlockEnd::Rule,
+        };
+        let shown: Vec<Row> = rows
+            .iter()
+            .filter(|row| {
+                !(kind == BlockKind::Config
+                    && self.banner_shown
+                    && BANNER_ROWS.contains(&row.key.as_str()))
+            })
+            .cloned()
+            .collect();
+        let layout = lines::BlockLayout::terminal(self.width().saturating_sub(1), end);
+        let mut terminal = String::new();
+        lines::block_rows(title, &shown, layout, &mut terminal);
         self.emit_split(&terminal, Some(&full));
     }
 
     fn table(&mut self, rows: &[TypeRow]) {
-        let mut text = String::new();
-        lines::table_block(rows, self.width(), &mut text);
-        self.emit(&text, true);
+        let width = self.width();
+        let mut full = String::new();
+        lines::table_block(rows, width, &mut full);
+        if !self.settings.rich {
+            self.emit(&full, true);
+            return;
+        }
+        let mut terminal = String::from("\n");
+        let rule_width = lines::terminal_rule_width(width.saturating_sub(1));
+        lines::table_block_with(rows, width, rule_width, &mut terminal);
+        self.emit_split(&terminal, Some(&full));
     }
 
     fn ending(&mut self, unix: u64) {

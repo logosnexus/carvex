@@ -4122,8 +4122,8 @@ Task: try five lessons from commercial recovery tools in Lazare, each as a thin,
       HTML report to choose what to keep, (3) save and resume a scan session,
       (4) multi-fragment assembly, (5) a read-error-tolerant disk imager. A
       sixth lesson (user-defined types) was not requested and is not done.
-Commit: none. The work is uncommitted on the local branch exp/commercial-lessons
-        (from main 4c518ed). dist/ was not rebuilt.
+Commit: 9a22e76 (local branch exp/commercial-lessons, from main 4c518ed). dist/
+        was not rebuilt in that commit; the dist rebuild after D-134 covers it.
 Change: new src/fs/{exfat,backup}.rs, src/session.rs, src/html/{mod,exif,thumb}.rs,
         src/scan/png_chain.rs, src/imaging.rs, src/cli/image_cmd.rs; edited
         src/fs/{fat32,mod,ntfs}.rs, src/image/mod.rs (per-sector read retries in
@@ -4200,9 +4200,9 @@ Task: merge the D-128..D-132 features "per best practice, not only opt-in": make
       write a file, take an input or cost something nobody asked for explicit,
       and say why for each. Delegated decision; one commit of its own so it can
       be reverted alone.
-Commit: none at the time of writing; the work is on the local branch
-        exp/commercial-lessons (from main 4c518ed), planned as two commits
-        (D-128..D-132, then D-133). dist/ was not rebuilt.
+Commit: 2b124dd, the second of the two commits on exp/commercial-lessons (after
+        9a22e76). dist/ was not rebuilt in that commit; the dist rebuild after
+        D-134 covers it.
 Change: D-128 is the default: src/fs/mod.rs loses DetectOptions, the *_with
         functions, EXTENDED_MARKER and `supported()`; probe order NTFS, FAT32,
         exFAT, FAT12/16, then the backup boot sectors when the primary one
@@ -4275,3 +4275,68 @@ None of the four remaining extras changes a default run. Nothing was pushed and
 `dist/` was not rebuilt: `check_dist` compares the committed `src/` with the
 commit the binaries came from (a02bbb1) and will say DIST STALE (exit 1 under
 `CI=true`) until `dist/` is rebuilt from the new tree.
+
+### UI redo — D-134: the designed terminal look, an ASCII fallback (2026-12-13)
+
+```text
+Task: redo the terminal UI after ui-artifacts.zip (carving-window banner, green
+        headings, gray frames, a column header over the findings) and make sure
+        it does not break on Windows, macOS or any other environment.
+        Presentation only: same flags, carved files, reports and exit statuses.
+Commit: the D-134 commit on branch ui-d134-terminal-ui (an entry cannot name the
+        commit that holds it: `git log --grep=D-134`); the dist rebuild is the
+        commit after it.
+Change: src/ui/term.rs CharsetPolicy (pure, read once in ui::init) chooses
+        between two banners; src/ui/banner.rs keeps the D-126 ASCII banner and
+        adds window_lines (58-column frame, needs 59 columns, glyph whitelist);
+        src/ui/lines.rs restyles everything to the 16 basic ANSI colours (gray =
+        bright black, no dim outside [DEBUG]) and adds the terminal layout
+        (BlockLayout/BlockEnd, finding_header, table_block_with) beside the
+        unchanged plain builders; src/ui/render.rs picks the layout by tty and
+        hides Version/Started only while a banner is on screen; src/ui/mod.rs
+        gains Row/Tone (footer is generic over Into<Row>); src/scan.rs gives the
+        summary rows their tones. README, CHANGELOG, docs/UI.md (layout, colours,
+        character-set rules, Windows and macOS notes, both banners, two real
+        samples), D-134 with an "Amended by" note under D-126. No flag, no
+        dependency, no unsafe, no engine change.
+New tests: 43 (530 -> 573 registered): ui::term 10
+        (CharsetPolicy per platform rule), ui::banner 10, ui::lines 15,
+        tests/ui_output.rs 8 (two on every OS: a pipe never gets a non-ASCII
+        byte, the plain layout is kept; six on a pseudo-terminal under explicit
+        locales). No existing test was edited (the diff of every test
+        module is additions only).
+Evidence: vs the D-126 binary (dist, a02bbb1), piped, 4 MiB of
+        mixed_fat32 with --mode raw --no-fs: default, -q, -v, --log-file,
+        --json, --color always and --color always --no-banner give identical
+        stderr, stdout, log file and exit status after masking clock, date,
+        elapsed, rate and output path (forced-colour runs after removing SGR;
+        SGR set {0 1 2 33 36 92 94 96 97} -> {0 1 32 33 90 97}); the --log-file
+        written during a UTF-8 terminal run (tmux, 100 columns) is identical
+        and pure ASCII. tmux runs at 20
+        to 250 columns under C.UTF-8, C, NO_COLOR and TERM=dumb: layout, glyphs
+        and colour runs compared with the package's screenshots. The
+        x86_64-pc-windows-gnu exe under Wine 10 in tmux: ASCII banner without
+        WT_SESSION, window banner with it, every glyph intact, fallback at 58
+        columns; Wine's own console breaks rows well short of the width, ASCII
+        ones too (the D-126 exe from dist does the same at 58, 60 and 100
+        columns), so this says nothing about a real Windows console. clippy -D warnings on the windows-gnu and
+        apple-darwin targets (found two helpers that were dead code off Linux).
+        cargo +1.85 check --locked on lib and bins.
+Gate: scripts/gate.sh GREEN on the working tree (LAZARE_REQUIRE_MKNTFS=1): fmt;
+        clippy -D warnings on all targets; size and argument limits; A10 225
+        (unchanged); 570 passed, 0 failed, 3 ignored (573 registered, 49
+        binaries); rustdoc -D warnings; MSRV 1.85; G9 66 options / 573 tests;
+        status green; PERF GREEN (s9_4m 0.363x of the committed baseline);
+        Part O pass; review repro 34 scenarios, 0 failures, 2 skipped; golden;
+        benchmark smoke. SKIPPED, tools not installed: actionlint, cargo-deny,
+        cargo-audit, coverage, fuzz smoke. check_dist: DIST STALE at the source
+        commit, allowed outside CI; dist/ is rebuilt in the commit after it.
+Decision: D-134.
+Residual risk / next: no run on real Windows or macOS (CI's two jobs would be
+        the first; the pseudo-terminal tests are Linux-only); a classic Windows
+        10 console gets the ASCII banner with no opt-in; ambiguous-width East
+        Asian terminals under a non-CJK locale are not detected; a live resize
+        and the status line on a legacy console wrap were not exercised. The Linux
+        and Windows binaries in dist/ are rebuilt from the D-134 commit in the
+        commit after it (dist/README.md).
+```
