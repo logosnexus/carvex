@@ -92,7 +92,7 @@
     "volumes": {
       "type": "array",
       "items": { "$ref": "#/$defs/volume" },
-      "description": "Every detected FAT32/NTFS volume with a scanned flag (A-07)."
+      "description": "Every detected volume (FAT12/16/32, exFAT, NTFS) with a scanned flag (A-07)."
     },
     "regions": {
       "type": "array",

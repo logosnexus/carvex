@@ -1535,8 +1535,8 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Experimental NTFS recovery (`--extended-fs`): `$ATTRIBUTE_LIST` extents, real
-// start VCNs and parent sequence numbers. Appended; nothing above changed.
+// NTFS recovery of real volumes: `$ATTRIBUTE_LIST` extents, real start VCNs and
+// parent sequence numbers. Appended; nothing above changed.
 // ---------------------------------------------------------------------------
 
 /// One non-resident `$DATA` extent the way a real volume writes it: the
@@ -1632,9 +1632,9 @@ fn listed_png_with(
     Listed { image, payload }
 }
 
-fn extended_rows(image: &[u8], hash: &str) -> (Vec<Value>, Value) {
+fn rows_with_hash(image: &[u8], hash: &str) -> (Vec<Value>, Value) {
     let dir = tempfile::tempdir().unwrap();
-    let scan = scan_with(image, dir.path(), true, &["--extended-fs"]);
+    let scan = scan_with(image, dir.path(), true, &[]);
     let rows = scan.report["files"]
         .as_array()
         .unwrap()
@@ -1653,11 +1653,11 @@ fn notes(row: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn ntfs_attribute_list_extents_merge_into_one_exact_file_only_when_extended() {
+fn ntfs_attribute_list_extents_merge_into_one_exact_file() {
     let Listed { image, payload } = listed_png(|_, _| {});
     let hash = sha256(&payload);
 
-    let (rows, report) = extended_rows(&image, &hash);
+    let (rows, report) = rows_with_hash(&image, &hash);
     assert_eq!(rows.len(), 1, "one row, not one per extent: {report}");
     let row = &rows[0];
     assert_eq!(row["original_name"], "listed.png");
@@ -1666,19 +1666,6 @@ fn ntfs_attribute_list_extents_merge_into_one_exact_file_only_when_extended() {
     assert!(found.contains(&"attribute_list_resolved"), "{found:?}");
     assert!(!found.contains(&"unsupported_mft_feature"), "{found:?}");
     assert_ne!(row["validity_reason"], "unsupported");
-
-    // Without the flag nothing changes: the list still marks the record
-    // unsupported and the two extents are not stitched together.
-    let dir = tempfile::tempdir().unwrap();
-    let plain = scan_with(&image, dir.path(), true, &[]);
-    assert!(
-        plain.report["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["sha256"] != hash.as_str()),
-        "default mode must not resolve attribute lists"
-    );
 }
 
 #[test]
@@ -1695,7 +1682,7 @@ fn ntfs_attribute_list_accepts_exactly_the_sequence_numbers_a_free_produces() {
     ];
     for (base_seq, reference_seq, merged) in cases {
         let Listed { image, payload } = listed_png_with(base_seq, reference_seq, |_, _| {});
-        let (rows, report) = extended_rows(&image, &sha256(&payload));
+        let (rows, report) = rows_with_hash(&image, &sha256(&payload));
         assert_eq!(
             rows.len(),
             usize::from(merged),
@@ -1705,14 +1692,14 @@ fn ntfs_attribute_list_accepts_exactly_the_sequence_numbers_a_free_produces() {
 }
 
 #[test]
-fn ntfs_extended_rules_reach_volumes_inside_a_partition_table() {
+fn ntfs_attribute_lists_are_resolved_for_volumes_inside_a_partition_table() {
     let Listed { image, payload } = listed_png(|_, _| {});
     let wrapped = common::mbr_image(&[(2048, 0x07, &image)]);
-    let (rows, report) = extended_rows(&wrapped, &sha256(&payload));
+    let (rows, report) = rows_with_hash(&wrapped, &sha256(&payload));
     assert_eq!(
         rows.len(),
         1,
-        "the marker must survive the partition loop: {report}"
+        "the partition loop must reach the same reader: {report}"
     );
     assert!(notes(&rows[0]).contains(&"attribute_list_resolved"));
 }
@@ -1726,7 +1713,7 @@ fn ntfs_attribute_list_extension_owned_by_another_file_is_not_trusted() {
     let mut record = image[at..at + 1024].to_vec();
     le64_mut(&mut record, 0x20, 12 | (3u64 << 48));
     image[at..at + 1024].copy_from_slice(&record);
-    let (rows, _) = extended_rows(&image, &sha256(&payload));
+    let (rows, _) = rows_with_hash(&image, &sha256(&payload));
     assert!(rows.is_empty(), "a foreign extension must not be merged");
 }
 
@@ -1736,7 +1723,7 @@ fn ntfs_attribute_list_with_a_vcn_gap_stays_unsupported() {
         // The continuation claims to start at VCN 2: VCN 1 is missing.
         *extension = vec![data_extent(2, &single_run(1, 300), 1, 0)];
     });
-    let (rows, report) = extended_rows(&image, &sha256(&payload));
+    let (rows, report) = rows_with_hash(&image, &sha256(&payload));
     assert!(rows.is_empty(), "{report}");
     let flagged = report["files"]
         .as_array()
@@ -1752,7 +1739,7 @@ fn ntfs_attribute_list_with_a_vcn_gap_stays_unsupported() {
 }
 
 #[test]
-fn ntfs_garbage_attribute_list_stays_unsupported_when_extended() {
+fn ntfs_garbage_attribute_list_stays_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     let mut image = synthetic_ntfs_image();
     let payload = png_1x1();
@@ -1767,7 +1754,7 @@ fn ntfs_garbage_attribute_list_stays_unsupported_when_extended() {
         ],
         false,
     );
-    let scan = scan_with(&image, dir.path(), true, &["--extended-fs"]);
+    let scan = scan_with(&image, dir.path(), true, &[]);
     let row = metadata_rows(&scan.report)
         .into_iter()
         .find(|row| row["sha256"] == sha256(&payload))
@@ -1778,7 +1765,7 @@ fn ntfs_garbage_attribute_list_stays_unsupported_when_extended() {
 }
 
 #[test]
-fn ntfs_extended_parent_check_follows_the_parent_record() {
+fn ntfs_parent_check_follows_the_parent_record() {
     // `file_name_value` points at parent record 5 with sequence 5.
     for (parent_seq, expect_mismatch) in [(5u16, false), (9u16, true)] {
         let dir = tempfile::tempdir().unwrap();
@@ -1804,7 +1791,7 @@ fn ntfs_extended_parent_check_follows_the_parent_record() {
             None,
         );
         put_record(&mut image, 5, mft_record(parent_seq, &[], false), None);
-        let scan = scan_with(&image, dir.path(), true, &["--extended-fs"]);
+        let scan = scan_with(&image, dir.path(), true, &[]);
         let row = scan.report["files"]
             .as_array()
             .unwrap()
@@ -1932,7 +1919,7 @@ fn delete_in_place(image: &mut [u8], name: &str) {
     not(lazare_has_mkntfs),
     ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
-fn ntfs3g_files_are_judged_by_their_real_attributes_when_extended() {
+fn ntfs3g_files_are_judged_by_their_real_attributes() {
     let dir = tempfile::tempdir().unwrap();
     let image_path = dir.path().join("ntfs.img");
     mkntfs_image(dir.path());
@@ -1962,26 +1949,18 @@ fn ntfs3g_files_are_judged_by_their_real_attributes_when_extended() {
         delete_in_place(&mut image, name);
     }
 
-    // Default mode keeps its historic rules, which misjudge these ordinary
-    // files: it reads the allocated size as a starting VCN and compares the
-    // parent's sequence number with the file's own.
-    let plain_dir = tempfile::tempdir().unwrap();
-    let plain = scan_with(&image, plain_dir.path(), true, &[]);
-    let unsupported = metadata_rows(&plain.report)
-        .into_iter()
-        .chain(plain.report["files"].as_array().unwrap())
-        .any(|row| notes(row).contains(&"unsupported_mft_feature"));
-    assert!(unsupported, "this documents the default-mode behaviour");
-
-    let ext_dir = tempfile::tempdir().unwrap();
-    let ext = scan_with(&image, ext_dir.path(), true, &["--extended-fs"]);
+    // Before D-133 the default rules misjudged these ordinary files: they read
+    // the allocated size as a starting VCN and compared the parent's sequence
+    // number with the file's own, so every one carried `unsupported_mft_feature`.
+    let out_dir = tempfile::tempdir().unwrap();
+    let scan = scan_with(&image, out_dir.path(), true, &[]);
     for (name, bytes) in &files {
-        let row = ext.report["files"]
+        let row = scan.report["files"]
             .as_array()
             .unwrap()
             .iter()
             .find(|row| row["sha256"] == sha256(bytes).as_str())
-            .unwrap_or_else(|| panic!("{name} not recovered: {}", ext.report));
+            .unwrap_or_else(|| panic!("{name} not recovered: {}", scan.report));
         assert_eq!(row["original_name"], *name);
         assert!(
             !notes(row).contains(&"unsupported_mft_feature"),
@@ -1990,7 +1969,7 @@ fn ntfs3g_files_are_judged_by_their_real_attributes_when_extended() {
         );
         assert!(!notes(row).contains(&"parent_sequence_mismatch"));
     }
-    assert!(ext.report["warnings"]
+    assert!(scan.report["warnings"]
         .as_array()
         .unwrap()
         .iter()
@@ -2001,10 +1980,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
     /// Whatever bytes sit in an `$ATTRIBUTE_LIST` and its would-be extension
-    /// record, the extended pass must neither panic nor invent bytes outside
+    /// record, the metadata pass must neither panic nor invent bytes outside
     /// the image.
     #[test]
-    fn ntfs_extended_attribute_lists_never_panic(
+    fn ntfs_attribute_lists_never_panic(
         list in proptest::collection::vec(any::<u8>(), 0..160),
         ext_vcn in 0u64..4,
         ext_record in 0u64..20,
@@ -2040,8 +2019,7 @@ proptest! {
         );
         let _ = base_seq;
         let source = common::MemSource::new(image.clone());
-        let opts = lazare::fs::DetectOptions { extended: true };
-        if let Ok(set) = lazare::fs::detect_all_with(&source, image.len() as u64, opts) {
+        if let Ok(set) = lazare::fs::detect_all(&source, image.len() as u64) {
             let mut known = HashSet::new();
             let mut scan_opts = scan_options(FileType::all().to_vec(), ScanMode::Unallocated);
             scan_opts.metadata = true;

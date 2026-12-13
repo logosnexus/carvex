@@ -1,7 +1,6 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 //! `exFAT` volumes: boot-sector parsing, allocation-bitmap free space and
-//! deleted file entry-set recovery (experimental; reached only through
-//! [`super::DetectOptions::extended`]).
+//! deleted file entry-set recovery.
 //!
 //! The parser is read-only and bounded.  A deleted `exFAT` file keeps its
 //! stream-extension entry, so its first cluster and exact length survive.  When

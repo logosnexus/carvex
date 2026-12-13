@@ -34,11 +34,11 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 #[command(
     name = "lazare",
     version,
-    about = "Header/footer file carver for JPEG, PNG and PDF with FAT32/NTFS awareness",
+    about = "Header/footer file carver for JPEG, PNG and PDF with FAT, exFAT and NTFS awareness",
     long_about = "Lazare recovers deleted JPEG, PNG and PDF files from raw disk images.\n\
 It combines signature carving (header/footer) with structural validation and,\n\
-for FAT32/NTFS, restricts scanning to unallocated clusters reported by the\n\
-filesystem allocation metadata (FAT or $Bitmap).",
+for FAT12/16/32, exFAT and NTFS, restricts scanning to unallocated clusters\n\
+reported by the filesystem allocation metadata (FAT, exFAT bitmap or $Bitmap).",
     override_usage = "lazare [OPTIONS] <COMMAND>",
     styles = HELP_STYLES,
     disable_help_flag = true,
@@ -159,10 +159,6 @@ struct InfoArgs {
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
     #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
-    /// Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup
-    /// boot sectors, NTFS attribute lists
-    #[arg(help_heading = "Input", display_order = 210, long)]
-    extended_fs: bool,
     /// Print machine-readable JSON
     #[arg(help_heading = "Output", display_order = 300, long)]
     json: bool,
@@ -419,7 +415,7 @@ struct ScanArgs {
     /// exactly one selected volume and filesystem detection.
     #[arg(help_heading = "Detection", display_order = 390, long)]
     free_stream: bool,
-    /// H-28/H-29: recover deleted FAT32 directory entries and NTFS MFT records.
+    /// H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records.
     /// Requires filesystem detection and at least one selected volume.
     #[arg(help_heading = "Detection", display_order = 400, long)]
     metadata: bool,
@@ -429,15 +425,6 @@ struct ScanArgs {
     /// Skip filesystem detection (raw scanning only)
     #[arg(help_heading = "Input", display_order = 220, long)]
     no_fs: bool,
-    /// Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup
-    /// boot sectors, NTFS attribute lists
-    #[arg(
-        help_heading = "Input",
-        display_order = 225,
-        long,
-        conflicts_with = "no_fs"
-    )]
-    extended_fs: bool,
     /// Hash the complete source image (streaming, can be slow)
     #[arg(help_heading = "Input", display_order = 230, long)]
     hash_image: bool,
@@ -648,26 +635,12 @@ fn info(args: InfoArgs) -> Result<i32> {
     // A forced offset or an explicit `--partition` is a single-volume view:
     // the user opted out of region accounting (same rule as `scan --offset`).
     if args.offset.is_some() || args.partition.is_some() {
-        let fs = fs::detect_guarded_with(
-            source,
-            len,
-            args.offset,
-            args.partition,
-            fs::DetectOptions {
-                extended: args.extended_fs,
-            },
-        )?;
+        let fs = fs::detect_guarded(source, len, args.offset, args.partition)?;
         let volumes = vec![VolumeSummary::from_fs(1, &fs, true)];
         return print_info(&args, len, &fs, volumes, Vec::new());
     }
 
-    let set = fs::detect_all_guarded_with(
-        source,
-        len,
-        fs::DetectOptions {
-            extended: args.extended_fs,
-        },
-    )?;
+    let set = fs::detect_all_guarded(source, len)?;
     let largest = fs::select_volumes(&set, PartitionSel::Largest)?;
     let selected = fs::select_volumes(&set, PartitionSel::All)?;
     // Keep the largest volume as the `filesystem` summary; `volumes[]` and
@@ -675,7 +648,7 @@ fn info(args: InfoArgs) -> Result<i32> {
     let primary = largest
         .first()
         .or_else(|| selected.first())
-        .context("no supported FAT32/NTFS filesystem found")?;
+        .context("no supported filesystem (FAT12/16/32, exFAT or NTFS) found")?;
     let volumes: Vec<VolumeSummary> = set
         .volumes
         .iter()
@@ -771,16 +744,8 @@ fn forced_offset_selection(
     // Forced boot-sector offset: a single volume, no partition table
     // interpretation, therefore no region accounting (user opt-out).
     let mut selection = ScanSelection::default();
-    let f = fs::detect_guarded_with(
-        source,
-        len,
-        Some(off),
-        None,
-        fs::DetectOptions {
-            extended: args.extended_fs,
-        },
-    )
-    .context("filesystem detection failed")?;
+    let f =
+        fs::detect_guarded(source, len, Some(off), None).context("filesystem detection failed")?;
     selection
         .volume_rows
         .push(VolumeSummary::from_fs(1, &f, true));
@@ -881,7 +846,7 @@ fn append_not_scanned_warnings(
             "VOLUME_UNSUPPORTED",
             format!(
                 "partition {} (type {}, byte {}) was not scanned: \
-             no supported FAT32/NTFS filesystem{}; \
+             no supported FAT12/16/32, exFAT or NTFS filesystem{}; \
              use --include-gaps to scan it raw",
                 p.index,
                 p.type_name,
@@ -956,10 +921,7 @@ fn detect_all_selection(
 ) -> Result<ScanSelection> {
     let selection_kind = args.partition.unwrap_or(PartitionSel::All);
     let explicit = args.partition.is_some();
-    let detect = fs::DetectOptions {
-        extended: args.extended_fs,
-    };
-    match fs::detect_all_guarded_with(source, len, detect) {
+    match fs::detect_all_guarded(source, len) {
         Err(e) => {
             if explicit || needs_fs {
                 return Err(e).context("filesystem detection failed");

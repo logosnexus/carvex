@@ -3,7 +3,7 @@
 **Lazare** is a Rust command-line tool for recovering **JPEG, PNG, and PDF** files from a disk image or partition image. It combines:
 
 - **Signature-based carving** (header/footer) with full **structural validation** rather than merely searching for an end byte;
-- **FAT32/NTFS filesystem detection** to scan only **unallocated** space, greatly reducing false positives;
+- **FAT12/16/32, exFAT and NTFS filesystem detection** to scan only **unallocated** space, greatly reducing false positives;
 - Parallel scanning per extent, suitable for large disk images;
 - JSON/CSV reports and an option to repair truncated files with a deep proof (`--repair`);
 - Bundled static Linux and Windows x86_64 binaries.
@@ -30,7 +30,7 @@ Detailed technical report (theoretical basis, design, experiments, limitations):
 | Area | Details |
 |---|---|
 | Formats | JPEG (baseline, progressive, EXIF thumbnail), PNG (all valid color types, CRC-32), PDF (xref table, incremental update, xref stream detection) |
-| Filesystems | FAT32 (reads the FAT table), NTFS (reads `$MFT` and `$Bitmap`), MBR/GPT, superfloppy; opt-in `--extended-fs`: FAT12, FAT16, exFAT, backup boot sectors, NTFS attribute lists |
+| Filesystems | FAT12, FAT16, FAT32 (read the FAT table), exFAT (allocation bitmap), NTFS (reads `$MFT`, `$Bitmap` and `$ATTRIBUTE_LIST`), MBR/GPT, superfloppy, backup boot sectors |
 | Scan modes | `auto`, `unallocated`, `raw`, `allocated` |
 | Structural validation | JPEG marker/segment walk; PNG chunk walk + CRC; PDF object/xref/`startxref`/`%%EOF` |
 | Noise resistance | Structural score threshold, minimum/maximum size, nested file removal, SHA-256 dedupe (optional) |
@@ -85,7 +85,7 @@ Free extents   : 7 (largest 48.7 MiB)
   --csv-report recovered-report.csv
 ```
 
-If `--mode` is not specified, the default mode is `auto`: use `unallocated` when FAT32/NTFS is detected, otherwise scan the whole image with `raw`.
+If `--mode` is not specified, the default mode is `auto`: use `unallocated` when a supported filesystem (FAT12/16/32, exFAT, NTFS) is detected, otherwise scan the whole image with `raw`.
 
 ### 4. Use the bundled binaries
 
@@ -136,7 +136,6 @@ Main options:
 | `--include-gaps` | `on` | Scan image regions outside every supported volume (gaps and partitions without a supported filesystem); on by default |
 | `--no-gaps` | `off` | Restore the historical behaviour: do not scan gaps or unsupported partitions (use with `--partition largest`) |
 | `--no-fs` | `off` | Skip filesystem detection (raw scanning only) |
-| `--extended-fs` | `off` | Experimental filesystem extras: FAT12, FAT16 and exFAT volumes, backup boot sectors, NTFS attribute lists |
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
 | `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
 | `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
@@ -161,7 +160,7 @@ Main options:
 | `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |
 | `--max-fragments <MAX_FRAGMENTS>` | `2` | Join a PNG of up to this many fragments, closing each break with the chunk CRC-32 (experimental; needs --fragment-recovery and --validate decode; 2 keeps B-06 as it was) |
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
-| `--metadata` | `off` | H-28/H-29: recover deleted FAT32 directory entries and NTFS MFT records. Requires filesystem detection and at least one selected volume |
+| `--metadata` | `off` | H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records. Requires filesystem detection and at least one selected volume |
 | `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |
@@ -228,7 +227,7 @@ but not the per-sector presence bitmap. Ordinary raw images keep the unchanged
 ### Bounded fragment recovery (B-06)
 
 `--fragment-recovery` enables an opt-in two-fragment gap-carving stage. Inside a
-detected FAT32/NTFS volume it joins a header fragment to a later
+detected volume (tested on FAT32 and NTFS) it joins a header fragment to a later
 cluster-aligned tail fragment. A contiguous, gap-free carve is left alone; a
 truncated carve, a carve with filler inside it, or a PDF carve containing more
 than one footer is probed with the deep validator. Supported gap classes are
@@ -271,18 +270,35 @@ embedded-header gaps. The stage is not a runlist/metadata reassembler, supports
 at most two fragments, remains opt-in, and is excluded from the published
 benchmark figures.
 
-### Opt-in extras (D-128 to D-132)
+### Filesystem support (D-128, the default since D-133)
 
-None of these changes a default run; each is off until its flag is given.
+`info` and `scan` read FAT12, FAT16, FAT32, exFAT and NTFS volumes, bare or
+inside an MBR/GPT, and in `auto` mode scan only their unallocated space.
+`--metadata` adds the names, sizes and times of the deleted entries (exFAT from
+the deleted entry set, FAT12/16 from the fixed root directory and the
+subdirectories, NTFS from `$MFT` including files whose runs sit in
+`$ATTRIBUTE_LIST` extension records). When sector 0 of a volume is wiped, the
+copy the format wrote identifies it (`FS_BOOT_BACKUP_USED`: FAT32 sector 6,
+exFAT sector 12, NTFS the last sector). A FAT12/16 boot sector is accepted only
+when the first FAT entry holds a media descriptor; a volume that fails this is
+scanned raw, as before. An exFAT `NoFatChain` file is exact; one that had a FAT
+chain is carved as contiguous and marked as an assumption. Verified against
+`mkfs.fat` volumes, `fsck.exfat`, `dump.exfat` and one real ntfs-3g volume, not
+against volumes written by other implementations. The orphan-MFT and
+orphan-directory scans are not implemented.
 
-- **`--extended-fs`** (`info` and `scan`) reads FAT12, FAT16 and exFAT volumes
-  and their deleted entries (names, sizes, times), uses the backup boot sector
-  when sector 0 is wiped (`FS_BOOT_BACKUP_USED`), and reads NTFS
-  `$ATTRIBUTE_LIST` extension records. An exFAT `NoFatChain` file is exact; one
-  that had a FAT chain is carved as contiguous and marked as an assumption.
-  Verified against `mkfs.fat` volumes, `fsck.exfat`, `dump.exfat` and one real
-  ntfs-3g volume, not against volumes written by other implementations. The
-  orphan-MFT and orphan-directory scans are not implemented.
+What changed for an existing user: a FAT12, FAT16 or exFAT volume that earlier
+releases scanned raw (exit 3, `FS_DETECTION_FAILED`, live files included) is
+now scanned like FAT32 and NTFS (`unallocated`, exit 0, deleted files only);
+`--mode raw` scans everything as before and `--no-fs` skips detection. NTFS
+`--metadata` no longer marks ordinary non-resident files
+`unsupported_mft_feature` / `parent_sequence_mismatch` (that was a defect: 30 of
+30 and 20 of 20 files on the benchmark images).
+
+### Opt-in extras (D-129 to D-132)
+
+Each of these writes an extra file or does extra work, so each stays behind its
+own flag or command; none changes a default run.
 - **`--html-report FILE`** writes one self-contained page after the other
   reports: no script, no network access, previews embedded, text from the image
   escaped, photos grouped by EXIF camera and capture day. JPEG and PNG get
@@ -304,7 +320,8 @@ None of these changes a default run; each is off until its flag is given.
   and four from 0 to 9 of 16 (16 of 16 each when IDAT chunks are 8 KiB), with no
   wrong stitch; a chunk cut twice, a backward order or duplicated pieces are not
   recovered, and an ambiguous chain writes nothing. JPEG multi-fragment assembly
-  is not implemented.
+  is not implemented. It stays at 2 by default: its evidence comes only from our
+  own corpus builder (D-133 lists what would promote it).
 - **`lazare image`** copies a source to one raw file:
 
   ```text
@@ -336,7 +353,7 @@ None of these changes a default run; each is off until its flag is given.
 
 For images with a partition table, Lazare 0.0.2 does not skip any volume or image region without reporting it (A-07):
 
-- By default (A-07 step 2), scan the free space of **all** FAT32/NTFS volumes and raw-scan every gap/unsupported partition; no region is skipped, so exit 0.
+- By default (A-07 step 2), scan the free space of **all** supported volumes (FAT12/16/32, exFAT, NTFS) and raw-scan every gap/unsupported partition; no region is skipped, so exit 0.
 - To restore the historical 0.0.1 behavior, use `--partition largest --no-gaps`: every unscanned volume/gap is reported with a **coded warning** on stderr and in `warnings[]` (`VOLUME_NOT_SCANNED`, `GAP_NOT_SCANNED`, `VOLUME_UNSUPPORTED`, `FS_DETECTION_FAILED`, `IMAGE_MODIFIED`), and the program exits 3.
 - A recognised but unparsable partition always emits `VOLUME_PARSE_FAILED` with its index, byte offset and underlying reason, even when another volume parses. The scan exits 3 but is not aborted (H-26).
 - To skip only gaps but still scan all volumes: `--no-gaps` (can be used with `--partition all`). `--include-gaps` remains accepted for compatibility with old scripts.
@@ -404,7 +421,7 @@ lazare signatures
 
 - **FAT32:** read the BPB and FAT table, mark clusters with entry `0` as free, and merge consecutive free clusters into physical extents. FAT32 uses only the first FAT copy; bad clusters (`0x0FFFFFF7`) are skipped.
 - **NTFS:** read the boot sector, MFT record 0, and the `$MFT` runlist, apply update sequence fixups, read record 6 (`$Bitmap`), then take clusters with bit `0` as free space.
-- **Partitioning:** try superfloppy at offset 0; if not present, read the MBR (and GPT if there is a protective MBR). By default, select all FAT32/NTFS volumes plus all gaps; use `--partition largest|all|N`, `--no-gaps`, or `--offset` to change the selection. Volumes/gaps that are not scanned (when the user deliberately skips them) are always reported (`volumes[]`, `regions[]`, `warnings[]`) rather than silently omitted.
+- **Partitioning:** try superfloppy at offset 0; if not present, read the MBR (and GPT if there is a protective MBR). By default, select all supported volumes (FAT12/16/32, exFAT, NTFS) plus all gaps; use `--partition largest|all|N`, `--no-gaps`, or `--offset` to change the selection. Volumes/gaps that are not scanned (when the user deliberately skips them) are always reported (`volumes[]`, `regions[]`, `warnings[]`) rather than silently omitted.
 - `--mode raw` ignores the filesystem and scans the whole image; `--mode allocated` scans the complement of free extents.
 
 ### 2. Parallel scanning
@@ -600,7 +617,7 @@ not supported, so those still require conversion with another forensic tool.
 
 ## Limitations and notes
 
-1. **FAT32 and NTFS by default.** FAT12/FAT16 and exFAT are read only with `--extended-fs`; ext4, APFS, and HFS+ are not supported. When encountering them, use `--mode raw`.
+1. **FAT12/16/32, exFAT and NTFS.** ext4, APFS, and HFS+ are not supported; when encountering them (or a volume lazare cannot parse), the scan falls back to raw with `FS_DETECTION_FAILED`, or use `--mode raw`. The FAT12/16 and exFAT readers were verified against `mkfs.fat`, `fsck.exfat` and our own writers, not against volumes from other implementations.
 2. **No reliance on directory entries.** Lazare does not read original filenames, sizes, or paths from the MFT/directory; output names are only a sequence number + offset.
 3. **Fragmented files.** By default the carver relies on header/footer and extent bounds; a fragmented file may be truncated, structurally wrong, or skipped. The opt-in `--fragment-recovery` stage now has a measured D1-style development profile: exact recall 4/6 (66.7%, Wilson 95% [30.0%, 90.3%]), splice rate 0/4 (Wilson 95% [0%, 49.0%]) and junk false-positive rate 0/24 (Wilson 95% [0%, 13.8%]); the larger X15 control recalled 3/3 files. It is not a runlist/metadata reassembler, only two fragments are joined (PNG only, up to eight with `--max-fragments`), and the frozen published benchmark excludes it.
 4. **Limited payload decoding.** By default, JPEG is checked for marker structure, PNG for chunk CRCs, and PDF structurally rather than by rendering. A PNG chunk-CRC mismatch is now an integrity failure: the file is still written with its unchanged score, but `validation=partial`, `validity=suspect` and a `chunk_crc` check name the chunk and offset. Decode mode recomputes every CRC and sets `validated_bytes` to the contiguous prefix ending at the last good chunk. `--validate decode` and B-06 stitches invoke the deep validator. PNG inflation streams IDAT through a fixed buffer and downgrades a declared image above `--max-decode-bytes` (default 256 MiB) to `partial` before inflating; JPEG and PDF decoder internals are not fully instrumented. A byte-aligned baseline JPEG tail swap between files with identical headers can still pass every implemented check and receive `validity=verified`; the measured residual rate is disclosed in `docs/baseline/jpeg_splice_v0.0.2.txt`. PDF decode mode now verifies bounded xref/trailer/catalog structure and stream lengths, but unsupported or budget-limited checks are `unverified`/`structural`, and no PDF rendering or content verification is performed. A verified PDF row carries `validity_reason=decoded_object_graph`; only the chosen revision contributes the xref score.
@@ -631,10 +648,10 @@ lazare/
 │   ├── util.rs              # image reading, extents, hashing, size parsing
 │   ├── fs/
 │   │   ├── mod.rs           # detect, MBR/GPT, FsInfo
-│   │   ├── fat32.rs         # BPB + FAT table (FAT12/16 with --extended-fs)
-│   │   ├── exfat.rs         # exFAT (--extended-fs)
-│   │   ├── backup.rs        # backup boot sectors (--extended-fs)
-│   │   └── ntfs.rs          # $MFT + $Bitmap, $ATTRIBUTE_LIST (--extended-fs)
+│   │   ├── fat32.rs         # BPB + FAT table (FAT12/16/32)
+│   │   ├── exfat.rs         # exFAT
+│   │   ├── backup.rs        # backup boot sectors
+│   │   └── ntfs.rs          # $MFT + $Bitmap, $ATTRIBUTE_LIST
 │   └── signatures/
 │       ├── mod.rs           # FileType, analyze, scoring
 │       ├── jpeg.rs
@@ -688,7 +705,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 527 tests (197 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 14 `exfat` + 11 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 9 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 530 tests (197 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 14 `exfat` + 14 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 9 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

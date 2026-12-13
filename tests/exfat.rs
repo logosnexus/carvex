@@ -1,5 +1,5 @@
-//! Experimental `exFAT` support (`--extended-fs`): detection, free space, deleted
-//! entry-set recovery and backup boot sectors.
+//! `exFAT` support: detection, free space, deleted entry-set recovery and backup
+//! boot sectors.
 //!
 //! The volumes are built in memory by a small writer that follows the exFAT
 //! specification. `export_fixture_for_fsck_exfat` writes one to disk so that
@@ -8,9 +8,7 @@
 
 mod common;
 
-use lazare::fs::{
-    self, exfat, DetectOptions, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS,
-};
+use lazare::fs::{self, exfat, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use common::{jpeg_with_cluster_split, pdf_with_cluster_split, png_with_cluster_split, MemSource};
 use proptest::prelude::*;
 use serde_json::Value;
@@ -382,13 +380,9 @@ fn limits() -> lazare::fs::MetadataLimits {
     DEFAULT_METADATA_LIMITS
 }
 
-fn extended() -> DetectOptions {
-    DetectOptions { extended: true }
-}
-
 fn detect(image: &[u8]) -> lazare::fs::FsInfo {
     let source = MemSource::new(image.to_vec());
-    fs::probe_with(&source, 0, image.len() as u64, None, None, extended())
+    fs::probe(&source, 0, image.len() as u64, None, None)
         .expect("probe")
         .expect("exFAT is detected")
 }
@@ -430,17 +424,19 @@ fn sample_files() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn an_exfat_volume_is_invisible_to_default_detection() {
+fn an_exfat_volume_is_recognised_by_default_detection() {
     let image = Writer::new("CARDVOL").image();
     let source = MemSource::new(image.clone());
-    assert!(fs::probe(&source, 0, image.len() as u64, None, None)
+    let probed = fs::probe(&source, 0, image.len() as u64, None, None)
         .unwrap()
-        .is_none());
-    assert!(fs::detect(&source, image.len() as u64, None, None).is_err());
+        .expect("probe recognises the exFAT boot sector");
+    assert_eq!(probed.kind, FsKind::ExFat);
+    let detected = fs::detect(&source, image.len() as u64, None, None).unwrap();
+    assert_eq!(detected.kind, FsKind::ExFat);
 }
 
 #[test]
-fn extended_detection_reads_geometry_label_and_free_space_from_the_bitmap() {
+fn detection_reads_geometry_label_and_free_space_from_the_bitmap() {
     let (png, jpeg, _) = sample_files();
     let mut w = Writer::new("CARDVOL");
     let a = w.add_file(FileSpec::new("a.png"), &png);
@@ -635,7 +631,7 @@ fn scan_report(image: &Path, dir: &Path, extra: &[&str]) -> (Value, String) {
 }
 
 #[test]
-fn the_cli_scans_an_exfat_volume_only_with_extended_fs() {
+fn the_cli_scans_an_exfat_volume_by_default_and_no_fs_opts_out() {
     let (png, jpeg, _) = sample_files();
     let mut w = Writer::new("CARDVOL");
     let a = w.add_file(FileSpec::new("trip.png"), &png);
@@ -646,18 +642,16 @@ fn the_cli_scans_an_exfat_volume_only_with_extended_fs() {
     let image = dir.path().join("card.img");
     stdfs::write(&image, w.image()).unwrap();
 
-    let (plain, _) = scan_report(&image, &dir.path().join("plain"), &[]);
-    assert!(plain["volumes"].as_array().unwrap().is_empty());
-    assert!(plain["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|w| w["code"] == "FS_DETECTION_FAILED"));
+    // `--no-fs` is the escape hatch: nothing is read as a volume and the
+    // whole image is scanned raw, as for a format lazare does not understand.
+    let (raw, _) = scan_report(&image, &dir.path().join("raw"), &["--no-fs"]);
+    assert!(raw["volumes"].as_array().unwrap().is_empty());
+    assert_eq!(raw["mode"], "raw");
 
     let (report, stderr) = scan_report(
         &image,
         &dir.path().join("ext"),
-        &["--extended-fs", "--metadata", "--types", "png,jpeg"],
+        &["--metadata", "--types", "png,jpeg"],
     );
     assert_eq!(report["filesystem"]["kind"], "exfat", "{stderr}");
     assert_eq!(report["mode"], "unallocated");
@@ -678,7 +672,7 @@ fn the_cli_scans_an_exfat_volume_only_with_extended_fs() {
 }
 
 #[test]
-fn a_wiped_primary_boot_sector_is_replaced_by_the_backup_when_asked() {
+fn a_wiped_primary_boot_sector_is_replaced_by_the_backup() {
     let (png, ..) = sample_files();
     let mut w = Writer::new("CARDVOL");
     let a = w.add_file(FileSpec::new("trip.png"), &png);
@@ -689,13 +683,13 @@ fn a_wiped_primary_boot_sector_is_replaced_by_the_backup_when_asked() {
     let path = dir.path().join("wiped.img");
     stdfs::write(&path, &image).unwrap();
 
-    // Default: nothing recognises the volume.
+    // `probe` reads the primary sector only and finds nothing ...
     let source = MemSource::new(image.clone());
     assert!(fs::probe(&source, 0, image.len() as u64, None, None)
         .unwrap()
         .is_none());
-    // Extended: the backup at sector 12 identifies it, and says so.
-    let (report, _) = scan_report(&path, dir.path(), &["--extended-fs", "--metadata"]);
+    // ... detection then tries the backup at sector 12, and says so.
+    let (report, _) = scan_report(&path, dir.path(), &["--metadata"]);
     assert_eq!(report["filesystem"]["kind"], "exfat");
     assert_eq!(
         report["filesystem"]["details"]["boot_sector"],
@@ -720,9 +714,9 @@ fn a_volume_whose_both_boot_sectors_are_gone_stays_unsupported() {
     let mut image = Writer::new("CARDVOL").image();
     image[..24 * BPS].fill(0);
     let source = MemSource::new(image.clone());
-    let found = fs::probe_with(&source, 0, image.len() as u64, None, None, extended()).unwrap();
+    let found = fs::probe(&source, 0, image.len() as u64, None, None).unwrap();
     assert!(found.is_none());
-    assert!(fs::detect_with(&source, image.len() as u64, None, None, extended()).is_err());
+    assert!(fs::detect(&source, image.len() as u64, None, None).is_err());
 }
 
 #[test]
@@ -745,7 +739,7 @@ fn hostile_boot_geometry_is_rejected_not_trusted() {
         image[*at..*at + bytes.len()].copy_from_slice(bytes);
         image[12 * BPS..13 * BPS].fill(0); // no backup to rescue it
         let source = MemSource::new(image.clone());
-        let result = fs::probe_with(&source, 0, image.len() as u64, None, None, extended());
+        let result = fs::probe(&source, 0, image.len() as u64, None, None);
         assert!(
             result.is_err() || result.unwrap().is_none(),
             "mutation at {at:#x} {bytes:?} was accepted"
@@ -777,7 +771,7 @@ proptest! {
         }
         let source = MemSource::new(image.clone());
         let len = image.len() as u64;
-        if let Ok(Some(info)) = fs::probe_with(&source, 0, len, None, None, extended()) {
+        if let Ok(Some(info)) = fs::probe(&source, 0, len, None, None) {
             prop_assert!(info.free_extents.iter().all(|e| e.offset + e.len <= len));
             let ctx = VolumeCtx {
                 source: &source,
@@ -826,6 +820,16 @@ fn export_fixture_for_fsck_exfat() {
         &pdf,
     );
     stdfs::write(Path::new(&dir).join("live.img"), w.image()).unwrap();
+
+    // The same kind of volume after two files were deleted, for the media
+    // comparison and for `fsck.exfat` to accept the deleted entry sets too.
+    let mut w = Writer::new("CARDVOL");
+    let a = w.add_file(FileSpec::new("trip.png"), &png);
+    let b = w.add_file(FileSpec::new("IMG_1.JPG"), &jpeg);
+    w.add_file(FileSpec::new("keep.txt"), b"this file stays allocated");
+    w.delete(&a, true, false);
+    w.delete(&b, true, false);
+    stdfs::write(Path::new(&dir).join("deleted.img"), w.image()).unwrap();
 }
 
 /// D-128, against the bar D-78 set for promoting a filesystem: `regions[]` is
@@ -853,7 +857,7 @@ fn regions_tile_an_exfat_image_in_every_mode() {
         &["--metadata"],
     ];
     for (n, mode) in modes.iter().enumerate() {
-        let mut extra = vec!["--extended-fs", "--types", "png,jpeg"];
+        let mut extra = vec!["--types", "png,jpeg"];
         extra.extend_from_slice(mode);
         let (report, stderr) = scan_report(&image, &dir.path().join(format!("run{n}")), &extra);
         assert_eq!(report["filesystem"]["kind"], "exfat", "{mode:?}: {stderr}");

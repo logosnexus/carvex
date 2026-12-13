@@ -8,17 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Five opt-in features from the comparison with commercial recovery tools
-  (D-128 to D-132). Every default run is unchanged: against the shipped
-  `dist/` binary `ab_bench.py --matrix` gives 24 of 24 identical rows on three
-  images, 32 of 32 filesystem-aware rows (report, tree digest, exit code) on
-  the four benchmark images, the same bytes read, and the same timings.
-  - `--extended-fs` (`info`, `scan`; D-128): FAT12, FAT16 and exFAT volumes,
-    deleted-entry names for them (exFAT `NoFatChain` files byte-exact, a chained
-    file marked as an assumption), the backup boot sector when sector 0 is wiped
-    (`FS_BOOT_BACKUP_USED`), and NTFS `$ATTRIBUTE_LIST` extension records. The
-    report's volume `kind` gains `fat12`, `fat16`, `exfat`. Not implemented:
-    orphan MFT and orphan FAT-directory scans.
+- Five features from the comparison with commercial recovery tools (D-128 to
+  D-132). The filesystem support is the default (D-133); the other four stay
+  behind their own flag or command. Against the shipped `dist/` binary the
+  raw-carving matrix (`ab_bench.py --matrix`, 24 rows) is identical on three
+  images and so are 28 of the 32 filesystem-aware rows (report, tree digest,
+  exit code) on the four benchmark images; the four that differ are the NTFS
+  `--metadata` rows listed under Fixed.
+  - Filesystem support (D-128, default since D-133; `info`, `scan`): FAT12,
+    FAT16 and exFAT volumes, deleted-entry names for them (exFAT `NoFatChain`
+    files byte-exact, a chained file marked as an assumption), the backup boot
+    sector when sector 0 is wiped (`FS_BOOT_BACKUP_USED`), and NTFS
+    `$ATTRIBUTE_LIST` extension records. The report's volume `kind` gains
+    `fat12`, `fat16`, `exfat`. A FAT12/16 boot sector is accepted only when the
+    first FAT entry holds a media descriptor. Not implemented: orphan MFT and
+    orphan FAT-directory scans. The `--extended-fs` flag of the first version of
+    this work was never released and does not exist.
   - `--html-report FILE` (`scan`; D-129): one self-contained page (no script,
     no network, previews as `data:` URIs, text escaped) with files grouped by
     EXIF camera and day. JPEG and PNG previews; PDFs, CMYK JPEGs and interlaced
@@ -35,7 +40,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     pieces go from 0 to 10 of 16 exact and four pieces from 0 to 9 of 16 (16 of
     16 each with 8 KiB IDAT chunks), with no splice; the failures are chunks cut
     twice. `options.max_fragments` in the report only when above 2. JPEG
-    multi-fragment assembly is not implemented (baseline 0 of 54).
+    multi-fragment assembly is not implemented (baseline 0 of 54). The default
+    stays 2 (D-133): the evidence is our own corpus only.
   - `lazare image SOURCE -o FILE [--map FILE]` (D-132): copy an E01, VHD, VMDK,
     split or raw source to one raw file, zero-filling and recording unreadable
     ranges (`--retries` per sector, `--on-read-error abort`, `--sparse`,
@@ -203,6 +209,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- NTFS `--metadata` (D-133): the rules for non-resident files misjudged every
+  ordinary deleted file. They read the allocated size (offset 0x28) as the
+  starting VCN and compared the parent's sequence number with the file's own,
+  so each file carried `unsupported_mft_feature` and `parent_sequence_mismatch`
+  and the run a `METADATA_UNSUPPORTED` warning: 30 of 30 and 20 of 20 files on
+  the two NTFS benchmark images. The starting VCN is now read at offset 0x10 and
+  the parent is compared with its own current sequence number; the notes and the
+  warning are gone for those files, the recovered files, their hashes and the
+  exit status (0) are the same, and the timing is unchanged (0.243 s and 0.239 s;
+  0.403 s and 0.403 s). Extension records are no longer reported as files of
+  their own.
 - H-47 follow-up (D-127): the PDF `smart` selection no longer depends on how
   much of the image was read when the footer was judged. A `%%EOF` that follows
   64 or more bytes which are no revision (stray text, another file's tail) is
@@ -385,6 +402,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Filesystem detection (D-133): FAT12, FAT16 and exFAT volumes, bare or in an
+  MBR/GPT, are recognised by `info` and `scan`. In `auto` mode they are scanned
+  like FAT32 and NTFS, `unallocated`, with exit status 0, where earlier releases
+  fell back to a raw scan of the whole image with `FS_DETECTION_FAILED` and exit
+  status 3; on a 16 MiB FAT16 image with four deleted files and one live file the
+  scan now reports the four deleted files (the live one only with `--mode raw`,
+  which returns the same five files as before, now with a `RAW_SCANS_ALLOCATED`
+  notice and exit status 0). `info` exits 0 for these volumes instead of 1. A volume whose primary boot sector is
+  unusable is identified through its backup boot sector (`FS_BOOT_BACKUP_USED`).
+  `--no-fs` is unchanged and skips detection. The "no filesystem" errors keep
+  their first words and add "(FAT12/16 and exFAT were tried too)". Images that
+  held no supported filesystem before (`DeletedImage.e01`) are scanned as before.
 - Terminal UI (D-126): the scan summary and the "JSON report:" / "CSV report:"
   lines moved from stdout to stderr, so stdout carries only command output and
   `--json`; `-q` now means findings, warnings and errors (warnings stay, exit

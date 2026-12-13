@@ -2715,7 +2715,7 @@ pub fn plan_extents(
         ScanMode::Unallocated => {
             if volumes.is_empty() {
                 bail!(
-                    "--mode unallocated requires a supported FAT32/NTFS filesystem \
+                    "--mode unallocated requires a supported filesystem (FAT12/16/32, exFAT or NTFS) \
                      (use --mode raw to force)"
                 );
             }
@@ -2729,7 +2729,7 @@ pub fn plan_extents(
         ScanMode::Allocated => {
             if volumes.is_empty() {
                 bail!(
-                    "--mode allocated requires a supported FAT32/NTFS filesystem \
+                    "--mode allocated requires a supported filesystem (FAT12/16/32, exFAT or NTFS) \
                      (use --mode raw to force)"
                 );
             }
@@ -7255,11 +7255,7 @@ fn deleted_entries_for_volume(
         fat: volume.fat_cache.as_deref(),
     };
     match catch_unwind(AssertUnwindSafe(|| {
-        fsx::deleted_entries_with(
-            &volume_ctx,
-            ctx.limits,
-            volume.details.contains_key(fsx::EXTENDED_MARKER),
-        )
+        fsx::deleted_entries(&volume_ctx, ctx.limits)
     })) {
         Ok(Ok(deleted)) => {
             state.stats.mft_scanned = state
@@ -7674,7 +7670,7 @@ fn append_metadata_pass_warnings(state: &mut MetadataPassState<'_>, max_candidat
     }
 }
 
-/// Recover deleted FAT32/NTFS entries and turn them into report rows.
+/// Recover deleted FAT, exFAT and NTFS entries and turn them into report rows.
 ///
 /// The pass is deliberately additive: it never rewrites results from the normal
 /// scan, and metadata alone never promotes a file to `verified`.

@@ -732,11 +732,7 @@ struct DeletedAttr {
     runs: Vec<Run>,
     data_size: u64,
     initialized_size: u64,
-    /// Historic field, read from offset 0x28 (the *allocated size* of a
-    /// non-resident attribute).  Default mode keeps judging records by it so
-    /// that its output does not change; see [`DeletedAttr::start_vcn`].
-    lowest_vcn: u64,
-    /// The real starting VCN of this extent (offset 0x10).
+    /// The starting VCN of this extent (offset 0x10; zero for a resident one).
     start_vcn: u64,
 }
 
@@ -788,8 +784,7 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             sanitize_name(&String::from_utf16_lossy(&units), limits.max_name_bytes)
         };
 
-        let (resident, runs, data_size, initialized_size, lowest_vcn, start_vcn) = if non_resident {
-            let lowest_vcn = u64_at(rec, pos.saturating_add(0x28))?;
+        let (resident, runs, data_size, initialized_size, start_vcn) = if non_resident {
             let data_size = u64_at(rec, pos.saturating_add(0x30))?;
             let initialized_size = u64_at(rec, pos.saturating_add(0x38))?;
             let run_off = u16_at(rec, pos.saturating_add(0x20))? as usize;
@@ -807,14 +802,7 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             for r in &mut runs {
                 r.vcn = r.vcn.saturating_add(start_vcn);
             }
-            (
-                None,
-                runs,
-                data_size,
-                initialized_size,
-                lowest_vcn,
-                start_vcn,
-            )
+            (None, runs, data_size, initialized_size, start_vcn)
         } else {
             let value_len = u32_at(rec, pos.saturating_add(0x10))? as usize;
             let value_off = u16_at(rec, pos.saturating_add(0x14))? as usize;
@@ -837,7 +825,6 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
                 value_len as u64,
                 value_len as u64,
                 0,
-                0,
             )
         };
         out.push(DeletedAttr {
@@ -849,7 +836,6 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             runs,
             data_size,
             initialized_size,
-            lowest_vcn,
             start_vcn,
         });
         pos = attr_end;
@@ -986,25 +972,15 @@ fn reference_names(reference: u16, current: SeqState) -> bool {
         || (!current.in_use && reference == previous_sequence(current.seq))
 }
 
-/// How the `$FILE_NAME` parent reference is validated.
-#[derive(Clone, Copy)]
-enum ParentCheck {
-    /// Historic rule: compare the reference's sequence number with the
-    /// record's *own* sequence number.
-    OwnSequence,
-    /// Compare with the parent record's current state; `None` when that record
-    /// could not be read, in which case nothing is claimed.
-    Parent(Option<SeqState>),
-}
-
 struct NtfsRecordMetaCtx<'a> {
     attrs: &'a [DeletedAttr],
     data: &'a DeletedAttr,
     geom: &'a NtfsGeometry,
     limits: &'a MetadataLimits,
     count: u64,
-    seq: u16,
-    parent: ParentCheck,
+    /// The parent record's current state named by `$FILE_NAME`; `None` when
+    /// that record could not be read, in which case nothing is claimed.
+    parent: Option<SeqState>,
 }
 
 struct NtfsRecordMeta {
@@ -1017,7 +993,7 @@ struct NtfsRecordMeta {
 fn ntfs_record_meta(ctx: &NtfsRecordMetaCtx<'_>) -> NtfsRecordMeta {
     let mut notes: Vec<String> = Vec::new();
     let mut unsupported = ctx.attrs.iter().any(|a| {
-        a.type_id == 0x20 || (a.flags & 0x0001) != 0 || (a.flags & 0x4000) != 0 || a.lowest_vcn > 0
+        a.type_id == 0x20 || (a.flags & 0x0001) != 0 || (a.flags & 0x4000) != 0 || a.start_vcn > 0
     });
     if unsupported {
         notes.push("unsupported_mft_feature".to_string());
@@ -1058,12 +1034,9 @@ fn ntfs_record_meta(ctx: &NtfsRecordMetaCtx<'_>) -> NtfsRecordMeta {
     {
         let parent_seq = (parent >> 48) as u16;
         let parent_no = parent & 0x0000_FFFF_FFFF_FFFF;
-        let mismatch = match ctx.parent {
-            ParentCheck::OwnSequence => parent_seq != 0 && parent_seq != ctx.seq,
-            ParentCheck::Parent(current) => {
-                current.is_some_and(|current| !reference_names(parent_seq, current))
-            }
-        };
+        let mismatch = ctx
+            .parent
+            .is_some_and(|current| !reference_names(parent_seq, current));
         if mismatch {
             notes.push("parent_sequence_mismatch".to_string());
             unsupported = true;
@@ -1237,7 +1210,6 @@ struct MftScan<'a, 'b> {
     limits: &'a MetadataLimits,
     volume_end: u64,
     total_records: u64,
-    extended: bool,
     /// Current sequence number of parent records already looked up.
     parents: std::cell::RefCell<BTreeMap<u64, Option<SeqState>>>,
 }
@@ -1461,30 +1433,21 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
     }
     // An extension record continues another file's attributes; it is read
     // through that file's `$ATTRIBUTE_LIST`, never as a file of its own.
-    if scan.extended && u64_at(&rec, 0x20).is_ok_and(|base| base & 0x0000_FFFF_FFFF_FFFF != 0) {
+    if u64_at(&rec, 0x20).is_ok_and(|base| base & 0x0000_FFFF_FFFF_FFFF != 0) {
         return Ok(RecordOutcome::Nothing);
     }
     let Ok(mut attrs) = parse_deleted_attrs(&rec, limits) else {
         return Ok(RecordOutcome::Nothing);
     };
     let mut list_note = None;
-    let mut parent = ParentCheck::OwnSequence;
-    if scan.extended {
-        // The experimental path judges records by their real start VCN and by
-        // the parent's current sequence number; default mode keeps its
-        // historic rules unchanged (they misjudge ordinary real-volume files).
-        for attr in &mut attrs {
-            attr.lowest_vcn = attr.start_vcn;
-        }
-        if attrs.iter().any(|a| a.type_id == 0x20) {
-            let (resolved, note) = resolve_attribute_list(scan, (index, seq), attrs);
-            attrs = resolved;
-            list_note = Some(note);
-        }
-        parent = ParentCheck::Parent(
-            parent_reference(&attrs).and_then(|number| scan.record_sequence(number)),
-        );
+    if attrs.iter().any(|a| a.type_id == 0x20) {
+        let (resolved, note) = resolve_attribute_list(scan, (index, seq), attrs);
+        attrs = resolved;
+        list_note = Some(note);
     }
+    // A reference to the parent is judged against the parent's own current
+    // sequence number, not this record's.
+    let parent = parent_reference(&attrs).and_then(|number| scan.record_sequence(number));
     let Some(data) = attrs.iter().find(|a| a.type_id == 0x80 && a.name.is_none()) else {
         return Ok(RecordOutcome::Nothing);
     };
@@ -1494,7 +1457,6 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
         geom,
         limits,
         count: scan.total_records,
-        seq,
         parent,
     });
     let unsupported = meta.unsupported;
@@ -1542,21 +1504,13 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
 }
 
 /// Recover deleted NTFS `$MFT` records, bounded by `limits`.
+///
+/// A file whose `$DATA` runs spill into extension records is read through its
+/// `$ATTRIBUTE_LIST`; extension records are never reported as files of their own.
 pub fn deleted_entries(
     ctx: &VolumeCtx<'_>,
     boot: &[u8],
     limits: &MetadataLimits,
-) -> Result<DeletedEntries> {
-    deleted_entries_with(ctx, boot, limits, false)
-}
-
-/// [`deleted_entries`] with the experimental extensions (`$ATTRIBUTE_LIST`
-/// resolution) switched on by `extended`.
-pub fn deleted_entries_with(
-    ctx: &VolumeCtx<'_>,
-    boot: &[u8],
-    limits: &MetadataLimits,
-    extended: bool,
 ) -> Result<DeletedEntries> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
     let ntfs = NtfsCtx {
@@ -1599,7 +1553,6 @@ pub fn deleted_entries_with(
         limits,
         volume_end,
         total_records,
-        extended,
         parents: std::cell::RefCell::default(),
     };
     let mut out = Vec::new();
