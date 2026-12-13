@@ -414,6 +414,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--no-fs` is unchanged and skips detection. The "no filesystem" errors keep
   their first words and add "(FAT12/16 and exFAT were tried too)". Images that
   held no supported filesystem before (`DeletedImage.e01`) are scanned as before.
+- Terminal UI (D-134): the new design of `ui-artifacts.zip`. On a terminal the
+  banner is a carving window (`FF D8 FF` ... `FF D9`) around a block-letter
+  name, drawn with block and box-drawing characters; headings and the status
+  line are green, frames, timestamps and offsets gray, warnings yellow (the
+  16 basic ANSI colours only); a gray `TYPE OFFSET SIZE VALIDITY FILE` header
+  precedes the first finding; heading rules are as wide as the results table
+  (78 columns); the run-configuration block drops `Version` and `Started` when
+  a banner shows them and ends in a blank line; the summary colours `Status`
+  and `Recovered` and ends in a gray rule. The window banner appears only on a
+  terminal that is known to draw it (UTF-8 locale on Linux/macOS; Windows
+  Terminal, VS Code, ConEmu or Git Bash on Windows) and 59 columns or wider;
+  `cmd.exe` and classic PowerShell consoles, non-UTF-8 and East Asian locales,
+  `TERM=dumb` and every pipe get the previous ASCII banner (`NO_COLOR` only
+  removes colour: a UTF-8 terminal with it still gets the window banner). The
+  banner's last row says `FAT/exFAT · NTFS` where the design said
+  `FAT32 · NTFS`. A pipe, `--json` and the `--log-file` keep the plain layout
+  (60-column rules, `Version`/`Started` rows, no header): against the D-126
+  binary their text is identical, and so is `--color always` once the colour
+  codes are removed. The colours of `[*]` (blue to gray), `[-]` (dim red to
+  gray) and the offset (cyan to gray) changed. No flag was added; the engine,
+  the reports and the exit statuses are untouched.
 - Terminal UI (D-126): the scan summary and the "JSON report:" / "CSV report:"
   lines moved from stdout to stderr, so stdout carries only command output and
   `--json`; `-q` now means findings, warnings and errors (warnings stay, exit

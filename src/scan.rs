@@ -8463,23 +8463,27 @@ pub fn print_results(report: &ScanReport) {
 
 /// The rows of the closing block: elapsed time, bytes scanned, files
 /// recovered, output path (and the candidate accounting).
-fn footer_rows(report: &ScanReport) -> Vec<(String, String)> {
+fn footer_rows(report: &ScanReport) -> Vec<crate::ui::Row> {
+    use crate::ui::{Row, Tone};
     let stats = &report.stats;
-    let status = if report.interrupted {
-        "interrupted (Ctrl+C): the report is partial"
+    let (status, tone) = if report.interrupted {
+        ("interrupted (Ctrl+C): the report is partial", Tone::Warn)
     } else if report.warnings.iter().any(Warning::incomplete) {
-        "incomplete: evidence may be missing (see the warnings)"
+        (
+            "incomplete: evidence may be missing (see the warnings)",
+            Tone::Warn,
+        )
     } else {
-        "finished"
+        ("finished", Tone::Good)
     };
     let mut rows = vec![
-        ("Status".to_string(), status.to_string()),
-        (
-            "Elapsed".to_string(),
+        Row::new("Status", status).toned(tone),
+        Row::new(
+            "Elapsed",
             crate::util::human_duration(u128::from(report.duration_ms)),
         ),
-        (
-            "Scanned".to_string(),
+        Row::new(
+            "Scanned",
             format!(
                 "{} in {} extent(s) [{}] at {:.1} MiB/s",
                 human_size(report.bytes_scanned),
@@ -8488,8 +8492,8 @@ fn footer_rows(report: &ScanReport) -> Vec<(String, String)> {
                 report.throughput_mib_s
             ),
         ),
-        (
-            "Candidates".to_string(),
+        Row::new(
+            "Candidates",
             format!(
                 "{} examined | {} carved | {} rejected",
                 stats.candidates, stats.carved, stats.rejected
@@ -8511,14 +8515,19 @@ fn footer_rows(report: &ScanReport) -> Vec<(String, String)> {
     .map(|(name, count)| format!("{name}={count}"))
     .collect();
     if !filtered.is_empty() {
-        rows.push(("Filtered".to_string(), filtered.join(" ")));
+        rows.push(Row::new("Filtered", filtered.join(" ")));
     }
     let bytes: u64 = report.files.iter().map(|f| f.size).sum();
-    rows.push((
-        "Recovered".to_string(),
+    let recovered = Row::new(
+        "Recovered",
         format!("{} file(s), {}", report.files.len(), human_size(bytes)),
-    ));
-    rows.push(("Output".to_string(), report.output_dir.clone()));
+    );
+    rows.push(if report.files.is_empty() {
+        recovered
+    } else {
+        recovered.toned(Tone::Good)
+    });
+    rows.push(Row::new("Output", report.output_dir.clone()));
     rows
 }
 

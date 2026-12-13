@@ -195,16 +195,24 @@ Main options:
 
 On a terminal `carvex scan` shows a banner, a run-configuration block,
 timestamped log lines (UTC), one live status line (bytes, percent, rate, ETA,
-candidates), a `[+]` line for each carved file, a results table by file type
-and a footer ending with `ending @ HH:MM:SS`. Everything meant for people goes
-to **stderr**; **stdout** stays free for `--json` (one JSON object per finding)
-and for `info` and `signatures`. In a pipe or a file there is no banner, colour
-or status line. `--color auto|always|never`, `--no-color` (and `NO_COLOR`),
-`--no-banner`, `-q`, `-v`/`-vv`, `--debug` and `--log-file PATH` change what is
-shown; none of them changes what is carved, the reports or the exit status.
-A run stopped by Ctrl+C (exit 4) still prints its partial summary. The layout,
-log levels, flags and the logo are described in [`docs/UI.md`](docs/UI.md)
-(D-126).
+candidates), a `[+]` line for each carved file under a column header, a
+results table by file type and a footer ending with `ending @ HH:MM:SS`.
+Everything meant for people goes to **stderr**; **stdout** stays free for
+`--json` (one JSON object per finding) and for `info` and `signatures`. In a
+pipe or a file there is no banner, colour or status line, and the layout stays
+the plain one that scripts read. `--color auto|always|never`, `--no-color` (and
+`NO_COLOR`), `--no-banner`, `-q`, `-v`/`-vv`, `--debug` and `--log-file PATH`
+change what is shown; none of them changes what is carved, the reports or the
+exit status. A run stopped by Ctrl+C (exit 4) still prints its partial summary.
+
+The banner is a carving window drawn with block characters on a terminal that
+is known to draw them (a UTF-8 locale on Linux and macOS; Windows Terminal,
+VS Code, ConEmu and Git Bash on Windows) and 59 columns or wider. Every other
+terminal, including `cmd.exe` and PowerShell in a classic console, a `C`
+locale and a pipe, gets an ASCII banner; only the banner is ever non-ASCII, and
+`--no-banner` removes it if the automatic choice does not suit your console.
+The layout, colours, log levels, flags and both banners are described in
+[`docs/UI.md`](docs/UI.md) (D-126, D-134).
 
 ### Evidence image sources
 
@@ -705,7 +713,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 530 tests (197 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 14 `exfat` + 14 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 9 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 22 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 573 tests (232 unit + 15 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 14 `exfat` + 14 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 9 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 30 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

@@ -3591,6 +3591,15 @@ decision, and the consequences.
 
 ## D-126. Terminal UI redesign: one presentation layer, no engine change (2026-12-12)
 
+> **Amended by D-134:** item 11 (ASCII only) no longer holds for the banner: a
+> terminal that is known to draw them gets a banner of block and box-drawing
+> characters, chosen from the environment without an unsafe call, and every
+> other terminal keeps the ASCII banner and logo described here. On a terminal
+> that shows a banner the configuration block no longer repeats `Version` and
+> `Started` (item 4), and the colours listed in `docs/UI.md` changed to gray and
+> green; a pipe and the log file are unchanged. The text below records the
+> decision as it was taken.
+
 - **Context:** the console output was `println!`/`eprintln!` calls spread over
   `cli.rs`, `scan.rs`, `fs` and `signatures`, two progress-printer threads that
   wrote `\r` frames over each other's text, and a first-20 cap on the `[+]`
@@ -4382,3 +4391,168 @@ decision, and the consequences.
   (cargo-fuzz and nightly are not installed; the fuzz crate was only compiled),
   the Wine runs, and anything on macOS (Windows and macOS got `clippy -D
   warnings` only).
+
+## D-134. Terminal UI: the carving-window banner and the designed layout, with an ASCII fallback (2026-12-13)
+
+- **Context:** The request was to redo the terminal UI after the design in
+  `ui-artifacts.zip` and to make sure it does not break on other environments
+  such as Windows and macOS. The package holds a banner function (a
+  `FF D8 FF` ... `FF D9` frame around an "ANSI Shadow" wordmark and two text
+  rows) and two screenshots: the banner, and a whole run with its colours, a
+  column header over the findings and green headings. The design is Unicode;
+  D-126 item 11 had chosen ASCII only, because telling a UTF-8 console from a
+  legacy one on Windows needs an unsafe Win32 call or one more dependency. This
+  decision amends item 11 (D-126's own text is unchanged) and is meant to be one
+  commit, so that `git revert` brings the D-126 look back. No flag, no
+  dependency, no `unsafe` and no engine change: the carved files, the reports
+  and the exit statuses are untouched.
+- **Decision:**
+  1. **Two banners, chosen once at start-up.** `src/ui/banner.rs` keeps the
+     D-126 ASCII banner as it was (`LOGO`, `banner_lines`) and adds
+     `window_lines` for the design. `CharsetPolicy` (`src/ui/term.rs`, beside
+     `ColorPolicy`) is a plain value read from the environment once in
+     `ui::init`; its `charset()` is a pure function, so every platform's rules
+     are unit-tested on any host. The window banner needs all of: stderr is a
+     terminal (a pipe stays ASCII even with `--color always`, because whatever
+     reads it may decode it with a legacy code page); `TERM` is not `dumb`; no
+     locale (`LC_ALL`, else `LC_CTYPE`, else `LANG`) that is non-UTF-8 or
+     Japanese, Korean or Chinese (those terminals often draw box characters two
+     columns wide); and then, on Unix, a UTF-8 locale or, with no locale set, a
+     known terminal (`TERM_PROGRAM` Apple_Terminal, iTerm.app, vscode, WezTerm,
+     ghostty, Hyper or WarpTerminal; `WT_SESSION`; `ConEmuPID`; `MSYSTEM` with an
+     xterm `TERM`); on Windows only the known terminals, because a console has no
+     locale variable and telling a Unicode font from a raster one needs the
+     unsafe call D-126 declined. It also needs 59 columns: the frame is 58 wide
+     and a row as wide as the terminal wraps early on a legacy console. A
+     narrower terminal gets the D-126 banner, which itself falls to a title row
+     below 59 columns.
+  2. **Characters are confined to the banner.** Every non-ASCII character of
+     the window banner is on a whitelist (box drawing, block elements and `·`)
+     that a test enforces, and widths are counted in `char`s over that set, never
+     with `display_width` (it counts every non-ASCII character as two columns,
+     right for truncating text and wrong for a frame). Log lines, tables, rules
+     and the status line stay ASCII. `--no-banner` is the escape for a console
+     the policy misjudges.
+  3. **Layout.** A terminal gets the designed layout: green heading rules 78
+     columns wide (the table's width; less on a narrower terminal), no `Version`
+     and `Started` row while a banner is on screen, a blank line after the
+     configuration block instead of a closing rule, a gray column header
+     (`TYPE OFFSET SIZE VALIDITY FILE`, in the columns of the finding lines) once
+     above the first finding (not with `-q`), a blank line before `-- Results`,
+     tones in the summary (`Status` green when finished and yellow when
+     incomplete or interrupted, `Recovered` green when files were written) and a
+     gray closing rule. A pipe and the `--log-file` keep the D-126 layout
+     (60-column rules, `Version` and `Started`, a closing rule, no header): the
+     terminal layout is a second path chosen by `tty`, and the plain builders
+     keep their signatures. `ui::Row` and `ui::Tone` carry the tones;
+     `ui::footer` is generic over `Into<Row>`, so `(String, String)` callers
+     (`carvex image`) compile unchanged.
+  4. **Colour: the sixteen basic ANSI colours.** Gray is bright black (`90`),
+     green `32`, yellow `33`. `[*]`, `[-]`, the timestamp, the offset and the
+     frames are gray; `[+]`, the headings, the status line and the wordmark are
+     green; the ASCII banner uses the same gray and green. The Windows console
+     API (`anstream`'s fallback when virtual-terminal processing is not
+     available) maps only the sixteen and drops dim, so D-126's `dimmed()` text
+     became gray and its cyan became gray or green. A unit test rejects any SGR
+     parameter outside the basic set, and dim outside `[DEBUG]`. The screenshot's
+     exact tones are its terminal theme; basic colours follow the user's own.
+  5. **Copy.** The design's last row said `FAT32 · NTFS`; since D-133 detection
+     also reads FAT12/16 and exFAT, so it says `FAT/exFAT · NTFS`.
+- **Deviations from the mock, each on purpose:**
+  - the status line keeps its 30-column bar limit and its `candidates N`
+    counter (the mock draws a 20-column bar without it); D-126 and its tests
+    pin both;
+  - `[-] reject ...` lines stay at `-v` (the mock shows one at the default
+    level, which would change what a default run prints for a reason the design
+    does not give);
+  - one blank row above the frame, as in the package's `print_banner`; the
+    screenshot shows two, the second being the gap the mock leaves after the
+    command;
+  - `FAT/exFAT · NTFS` instead of `FAT32 · NTFS`;
+  - `Version` and `Started` are dropped only while a banner is on screen: kept
+    with `--no-banner`, on a pipe and in the log;
+  - a pipe and the log keep 60-column rules, the closing rule, `Version`,
+    `Started` and no column header (committed tests pin them and scripts read
+    them);
+  - ASCII, not the design, for a classic Windows console, a non-UTF-8 or East
+    Asian locale, `TERM=dumb`, a pipe and a terminal narrower than 59 columns;
+  - sixteen ANSI colours instead of the screenshot's RGB values.
+- **Rejected:** a `--charset` or `--ascii` flag (the brief was no new option;
+  `--no-banner` already removes the banner); reading the Windows console font
+  with `GetCurrentConsoleFontEx` (unsafe, or `windows-sys` as a dependency); the
+  `unicode-width` crate (a dependency to measure a fixed whitelist whose glyphs
+  are one column wide except under East Asian ambiguous width); sending Unicode
+  to a pipe when colour is forced; 256-colour or true-colour sequences for the
+  screenshot's exact tones (the console API cannot draw them); one layout for
+  everything (it would change the bytes of every pipe and log).
+- **Evidence:**
+  - `scripts/gate.sh` is green on the working tree (`CARVEX_REQUIRE_MKNTFS=1`):
+    fmt; clippy `-D warnings` on all targets; size and argument limits; A10 225
+    (unchanged, there is no `as` cast in the new code); 570 passed, 0 failed,
+    3 ignored (573 registered, 49 binaries); rustdoc `-D warnings`; MSRV 1.85
+    (library and binaries); G9 66 options / 573 tests; status green; PERF GREEN
+    (`s9_4m` 0.363x of the committed baseline, limit 1.10x); Part O pass; review
+    repro 34 scenarios, 0 failures, 2 skipped; golden; benchmark smoke. Skipped,
+    tools not installed: actionlint, cargo-deny, cargo-audit, coverage, fuzz
+    smoke. `check_dist` reports DIST STALE at the source commit, which is allowed
+    outside CI (D-133); `dist/` is rebuilt in the commit after it. Also clippy `-D warnings` on all targets for
+    `x86_64-pc-windows-gnu` and `x86_64-apple-darwin`; it found two Linux-only
+    test helpers that were dead code on the other systems, now gated.
+  - New tests, 43 (530 to 573 registered): 10 in `ui::term` (the policy, one
+    case list per platform rule), 10 in `ui::banner` (frame widths, the
+    whitelist, no row at the last column for every width from 59 to 200,
+    wrapping, roles), 15 in `ui::lines` (every colour, only the sixteen basic
+    ones, no dim outside `[DEBUG]`, the column header over the finding columns,
+    both block layouts, the banner's glyphs through `strip_str` and `StripStream`
+    fed in 1 to 4096-byte pieces) and 8 in `tests/ui_output.rs`: two that run on
+    every OS (a pipe never receives a non-ASCII byte, with `--color always` and
+    every variable that asks for Unicode, and keeps the plain layout) and six on
+    a pseudo-terminal (the designed layout at 100 columns; the ASCII banner under
+    `LC_ALL` C, POSIX and ISO-8859-1 and under three East Asian locales;
+    `NO_COLOR` with the glyphs intact; 59, 60 and 64 columns and the fallback at
+    58; a dumb terminal, `--no-banner` and `-q`). No existing test was edited:
+    the diff of every test module is additions only, and the committed
+    `tests/ui_output.rs` passes unchanged under `LC_ALL` C, C.UTF-8 and
+    en_US.UTF-8.
+  - Against the D-126 binary (`dist/carvex-linux-x86_64`, built from 17559f2):
+    `scan` of the first 4 MiB of `bench/images/mixed_fat32.img` with
+    `--mode raw --no-fs`, in a pipe, as the default, with `-q`, `-v`,
+    `--log-file`, `--json`, `--color always` and `--color always --no-banner`
+    gives the same stderr, stdout, log file and exit status after masking the
+    clock, the date, `Elapsed`, the rate and the output path (the two
+    forced-colour runs after removing the SGR sequences). The SGR parameters of
+    `--color always` went from {0 1 2 33 36 92 94 96 97} to {0 1 32 33 90 97}.
+    The `--log-file` written during a run on a UTF-8 terminal 100 columns wide
+    (tmux, `LC_ALL=C.UTF-8`) is identical too, pure ASCII and free of escape
+    sequences.
+  - In a terminal emulator (tmux, 20 to 250 columns): the layout, the glyphs and
+    the colour runs of real output were compared with the screenshots of the
+    package, row by row by eye and with a listing of the colour runs; the window
+    banner appears at 59 columns and the fallback at 58, no banner row reaches
+    the last column at 59, 60 and 64, `LC_ALL=C` and `TERM=dumb` give pure ASCII,
+    `NO_COLOR` keeps the glyphs and removes the sequences, and nothing panics at
+    20 columns. `carvex image` renders in the new style too.
+  - The Windows executable (`x86_64-pc-windows-gnu`) under Wine 10 in the same
+    emulator: without `WT_SESSION` it printed the ASCII banner, with it the
+    window banner with every glyph intact, and at 58 columns the fallback. Wine's
+    console breaks rows well short of the terminal width and repaints on its own,
+    short ASCII rows included: at 60 columns the 58-column frame came out in two
+    pieces, at 58 the 57-character ASCII title row did, and the D-126 executable
+    from `dist/` breaks its ASCII rows the same way at 58, 60 and 100 columns.
+    The bytes Wine wrote for the banner were identical at 60 and 100 columns
+    except for the disclaimer, which carvex wraps itself. So these runs show
+    that the executable starts, chooses the banner the policy says and writes
+    the glyphs; they say nothing about wrapping on a real Windows console.
+- **Limits:** the Windows console path was not run on Windows and nothing was
+  run on macOS; CI's two jobs are the first chance (unit tests and the
+  non-terminal integration tests run there; the pseudo-terminal tests are
+  Linux-only). A classic Windows 10 console, and any console the policy cannot
+  vouch for, gets the ASCII banner and has no opt-in; Windows 11 opens `cmd` and
+  PowerShell in Windows Terminal by default, which sets `WT_SESSION`. A UTF-8
+  terminal that draws ambiguous-width characters two columns wide under a
+  non-CJK locale would misalign the frame; a console of another kind that
+  inherited `WT_SESSION` or `TERM_PROGRAM` (a `cmd` window opened from a VS Code
+  terminal) would be taken for a UTF-8 terminal; `--no-banner` removes the
+  banner in each case. The locale test reads names (`UTF-8`, `utf8`), not the
+  installed locales. A live terminal resize during a run was not exercised (as
+  in D-126).

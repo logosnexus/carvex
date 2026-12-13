@@ -71,6 +71,169 @@ impl ColorPolicy {
     }
 }
 
+/// Which characters the banner may use (D-134).
+///
+/// Only the banner is ever non-ASCII; the log lines, tables, rules and the
+/// status line are ASCII on every terminal, so `--no-banner` is the one
+/// switch a user needs if the automatic choice is wrong for their console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Charset {
+    /// Only ASCII.
+    Ascii,
+    /// Block and box-drawing characters.
+    Unicode,
+}
+
+/// `TERM_PROGRAM` values of terminal emulators that draw UTF-8 text, block
+/// elements and box-drawing characters without a locale having to say so.
+const UTF8_TERMINAL_PROGRAMS: [&str; 7] = [
+    "Apple_Terminal",
+    "iTerm.app",
+    "vscode",
+    "WezTerm",
+    "ghostty",
+    "Hyper",
+    "WarpTerminal",
+];
+
+/// Language codes whose terminals commonly draw the East Asian *ambiguous
+/// width* characters (box drawing, block elements) two columns wide, which
+/// would break every frame; they get the ASCII banner.
+const AMBIGUOUS_WIDE_LANGUAGES: [&str; 3] = ["ja", "ko", "zh"];
+
+/// Everything the character-set decision depends on.
+///
+/// Like [`ColorPolicy`] it is a plain value: [`CharsetPolicy::from_env`] reads
+/// the process environment, and the decision itself is a pure function of the
+/// fields, so every platform's rules are unit-tested on any host.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CharsetPolicy {
+    /// The program runs on Windows (`cfg!(windows)`).
+    pub(crate) windows: bool,
+    /// The human stream (stderr) is a terminal.
+    pub(crate) is_tty: bool,
+    /// `TERM`.
+    pub(crate) term: Option<String>,
+    /// `LC_ALL`.
+    pub(crate) lc_all: Option<String>,
+    /// `LC_CTYPE`.
+    pub(crate) lc_ctype: Option<String>,
+    /// `LANG`.
+    pub(crate) lang: Option<String>,
+    /// `TERM_PROGRAM`.
+    pub(crate) term_program: Option<String>,
+    /// `WT_SESSION` is set: Windows Terminal (also seen from WSL).
+    pub(crate) windows_terminal: bool,
+    /// `ConEmuPID` is set: `ConEmu` or Cmder.
+    pub(crate) conemu: bool,
+    /// `MSYSTEM` is set: MSYS2 or Git Bash (mintty).
+    pub(crate) msys: bool,
+}
+
+/// A variable's value, `None` when it is unset, empty or not Unicode.
+fn env_text(name: &str) -> Option<String> {
+    clean_env(std::env::var_os(name))
+}
+
+/// The value of [`env_text`] for an already read variable.
+fn clean_env(value: Option<std::ffi::OsString>) -> Option<String> {
+    value
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+}
+
+/// The locale says UTF-8 (`en_US.UTF-8`, `C.utf8`, or macOS's bare `UTF-8`).
+fn locale_is_utf8(locale: &str) -> bool {
+    let lower = locale.to_ascii_lowercase();
+    lower.contains("utf-8") || lower.contains("utf8")
+}
+
+/// The locale's language is one of [`AMBIGUOUS_WIDE_LANGUAGES`].
+fn locale_is_ambiguous_wide(locale: &str) -> bool {
+    let language = locale
+        .split(['_', '.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    AMBIGUOUS_WIDE_LANGUAGES.contains(&language.as_str())
+}
+
+impl CharsetPolicy {
+    /// Read the environment variables that influence the choice.
+    pub(crate) fn from_env(is_tty: bool) -> Self {
+        Self {
+            windows: cfg!(windows),
+            is_tty,
+            term: env_text("TERM"),
+            lc_all: env_text("LC_ALL"),
+            lc_ctype: env_text("LC_CTYPE"),
+            lang: env_text("LANG"),
+            term_program: env_text("TERM_PROGRAM"),
+            windows_terminal: env_text("WT_SESSION").is_some(),
+            conemu: env_text("ConEmuPID").is_some(),
+            msys: env_text("MSYSTEM").is_some(),
+        }
+    }
+
+    /// The first locale variable that is set, in POSIX order of precedence.
+    fn locale(&self) -> Option<&str> {
+        [&self.lc_all, &self.lc_ctype, &self.lang]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .next()
+    }
+
+    /// Evidence, apart from the locale, that the terminal draws UTF-8 well.
+    fn known_utf8_terminal(&self) -> bool {
+        self.windows_terminal
+            || self.conemu
+            || self
+                .term_program
+                .as_deref()
+                .is_some_and(|program| UTF8_TERMINAL_PROGRAMS.contains(&program))
+            || (self.msys
+                && self
+                    .term
+                    .as_deref()
+                    .is_some_and(|term| term.contains("xterm")))
+    }
+
+    /// The character set the banner may use.
+    ///
+    /// Unicode needs a real terminal (a pipe may be read by a tool that
+    /// decodes it with a legacy code page), no `TERM=dumb` and a locale that
+    /// is neither non-UTF-8 nor one whose terminals draw box characters two
+    /// columns wide. On top of that: Unix wants a UTF-8 locale (or a terminal
+    /// program known to be UTF-8 when no locale is set); Windows has no
+    /// locale variable, and telling a Unicode console font from a legacy one
+    /// would need an unsafe Win32 call, so it wants positive evidence of a
+    /// modern terminal (Windows Terminal, VS Code, `ConEmu`, mintty, ...) and a
+    /// plain `cmd.exe` or PowerShell console keeps ASCII.
+    pub(crate) fn charset(&self) -> Charset {
+        if !self.is_tty || self.term.as_deref() == Some("dumb") {
+            return Charset::Ascii;
+        }
+        let utf8_locale = match self.locale() {
+            Some(locale) if !locale_is_utf8(locale) || locale_is_ambiguous_wide(locale) => {
+                return Charset::Ascii;
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let wanted = if self.windows {
+            self.known_utf8_terminal()
+        } else {
+            utf8_locale || self.known_utf8_terminal()
+        };
+        if wanted {
+            Charset::Unicode
+        } else {
+            Charset::Ascii
+        }
+    }
+}
+
 /// Width assumed when nothing can be measured.
 pub(crate) const DEFAULT_WIDTH: usize = 80;
 
@@ -359,5 +522,196 @@ mod tests {
         assert_eq!(date_time(t), "2026-12-12 10:15:03 UTC");
         assert_eq!(hms(3_725), "01:02:05");
         assert_eq!(hms(100 * 3600), "100:00:00");
+    }
+
+    /// A terminal on `windows` or Unix with nothing else set.
+    fn charset_policy(windows: bool) -> CharsetPolicy {
+        CharsetPolicy {
+            windows,
+            is_tty: true,
+            ..CharsetPolicy::default()
+        }
+    }
+
+    /// A change to a policy.
+    type Tweak = fn(&mut CharsetPolicy);
+
+    fn with(mut base: CharsetPolicy, tweak: impl FnOnce(&mut CharsetPolicy)) -> CharsetPolicy {
+        tweak(&mut base);
+        base
+    }
+
+    fn text(value: &str) -> Option<String> {
+        Some(value.to_string())
+    }
+
+    #[test]
+    fn linux_and_macos_terminals_with_a_utf8_locale_get_the_window_banner() {
+        for (name, locale_var) in [
+            ("LANG=en_US.UTF-8", (None, None, text("en_US.UTF-8"))),
+            ("LANG=C.UTF-8", (None, None, text("C.UTF-8"))),
+            ("LANG=C.utf8", (None, None, text("C.utf8"))),
+            ("LC_ALL=de_DE.UTF-8", (text("de_DE.UTF-8"), None, None)),
+            ("LANG=vi_VN.UTF-8", (None, None, text("vi_VN.UTF-8"))),
+            // macOS terminals export a bare `UTF-8` through LC_CTYPE.
+            ("LC_CTYPE=UTF-8", (None, text("UTF-8"), None)),
+        ] {
+            let policy = with(charset_policy(false), |p| {
+                (p.lc_all, p.lc_ctype, p.lang) = locale_var;
+                p.term = text("xterm-256color");
+            });
+            assert_eq!(policy.charset(), Charset::Unicode, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_c_or_legacy_locale_gets_ascii() {
+        for locale in [
+            "C",
+            "POSIX",
+            "en_US",
+            "en_US.ISO-8859-1",
+            "de_DE.ISO8859-15",
+        ] {
+            let policy = with(charset_policy(false), |p| p.lang = text(locale));
+            assert_eq!(policy.charset(), Charset::Ascii, "LANG={locale}");
+        }
+        // ssh into a box with LANG=C from a UTF-8 terminal program.
+        let ssh = with(charset_policy(false), |p| {
+            p.lang = text("C");
+            p.term_program = text("iTerm.app");
+        });
+        assert_eq!(ssh.charset(), Charset::Ascii, "an explicit C locale wins");
+    }
+
+    #[test]
+    fn the_first_locale_variable_that_is_set_decides() {
+        let c_over_utf8 = with(charset_policy(false), |p| {
+            p.lc_all = text("C");
+            p.lang = text("en_US.UTF-8");
+        });
+        assert_eq!(c_over_utf8.charset(), Charset::Ascii, "LC_ALL beats LANG");
+        let utf8_over_c = with(charset_policy(false), |p| {
+            p.lc_all = text("en_US.UTF-8");
+            p.lang = text("C");
+        });
+        assert_eq!(utf8_over_c.charset(), Charset::Unicode, "LC_ALL beats LANG");
+        let ctype_over_lang = with(charset_policy(false), |p| {
+            p.lc_ctype = text("en_US.UTF-8");
+            p.lang = text("C");
+        });
+        assert_eq!(
+            ctype_over_lang.charset(),
+            Charset::Unicode,
+            "LC_CTYPE beats LANG"
+        );
+    }
+
+    #[test]
+    fn no_locale_at_all_needs_a_known_utf8_terminal_on_unix() {
+        assert_eq!(charset_policy(false).charset(), Charset::Ascii);
+        for program in [
+            "Apple_Terminal",
+            "iTerm.app",
+            "vscode",
+            "WezTerm",
+            "ghostty",
+        ] {
+            let policy = with(charset_policy(false), |p| p.term_program = text(program));
+            assert_eq!(policy.charset(), Charset::Unicode, "TERM_PROGRAM={program}");
+        }
+        let unknown = with(charset_policy(false), |p| {
+            p.term_program = text("xterm-ish")
+        });
+        assert_eq!(unknown.charset(), Charset::Ascii);
+    }
+
+    #[test]
+    fn east_asian_locales_get_ascii_because_box_characters_may_be_double_width() {
+        for locale in [
+            "ja_JP.UTF-8",
+            "ko_KR.UTF-8",
+            "zh_CN.UTF-8",
+            "zh_TW.utf8",
+            "ja",
+        ] {
+            let policy = with(charset_policy(false), |p| p.lang = text(locale));
+            assert_eq!(policy.charset(), Charset::Ascii, "LANG={locale}");
+        }
+        // A locale that merely contains those letters is not one of them.
+        let policy = with(charset_policy(false), |p| p.lang = text("jam_JM.UTF-8"));
+        assert_eq!(policy.charset(), Charset::Unicode);
+    }
+
+    #[test]
+    fn a_pipe_and_a_dumb_terminal_never_get_unicode() {
+        let utf8 = |p: &mut CharsetPolicy| {
+            p.lang = text("en_US.UTF-8");
+            p.term_program = text("iTerm.app");
+            p.windows_terminal = true;
+        };
+        for windows in [false, true] {
+            let piped = with(charset_policy(windows), |p| {
+                utf8(p);
+                p.is_tty = false;
+            });
+            assert_eq!(piped.charset(), Charset::Ascii, "pipe, windows={windows}");
+            let dumb = with(charset_policy(windows), |p| {
+                utf8(p);
+                p.term = text("dumb");
+            });
+            assert_eq!(dumb.charset(), Charset::Ascii, "dumb, windows={windows}");
+        }
+    }
+
+    #[test]
+    fn a_plain_windows_console_gets_ascii() {
+        // cmd.exe and PowerShell outside Windows Terminal set none of these.
+        assert_eq!(charset_policy(true).charset(), Charset::Ascii);
+        // A leftover UTF-8 LANG alone is not evidence about the console font.
+        let lang = with(charset_policy(true), |p| p.lang = text("en_US.UTF-8"));
+        assert_eq!(lang.charset(), Charset::Ascii);
+    }
+
+    #[test]
+    fn modern_windows_terminals_get_the_window_banner() {
+        let cases: [(&str, Tweak); 4] = [
+            ("Windows Terminal", |p| p.windows_terminal = true),
+            ("ConEmu / Cmder", |p| p.conemu = true),
+            ("VS Code", |p| p.term_program = Some("vscode".to_string())),
+            ("Git Bash (mintty)", |p| {
+                p.msys = true;
+                p.term = Some("xterm-256color".to_string());
+            }),
+        ];
+        for (name, tweak) in cases {
+            let policy = with(charset_policy(true), tweak);
+            assert_eq!(policy.charset(), Charset::Unicode, "{name}");
+        }
+        let msys_without_xterm = with(charset_policy(true), |p| p.msys = true);
+        assert_eq!(
+            msys_without_xterm.charset(),
+            Charset::Ascii,
+            "MSYSTEM alone"
+        );
+    }
+
+    #[test]
+    fn windows_with_a_legacy_or_east_asian_locale_stays_ascii() {
+        for locale in ["C", "ja_JP.UTF-8", "zh_CN.UTF-8"] {
+            let policy = with(charset_policy(true), |p| {
+                p.windows_terminal = true;
+                p.lang = text(locale);
+            });
+            assert_eq!(policy.charset(), Charset::Ascii, "LANG={locale}");
+        }
+    }
+
+    #[test]
+    fn empty_variables_count_as_unset() {
+        // This is what keeps `LANG=` (empty) from hiding a real LC_CTYPE.
+        assert_eq!(clean_env(None), None);
+        assert_eq!(clean_env(Some(std::ffi::OsString::new())), None);
+        assert_eq!(clean_env(Some("C".into())), text("C"));
     }
 }

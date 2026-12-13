@@ -4,24 +4,40 @@
 //! unconditionally; the output stream (`anstream`) strips them when colour is
 //! off, so there is exactly one code path for coloured and plain output and
 //! the log file is guaranteed to contain no escape sequences.
+//!
+//! Colours are the sixteen basic ANSI ones (D-134): green for headings, the
+//! status line and good news, yellow for warnings, and bright black ("gray")
+//! for everything that frames or timestamps. They are the colours the console
+//! API can show too, so a legacy Windows console is not left with the dimmed
+//! text it cannot draw.
 
 use super::banner::{self, Role};
 use super::table::{self, LineKind, TypeRow};
 use super::term::{self, sanitize, truncate_middle};
-use super::{Finding, Level};
+use super::{Finding, Level, Row, Tone};
 use crate::util::human_size;
 use anstyle::{AnsiColor, Style};
 use std::fmt::Write as _;
 
-/// Width of the rules above and below a block.
+/// Width of the rules above and below a block in plain output (a pipe, the
+/// log file).
 const RULE_WIDTH: usize = 60;
+
+/// Widest rule on a terminal: the same width as the results table.
+const TERMINAL_RULE_WIDTH: usize = 78;
 
 fn fg(color: AnsiColor) -> Style {
     Style::new().fg_color(Some(color.into()))
 }
 
-fn dim() -> Style {
-    Style::new().dimmed()
+/// Frames, timestamps and secondary text.
+fn gray() -> Style {
+    fg(AnsiColor::BrightBlack)
+}
+
+/// Headings, the status line and good news.
+fn green() -> Style {
+    fg(AnsiColor::Green)
 }
 
 fn bold() -> Style {
@@ -31,10 +47,9 @@ fn bold() -> Style {
 /// Style of the `[x]` tag of a log level.
 fn tag_style(level: Level) -> Style {
     match level {
-        Level::Info => fg(AnsiColor::BrightBlue).bold(),
-        Level::Success => fg(AnsiColor::BrightGreen).bold(),
-        Level::Negative => fg(AnsiColor::Red).dimmed(),
-        Level::Warn => fg(AnsiColor::Yellow).bold(),
+        Level::Info | Level::Negative => gray(),
+        Level::Success => green(),
+        Level::Warn => fg(AnsiColor::Yellow),
         Level::Error => fg(AnsiColor::BrightRed).bold(),
         Level::Debug => fg(AnsiColor::Magenta).dimmed(),
     }
@@ -43,7 +58,7 @@ fn tag_style(level: Level) -> Style {
 /// Style of a validity class in a finding line.
 fn validity_style(validity: &str) -> Style {
     match validity {
-        "verified" => fg(AnsiColor::Green),
+        "verified" => green(),
         "suspect" => fg(AnsiColor::Red),
         "partial" => fg(AnsiColor::Yellow),
         "repaired" => fg(AnsiColor::Cyan),
@@ -53,11 +68,16 @@ fn validity_style(validity: &str) -> Style {
 
 fn banner_style(role: Role) -> Style {
     match role {
-        Role::Noise => fg(AnsiColor::Cyan).dimmed(),
-        Role::Window => fg(AnsiColor::BrightCyan).bold(),
+        // The ASCII banner shares the palette of the window one: the noise is
+        // gray and the carved window green. Cyan and dim (the D-126 colours)
+        // are not used: the console API drops dim.
+        Role::Noise => gray(),
+        Role::Window => green(),
         Role::Title => fg(AnsiColor::BrightWhite).bold(),
-        Role::Tagline => dim(),
+        Role::Tagline | Role::Frame => gray(),
         Role::Notice => fg(AnsiColor::Yellow),
+        Role::Marker | Role::Wordmark => green(),
+        Role::Plain => Style::new(),
     }
 }
 
@@ -86,7 +106,7 @@ pub(super) fn log_line(level: Level, unix: u64, text: &str, out: &mut String) {
     let mut any = false;
     for line in text.lines() {
         any = true;
-        styled(out, dim(), &stamp);
+        styled(out, gray(), &stamp);
         out.push(' ');
         styled(out, tag_style(level), level.tag());
         out.push(' ');
@@ -94,7 +114,7 @@ pub(super) fn log_line(level: Level, unix: u64, text: &str, out: &mut String) {
         out.push('\n');
     }
     if !any {
-        styled(out, dim(), &stamp);
+        styled(out, gray(), &stamp);
         out.push(' ');
         styled(out, tag_style(level), level.tag());
         out.push('\n');
@@ -111,6 +131,20 @@ const FINDING_FIXED_COMPACT: usize = 4 + 4 + 2 + 10 + 2 + 9 + 2 + 10 + 2;
 /// terminal the decimal offset (which the hex offset repeats) is dropped.
 const FINDING_MIN_NAME: usize = 18;
 
+/// Whether a line limited to `max_width` columns drops the decimal offset.
+fn finding_compact(max_width: Option<usize>) -> bool {
+    max_width.is_some_and(|w| w.saturating_sub(1) < FINDING_FIXED + FINDING_MIN_NAME)
+}
+
+/// Width of the offset column of a finding line.
+fn finding_offset_width(compact: bool) -> usize {
+    if compact {
+        10
+    } else {
+        24
+    }
+}
+
 /// `[+] JPEG  0x0000a000 (40960)  12.3 KiB  structural  00001_jpg_....jpg`.
 ///
 /// Findings carry no timestamp: the line starts with `[+] ` in column 0 and
@@ -123,7 +157,7 @@ pub(super) fn finding_line(f: &Finding, max_width: Option<usize>, out: &mut Stri
     let size = human_size(f.size);
     let validity = sanitize(&f.validity);
     let path = sanitize(&f.path);
-    let compact = max_width.is_some_and(|w| w.saturating_sub(1) < FINDING_FIXED + FINDING_MIN_NAME);
+    let compact = finding_compact(max_width);
     let offset = if compact {
         format!("0x{:08x}", f.offset)
     } else {
@@ -141,16 +175,12 @@ pub(super) fn finding_line(f: &Finding, max_width: Option<usize>, out: &mut Stri
         }
         None => path.into_owned(),
     };
-    let offset_width = if compact { 10 } else { 24 };
+    let offset_width = finding_offset_width(compact);
     styled(out, tag_style(Level::Success), "[+]");
     out.push(' ');
     styled(out, bold(), &format!("{kind:<4}"));
     out.push_str("  ");
-    styled(
-        out,
-        fg(AnsiColor::Cyan),
-        &format!("{offset:<offset_width$}"),
-    );
+    styled(out, gray(), &format!("{offset:<offset_width$}"));
     out.push_str("  ");
     out.push_str(&format!("{size:>9}"));
     out.push_str("  ");
@@ -160,30 +190,98 @@ pub(super) fn finding_line(f: &Finding, max_width: Option<usize>, out: &mut Stri
     out.push('\n');
 }
 
-fn rule(title: &str, out: &mut String) {
-    let head = format!("-- {title} ");
-    let fill = RULE_WIDTH.saturating_sub(head.chars().count());
-    styled(out, dim(), &format!("{head}{}", "-".repeat(fill)));
+/// The column headings above the first finding of a run on a terminal, in the
+/// columns of [`finding_line`] (`max_width` decides the compact form the same
+/// way). The `[+] ` tag column stays blank, so a header never matches
+/// `grep '^\[+\] '`.
+pub(super) fn finding_header(max_width: Option<usize>, out: &mut String) {
+    let offset_width = finding_offset_width(finding_compact(max_width));
+    let text = format!(
+        "    {:<4}  {:<offset_width$}  {:>9}  {:<10}  {}",
+        "TYPE", "OFFSET", "SIZE", "VALIDITY", "FILE"
+    );
+    styled(out, gray(), &text);
     out.push('\n');
 }
 
+/// `-- Title ------`: a heading rule `width` columns wide, in green.
+fn rule(title: &str, width: usize, out: &mut String) {
+    let head = format!("-- {title} ");
+    let fill = width.saturating_sub(head.chars().count());
+    styled(out, green(), &format!("{head}{}", "-".repeat(fill)));
+    out.push('\n');
+}
+
+/// How a key/value block ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockEnd {
+    /// A closing gray rule as wide as the opening one.
+    Rule,
+    /// A blank line.
+    Blank,
+}
+
+/// How a key/value block is laid out.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BlockLayout {
+    /// Shorten values in the middle to fit this many columns (terminals only).
+    pub(super) value_max: Option<usize>,
+    /// Width of the heading rule and of the closing rule.
+    pub(super) rule_width: usize,
+    /// What closes the block.
+    pub(super) end: BlockEnd,
+}
+
+/// Width of the heading and closing rules on a terminal that has `limit`
+/// usable columns: as wide as the results table, never wider than the terminal.
+pub(super) fn terminal_rule_width(limit: usize) -> usize {
+    limit.min(TERMINAL_RULE_WIDTH)
+}
+
+impl BlockLayout {
+    /// The layout of a terminal that has `limit` usable columns.
+    pub(super) fn terminal(limit: usize, end: BlockEnd) -> Self {
+        Self {
+            value_max: Some(limit),
+            rule_width: terminal_rule_width(limit),
+            end,
+        }
+    }
+}
+
 /// An aligned key/value block between two rules. `value_max` shortens values
-/// in the middle (terminals only).
+/// in the middle (terminals only). This is the plain layout of a pipe and of
+/// the log file; [`block_rows`] draws the terminal one.
 pub(super) fn block(
     title: &str,
     rows: &[(String, String)],
     value_max: Option<usize>,
     out: &mut String,
 ) {
+    let rows: Vec<Row> = rows
+        .iter()
+        .map(|(key, value)| Row::new(key.as_str(), value.as_str()))
+        .collect();
+    let layout = BlockLayout {
+        value_max,
+        rule_width: RULE_WIDTH,
+        end: BlockEnd::Rule,
+    };
+    block_rows(title, &rows, layout, out);
+}
+
+/// A key/value block: a green heading rule, the rows (bold key, gray colon,
+/// the value coloured by its [`Tone`]) and the closing line of the layout.
+pub(super) fn block_rows(title: &str, rows: &[Row], layout: BlockLayout, out: &mut String) {
     let key_width = rows
         .iter()
-        .map(|(k, _)| k.chars().count())
+        .map(|row| row.key.chars().count())
         .max()
         .unwrap_or(0);
-    rule(title, out);
-    for (key, value) in rows {
-        let value = sanitize(value);
-        let value = match value_max {
+    rule(title, layout.rule_width, out);
+    for row in rows {
+        let value = sanitize(&row.value);
+        let value = match layout.value_max {
             Some(max) => {
                 let room = max.saturating_sub(key_width + 5).max(10);
                 truncate_middle(&value, room)
@@ -191,21 +289,47 @@ pub(super) fn block(
             None => value.into_owned(),
         };
         out.push_str("  ");
-        styled(out, bold(), &format!("{:<key_width$}", sanitize(key)));
-        out.push_str(" : ");
-        out.push_str(&value);
+        styled(out, bold(), &format!("{:<key_width$}", sanitize(&row.key)));
+        out.push(' ');
+        styled(out, gray(), ":");
+        out.push(' ');
+        styled(out, tone_style(row.tone), &value);
         out.push('\n');
     }
-    styled(out, dim(), &"-".repeat(RULE_WIDTH));
-    out.push('\n');
+    match layout.end {
+        BlockEnd::Rule => {
+            styled(out, gray(), &"-".repeat(layout.rule_width));
+            out.push('\n');
+        }
+        BlockEnd::Blank => out.push('\n'),
+    }
 }
 
-/// The results table with its legend.
+/// Style of a block value.
+fn tone_style(tone: Tone) -> Style {
+    match tone {
+        Tone::Plain => Style::new(),
+        Tone::Good => green(),
+        Tone::Warn => fg(AnsiColor::Yellow),
+    }
+}
+
+/// The results table with its legend (plain layout: a 60-column rule).
 pub(super) fn table_block(rows: &[TypeRow], width: usize, out: &mut String) {
-    rule("Results", out);
+    table_block_with(rows, width, RULE_WIDTH, out);
+}
+
+/// The results table with its legend under a heading rule `rule_width` wide.
+pub(super) fn table_block_with(
+    rows: &[TypeRow],
+    width: usize,
+    rule_width: usize,
+    out: &mut String,
+) {
+    rule("Results", rule_width, out);
     for line in table::render_table(rows, width) {
         let style = match line.kind {
-            LineKind::Border => dim(),
+            LineKind::Border => gray(),
             LineKind::Header | LineKind::Total => bold(),
             LineKind::Row => Style::new(),
         };
@@ -214,12 +338,13 @@ pub(super) fn table_block(rows: &[TypeRow], width: usize, out: &mut String) {
     }
     for line in table::legend_for(width) {
         out.push_str("  ");
-        styled(out, dim(), &line);
+        styled(out, gray(), &line);
         out.push('\n');
     }
 }
 
-/// The logo, version, tagline and disclaimer followed by a blank line.
+/// The ASCII banner: logo, version, tagline and disclaimer followed by a
+/// blank line.
 pub(super) fn banner_block(version: &str, width: usize, out: &mut String) {
     for line in banner::banner_lines(version, width) {
         for span in line {
@@ -228,6 +353,21 @@ pub(super) fn banner_block(version: &str, width: usize, out: &mut String) {
         out.push('\n');
     }
     out.push('\n');
+}
+
+/// The window banner for a terminal `width` columns wide, or `false` (and
+/// nothing written) when its frame does not fit.
+pub(super) fn window_banner_block(version: &str, width: usize, out: &mut String) -> bool {
+    let Some(lines) = banner::window_lines(version, width) else {
+        return false;
+    };
+    for line in lines {
+        for span in line {
+            styled(out, banner_style(span.role), &span.text);
+        }
+        out.push('\n');
+    }
+    true
 }
 
 /// `hint: ...` aligned under the message of the line above it.
@@ -434,5 +574,456 @@ mod tests {
         let text = plain(&out);
         assert!(text.ends_with("\n\n"), "{text:?}");
         assert!(text.contains("CarveX v0.3.1"));
+    }
+
+    /// Every parameter of every `ESC [ ... m` sequence in `text`.
+    fn sgr_params(text: &str) -> Vec<u32> {
+        let mut params = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("\u{1b}[") {
+            let after = &rest[start + 2..];
+            let end = after.find('m').expect("an unterminated sequence");
+            for part in after[..end].split(';') {
+                params.push(part.parse().expect("a numeric parameter"));
+            }
+            rest = &after[end + 1..];
+        }
+        params
+    }
+
+    /// The opening sequence of the first styled run that contains `needle`.
+    fn style_of(text: &str, needle: &str) -> String {
+        let at = text.find(needle).expect("the text is in the output");
+        let open = text[..at].rfind("\u{1b}[").expect("it is styled");
+        let end = open + text[open..].find('m').unwrap() + 1;
+        text[open..end].to_string()
+    }
+
+    fn type_rows() -> Vec<TypeRow> {
+        vec![
+            TypeRow {
+                kind: "JPEG".into(),
+                files: 3,
+                verified: 1,
+                structural: 2,
+                bytes: 4096,
+                ..TypeRow::default()
+            },
+            TypeRow {
+                kind: "PDF".into(),
+                files: 1,
+                partial: 1,
+                bytes: 512,
+                ..TypeRow::default()
+            },
+        ]
+    }
+
+    /// Everything the UI can print, styled, on a terminal.
+    fn everything() -> String {
+        let mut out = String::new();
+        for level in [
+            Level::Info,
+            Level::Success,
+            Level::Negative,
+            Level::Warn,
+            Level::Error,
+            Level::Debug,
+        ] {
+            log_line(level, 3_600, "message", &mut out);
+        }
+        for validity in ["verified", "structural", "suspect", "partial", "repaired"] {
+            let mut f = finding();
+            f.validity = validity.into();
+            finding_line(&f, Some(100), &mut out);
+        }
+        finding_header(Some(100), &mut out);
+        let rows = [
+            Row::new("Status", "finished").toned(Tone::Good),
+            Row::new("Output", "somewhere").toned(Tone::Warn),
+            Row::new("Input", "disk.img"),
+        ];
+        block_rows(
+            "Summary",
+            &rows,
+            BlockLayout::terminal(79, BlockEnd::Rule),
+            &mut out,
+        );
+        block_rows(
+            "Run configuration",
+            &rows,
+            BlockLayout::terminal(79, BlockEnd::Blank),
+            &mut out,
+        );
+        table_block_with(&type_rows(), 100, 78, &mut out);
+        banner_block("1.2.3", 100, &mut out);
+        assert!(window_banner_block("1.2.3", 100, &mut out));
+        hint_line("try something", &mut out);
+        ending_line(0, &mut out);
+        out
+    }
+
+    #[test]
+    fn only_the_sixteen_basic_colours_are_ever_used() {
+        // The Windows console API cannot draw 256-colour or true-colour
+        // sequences, so a legacy console (and anything that translates
+        // sequences) must never be sent one: foreground 30-37 and 90-97,
+        // bold (1), dim (2, the debug tag only) and the resets (0).
+        let all = everything();
+        let params = sgr_params(&all);
+        assert!(!params.is_empty());
+        for param in params {
+            assert!(
+                matches!(param, 0 | 1 | 2 | 30..=37 | 90..=97),
+                "SGR parameter {param} is outside the basic palette"
+            );
+        }
+    }
+
+    #[test]
+    fn dim_text_is_used_only_for_the_debug_tag() {
+        // The console API drops `dim`; gray (bright black) carries the quiet
+        // text instead.
+        let mut quiet = String::new();
+        for level in [
+            Level::Info,
+            Level::Success,
+            Level::Negative,
+            Level::Warn,
+            Level::Error,
+        ] {
+            log_line(level, 0, "m", &mut quiet);
+        }
+        finding_line(&finding(), Some(100), &mut quiet);
+        block_rows(
+            "T",
+            &[Row::new("k", "v")],
+            BlockLayout::terminal(79, BlockEnd::Rule),
+            &mut quiet,
+        );
+        table_block_with(&type_rows(), 100, 78, &mut quiet);
+        window_banner_block("1.0.0", 100, &mut quiet);
+        banner_block("1.0.0", 100, &mut quiet);
+        hint_line("try --force", &mut quiet);
+        ending_line(0, &mut quiet);
+        assert!(!sgr_params(&quiet).contains(&2), "{quiet:?}");
+    }
+
+    #[test]
+    fn log_tags_use_the_designed_colours() {
+        let mut out = String::new();
+        for level in [Level::Info, Level::Negative, Level::Success, Level::Warn] {
+            log_line(level, 0, "m", &mut out);
+        }
+        assert_eq!(
+            style_of(&out, "[00:00:00]"),
+            "\u{1b}[90m",
+            "timestamps are gray"
+        );
+        assert_eq!(style_of(&out, "[*]"), "\u{1b}[90m");
+        assert_eq!(style_of(&out, "[-]"), "\u{1b}[90m");
+        assert_eq!(style_of(&out, "[+]"), "\u{1b}[32m");
+        assert_eq!(style_of(&out, "[!]"), "\u{1b}[33m");
+        let mut error = String::new();
+        log_line(Level::Error, 0, "m", &mut error);
+        assert_eq!(
+            style_of(&error, "[ERROR]"),
+            "\u{1b}[91m",
+            "errors are bright red"
+        );
+        assert!(error.contains("\u{1b}[1m"), "errors stay bold: {error:?}");
+    }
+
+    #[test]
+    fn a_finding_is_coloured_by_column() {
+        let mut out = String::new();
+        finding_line(&finding(), Some(100), &mut out);
+        assert_eq!(style_of(&out, "[+]"), "\u{1b}[32m", "the tag is green");
+        assert_eq!(style_of(&out, "JPEG"), "\u{1b}[1m", "the kind is bold");
+        assert_eq!(
+            style_of(&out, "0x0000a000"),
+            "\u{1b}[90m",
+            "the offset is gray"
+        );
+        assert!(!out.contains("\u{1b}[36m"), "the offset is no longer cyan");
+        assert!(
+            !out.contains("12.3 KiB\u{1b}"),
+            "the size has the default colour"
+        );
+        for (validity, code) in [("verified", "32"), ("partial", "33"), ("suspect", "31")] {
+            let mut f = finding();
+            f.validity = validity.into();
+            let mut line = String::new();
+            finding_line(&f, None, &mut line);
+            assert_eq!(
+                style_of(&line, validity),
+                format!("\u{1b}[{code}m"),
+                "{validity}"
+            );
+        }
+        let mut structural = String::new();
+        finding_line(&finding(), None, &mut structural);
+        assert!(
+            structural.contains("  structural  "),
+            "structural has the default colour: {structural:?}"
+        );
+    }
+
+    #[test]
+    fn the_finding_header_sits_over_the_finding_columns() {
+        for width in [None, Some(100), Some(79), Some(60)] {
+            let mut header = String::new();
+            finding_header(width, &mut header);
+            let mut line = String::new();
+            finding_line(&finding(), width, &mut line);
+            let (header, line) = (plain(&header), plain(&line));
+            let at = |text: &str, needle: &str| text.find(needle).unwrap_or(usize::MAX);
+            assert_eq!(header.matches('\n').count(), 1);
+            assert!(
+                !header.starts_with("[+]"),
+                "a header is not a finding: {header:?}"
+            );
+            assert_eq!(at(&header, "TYPE"), at(&line, "JPEG"), "{width:?}");
+            assert_eq!(at(&header, "OFFSET"), at(&line, "0x0000a000"), "{width:?}");
+            assert_eq!(
+                at(&header, "SIZE") + 4,
+                at(&line, "KiB") + 3,
+                "{width:?} size ends align"
+            );
+            assert_eq!(
+                at(&header, "VALIDITY"),
+                at(&line, "structural"),
+                "{width:?}"
+            );
+            assert_eq!(
+                at(&header, "FILE"),
+                at(&line, "structural") + 12,
+                "{width:?}: the name follows the 10-column validity and two spaces"
+            );
+        }
+        let mut header = String::new();
+        finding_header(Some(100), &mut header);
+        assert_eq!(
+            plain(&header),
+            "    TYPE  OFFSET                         SIZE  VALIDITY    FILE\n"
+        );
+        assert_eq!(
+            style_of(&header, "TYPE"),
+            "\u{1b}[90m",
+            "the header is gray"
+        );
+    }
+
+    #[test]
+    fn a_terminal_block_has_a_green_rule_and_a_gray_closing_rule() {
+        let rows = [
+            Row::new("Status", "finished").toned(Tone::Good),
+            Row::new("Elapsed", "1 s"),
+        ];
+        let mut out = String::new();
+        block_rows(
+            "Summary",
+            &rows,
+            BlockLayout::terminal(100, BlockEnd::Rule),
+            &mut out,
+        );
+        let text = plain(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert!(lines[0].starts_with("-- Summary -"), "{text}");
+        assert_eq!(lines[0].chars().count(), 78, "as wide as the results table");
+        assert_eq!(lines[1], "  Status  : finished");
+        assert_eq!(lines[2], "  Elapsed : 1 s");
+        assert_eq!(lines[3], "-".repeat(78));
+        assert_eq!(
+            style_of(&out, "-- Summary"),
+            "\u{1b}[32m",
+            "the heading rule is green"
+        );
+        assert_eq!(
+            style_of(&out, &"-".repeat(78)),
+            "\u{1b}[90m",
+            "the closing rule is gray"
+        );
+        assert_eq!(style_of(&out, "Status"), "\u{1b}[1m", "keys are bold");
+        assert_eq!(style_of(&out, ":"), "\u{1b}[90m", "colons are gray");
+        assert_eq!(
+            style_of(&out, "finished"),
+            "\u{1b}[32m",
+            "a good value is green"
+        );
+        assert_eq!(
+            style_of(&out, "1 s"),
+            "\u{1b}[0m",
+            "a plain value has no colour of its own"
+        );
+    }
+
+    #[test]
+    fn a_configuration_block_ends_in_a_blank_line_instead_of_a_rule() {
+        let rows = [Row::new("Input", "disk.img")];
+        let mut out = String::new();
+        block_rows(
+            "Run configuration",
+            &rows,
+            BlockLayout::terminal(100, BlockEnd::Blank),
+            &mut out,
+        );
+        assert_eq!(
+            plain(&out),
+            format!(
+                "-- Run configuration {}\n  Input : disk.img\n\n",
+                "-".repeat(78 - 21)
+            )
+        );
+    }
+
+    #[test]
+    fn the_rules_never_exceed_the_terminal() {
+        for limit in [40usize, 59, 78, 79, 200] {
+            let mut out = String::new();
+            let rows = [Row::new("A", "b")];
+            block_rows(
+                "Summary",
+                &rows,
+                BlockLayout::terminal(limit, BlockEnd::Rule),
+                &mut out,
+            );
+            for line in plain(&out).lines() {
+                assert!(line.chars().count() <= limit.min(78), "{limit}: {line:?}");
+            }
+        }
+        assert_eq!(terminal_rule_width(59), 59);
+        assert_eq!(terminal_rule_width(500), 78);
+    }
+
+    #[test]
+    fn a_value_tone_colours_only_the_value() {
+        let rows = [Row::new("Status", "incomplete").toned(Tone::Warn)];
+        let mut out = String::new();
+        block_rows(
+            "Summary",
+            &rows,
+            BlockLayout::terminal(100, BlockEnd::Rule),
+            &mut out,
+        );
+        assert_eq!(style_of(&out, "incomplete"), "\u{1b}[33m");
+        assert_eq!(style_of(&out, "Status"), "\u{1b}[1m");
+    }
+
+    #[test]
+    fn the_plain_block_is_unchanged_for_pipes_and_the_log() {
+        let rows = vec![("Version".to_string(), "1.2.3".to_string())];
+        let mut out = String::new();
+        block("Run configuration", &rows, None, &mut out);
+        assert_eq!(
+            plain(&out),
+            format!(
+                "-- Run configuration {}\n  Version : 1.2.3\n{}\n",
+                "-".repeat(RULE_WIDTH - 21),
+                "-".repeat(RULE_WIDTH)
+            )
+        );
+    }
+
+    #[test]
+    fn the_results_table_rule_is_green_and_its_frame_gray() {
+        let mut out = String::new();
+        table_block_with(&type_rows(), 100, 78, &mut out);
+        let text = plain(&out);
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with("-- Results -"), "{first}");
+        assert_eq!(first.chars().count(), 78);
+        assert_eq!(style_of(&out, "-- Results"), "\u{1b}[32m");
+        assert_eq!(style_of(&out, "+------+"), "\u{1b}[90m", "borders are gray");
+        assert_eq!(style_of(&out, "TYPE"), "\u{1b}[1m", "the header is bold");
+        assert_eq!(style_of(&out, "ALL"), "\u{1b}[1m", "the total is bold");
+        assert_eq!(
+            style_of(&out, "VERIFIED ="),
+            "\u{1b}[90m",
+            "the legend is gray"
+        );
+        let mut plain_layout = String::new();
+        table_block(&type_rows(), 100, &mut plain_layout);
+        assert_eq!(
+            plain(&plain_layout).lines().next().unwrap().chars().count(),
+            RULE_WIDTH,
+            "a pipe keeps the 60-column rule"
+        );
+    }
+
+    #[test]
+    fn the_window_banner_block_keeps_its_glyphs_through_every_stripper() {
+        let mut styled_text = String::new();
+        assert!(window_banner_block("1.2.3", 100, &mut styled_text));
+        let expected: String = banner::window_lines("1.2.3", 100)
+            .unwrap()
+            .iter()
+            .map(|line| {
+                format!(
+                    "{}\n",
+                    line.iter().map(|s| s.text.as_str()).collect::<String>()
+                )
+            })
+            .collect();
+        assert!(expected.contains('\u{2588}') && expected.contains('\u{250c}'));
+        assert_eq!(plain(&styled_text), expected, "strip_str");
+        // The stream the `NO_COLOR` and log paths use, fed in awkward pieces
+        // that split every multi-byte character.
+        for chunk in [1usize, 2, 3, 5, 7, 64, 4096] {
+            let mut stream = anstream::StripStream::new(Vec::new());
+            for piece in styled_text.as_bytes().chunks(chunk) {
+                std::io::Write::write_all(&mut stream, piece).unwrap();
+            }
+            std::io::Write::flush(&mut stream).unwrap();
+            assert_eq!(
+                String::from_utf8(stream.into_inner()).unwrap(),
+                expected,
+                "StripStream with {chunk}-byte writes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_banner_that_does_not_fit_writes_nothing() {
+        let mut out = String::new();
+        assert!(!window_banner_block("1.2.3", 40, &mut out));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_ascii_banner_uses_the_same_gray_and_green_as_the_window_one() {
+        let mut out = String::new();
+        banner_block("1.2.3", 100, &mut out);
+        assert_eq!(style_of(&out, ".:::..'"), "\u{1b}[90m", "the noise is gray");
+        assert_eq!(
+            style_of(&out, "|    C   A   R"),
+            "\u{1b}[32m",
+            "the carved window is green"
+        );
+        assert_eq!(
+            style_of(&out, "forensic file carving"),
+            "\u{1b}[90m",
+            "the tagline is gray"
+        );
+        assert_eq!(
+            style_of(&out, "For authorized"),
+            "\u{1b}[33m",
+            "the notice is yellow"
+        );
+        assert!(
+            !out.contains("\u{1b}[36m") && !out.contains("\u{1b}[96m"),
+            "no cyan: {out:?}"
+        );
+        assert!(!sgr_params(&out).contains(&2), "no dim: {out:?}");
+    }
+
+    #[test]
+    fn the_ascii_banner_stays_pure_ascii() {
+        for width in [20usize, 60, 80, 200] {
+            let mut out = String::new();
+            banner_block("1.2.3", width, &mut out);
+            assert!(plain(&out).is_ascii(), "width {width}");
+        }
     }
 }

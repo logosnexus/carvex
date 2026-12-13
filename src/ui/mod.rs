@@ -17,7 +17,15 @@
 //! * **Plain output.** Colour is `anstyle` text; the output stream strips it
 //!   when colour is off, so a pipe, `NO_COLOR` and the `--log-file` never see
 //!   an escape sequence. Without a terminal there is no banner and no status
-//!   line. Everything is ASCII.
+//!   line.
+//! * **Characters.** Everything is ASCII except the window banner, which uses
+//!   block and box-drawing characters and is shown only on a terminal that is
+//!   known to draw them (D-134, `term::CharsetPolicy`); every other
+//!   terminal gets the ASCII banner, and `--no-banner` removes it.
+//! * **Layouts.** A terminal gets the designed layout (green headings as wide
+//!   as the results table, a column header above the findings, blank lines
+//!   between the parts). A pipe and the log file keep the plain one that
+//!   scripts read: narrower rules, a `Version` and a `Started` row, no header.
 
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
@@ -133,6 +141,71 @@ impl Default for Config {
     }
 }
 
+/// How the value of a key/value row is coloured on a terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// The terminal's own colour.
+    #[default]
+    Plain,
+    /// Green: the run, or this part of it, went well.
+    Good,
+    /// Yellow: something needs a look.
+    Warn,
+}
+
+/// One row of a key/value block (`Status     : finished`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The label, shown in bold.
+    pub key: String,
+    /// The text after the colon.
+    pub value: String,
+    /// How the value is coloured.
+    pub tone: Tone,
+}
+
+impl Row {
+    /// A row with an uncoloured value.
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            tone: Tone::Plain,
+        }
+    }
+
+    /// The same row with its value coloured by `tone`.
+    #[must_use]
+    pub fn toned(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+impl From<(String, String)> for Row {
+    fn from((key, value): (String, String)) -> Self {
+        Self::new(key, value)
+    }
+}
+
+/// Which block a [`Event::Block`] is; it selects the layout on a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockKind {
+    /// The run configuration under the banner.
+    Config,
+    /// The closing summary.
+    Summary,
+}
+
+impl BlockKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Config => "Run configuration",
+            Self::Summary => "Summary",
+        }
+    }
+}
+
 /// One carved file as the UI shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -217,8 +290,8 @@ enum Event {
     Finding(Finding),
     Banner,
     Block {
-        title: &'static str,
-        rows: Vec<(String, String)>,
+        kind: BlockKind,
+        rows: Vec<Row>,
     },
     Table(Vec<TypeRow>),
     Ending(u64),
@@ -243,6 +316,10 @@ struct Settings {
     tty: bool,
     interactive: bool,
     banner: bool,
+    /// The banner may use block and box-drawing characters.
+    charset: term::Charset,
+    /// The designed layout: a terminal, and not `-q`.
+    rich: bool,
 }
 
 struct Sink {
@@ -293,6 +370,7 @@ pub fn init(config: Config) -> Result<()> {
     let interactive = tty && !policy.term_dumb && !quiet;
     let forced_color = color && config.color == ColorMode::Always;
     let banner = !config.no_banner && !quiet && ((tty && !policy.term_dumb) || forced_color);
+    let charset = term::CharsetPolicy::from_env(tty).charset();
     let log = config.log_file.as_deref().map(open_log_file).transpose()?;
     let shared = Arc::new(Shared::default());
     let (tx, rx) = mpsc::sync_channel(QUEUE_DEPTH);
@@ -301,6 +379,8 @@ pub fn init(config: Config) -> Result<()> {
         tty,
         interactive,
         banner,
+        charset,
+        rich: tty && !quiet,
     };
     let renderer = render::Renderer::new(settings, Arc::clone(&shared), log);
     std::thread::Builder::new()
@@ -429,18 +509,24 @@ pub fn set_stopping() {
 
 /// Show the logo, version, tagline and disclaimer. Printed only on a
 /// terminal (or with `--color always`), and never with `--no-banner` or `-q`.
+/// The window banner (block and box-drawing characters) is for a terminal that
+/// is known to draw them and is wide enough; any other gets the ASCII one.
 pub fn banner() {
     send(Event::Banner);
 }
 
-/// Print the run configuration as an aligned key/value block.
-pub fn config(mut rows: Vec<(String, String)>) {
+/// Print the run configuration as an aligned key/value block. The `Version`
+/// and `Started` rows are shown on a terminal only when it has no banner (the
+/// banner carries the version and the closing line the date); a pipe and the
+/// log file always get them.
+pub fn config(rows: Vec<(String, String)>) {
     if !enabled(Level::Info) {
         return;
     }
-    rows.push(("Started".to_string(), term::date_time(unix_now())));
+    let mut rows: Vec<Row> = rows.into_iter().map(Row::from).collect();
+    rows.push(Row::new("Started", term::date_time(unix_now())));
     send(Event::Block {
-        title: "Run configuration",
+        kind: BlockKind::Config,
         rows,
     });
 }
@@ -558,14 +644,15 @@ pub fn results_table(rows: Vec<TypeRow>) {
 }
 
 /// Print the closing block (elapsed time, bytes scanned, files recovered,
-/// output path, ...) followed by `[*] ending @ HH:MM:SS UTC /date/`.
-pub fn footer(rows: Vec<(String, String)>) {
+/// output path, ...) followed by `[*] ending @ HH:MM:SS UTC /date/`. Rows are
+/// [`Row`]s, or `(key, value)` pairs for plain ones.
+pub fn footer<R: Into<Row>>(rows: Vec<R>) {
     if !enabled(Level::Info) {
         return;
     }
     send(Event::Block {
-        title: "Summary",
-        rows,
+        kind: BlockKind::Summary,
+        rows: rows.into_iter().map(Into::into).collect(),
     });
     send(Event::Ending(unix_now()));
 }
