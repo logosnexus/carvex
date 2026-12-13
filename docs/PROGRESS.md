@@ -1,7 +1,8 @@
 # Implementation progress (CarveX 0.3.1; frozen benchmark figures remain 0.1.0/0.2.0)
 
-> Last updated: 2026-12-12 (the opt-in extras D-128…D-132, not committed; the
-> 2026-12-12 entries are at the end of this file; earlier rows are dated
+> Last updated: 2026-12-13 (D-133: the filesystem support of D-128 is the
+> default, the other extras of D-128…D-132 stay explicit; the 2026-12-12 and
+> 2026-12-13 entries are at the end of this file; earlier rows are dated
 > records). Every status below
 > is verified
 > by the command recorded with it; items that could not be run due to missing
@@ -1816,7 +1817,7 @@ Windows**.
 | A-15 | PARTIAL | green | Hard budget checks for `--max-memory` before allocation/retention plus caps on `--max-size`/`--max-truncated-size`; atomic write; `--force`. No rejection of output inside the source image yet, no `--overwrite`/free-space check/`--max-output`/symlink ban. |
 | B-01 | OPEN | - | Does not read `0xE5` dir entries/MFT not-in-use, no `--mode metadata\|hybrid`. |
 | B-02 | PARTIAL | green | MBR + GPT primary/backup; `--partition largest\|all\|N`; `info --json` lists `volumes[]`. No EBR chain yet; still assumes 512-byte sectors for the partition table. |
-| B-03 | PARTIAL | green | Opt-in `--extended-fs` (D-128) reads FAT12/FAT16 and exFAT volumes with their deleted entries and names, the backup boot sector when sector 0 is wiped, and NTFS `$ATTRIBUTE_LIST` extension records; a default run is unchanged (24 of 24 matrix rows on each of three images and 32 of 32 filesystem-aware rows identical to the shipped binary). Verified against our own writers plus `mkfs.fat`/`mdel` volumes, `fsck.exfat` and `dump.exfat`, not against volumes written by other implementations; no orphan-MFT or orphan-FAT-directory scan. |
+| B-03 | PARTIAL | green | Default since D-133 (D-128): FAT12/FAT16 and exFAT volumes with their deleted entries and names, the backup boot sector when sector 0 is wiped, and NTFS `$ATTRIBUTE_LIST` extension records (24 of 24 raw-carving matrix rows on each of three images and 28 of 32 filesystem-aware rows identical to the shipped binary; the four NTFS `--metadata` rows differ by the false `unsupported_mft_feature` notes only). Verified against our own writers plus `mkfs.fat`/`mdel` volumes, `fsck.exfat` and `dump.exfat`, not against volumes written by other implementations; no orphan-MFT or orphan-FAT-directory scan. |
 | B-04 | PARTIAL | green | `src/image/` supplies read-only split raw, classic E01 (compressed/uncompressed), fixed/dynamic VHD, flat/sparse VMDK and stdin sources; `open_image()`/`--input-format` select them. Five `evidence_formats` fixture tests verify byte-for-byte reads and stdin report identity (D-29). The raw default, frozen benchmark, figures, lockbox results and dist binaries are unchanged. Recognized EWF2/Ex01, L01/Lx01, LVF, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly; encrypted E01 has no decryption and is not guaranteed to be detected before parsing. |
 | B-05 | PARTIAL | green | `--align none\|auto\|cluster\|sector`; default `none` keeps the old behavior; test `alignment_restricts_candidate_starts_without_changing_results_on_aligned_data`; golden TP unchanged. No per-file `aligned` flag recorded, no measurement of candidate reduction (D5). |
 | B-06 | PARTIAL | green | Opt-in `--fragment-recovery` adds bounded two-fragment gap carving at cluster boundaries. Work units are authoritative, ordinary images are not deep-probed, joins are ranked by filler/header evidence, and only `verified` stitches are emitted with `source="bgc"`, `fragments[]`, `checks`, `confidence` and `alternatives`. D1 profile: recall 4/6 = 66.7% [30.0%, 90.3%], splice 0/4, junk FP 0/24; X15 recalls 3/3 real files with no bait stitch. Default raw/benchmark path untouched | n-fragment assembly exists only for PNG and only with `--max-fragments` (D-131); JPEG/PDF n-fragment and metadata/runlist-assisted reassembly remain unimplemented; the small D1 sample has wide CIs, is development evidence only, and published figures exclude B-06. |
@@ -4190,3 +4191,87 @@ Residual risk / next: every new reader is verified against our own builders plus
 
 None of the five changes a default run; every one is behind a flag or a new
 command. Nothing was committed, pushed or rebuilt into `dist/`.
+
+### D-133 — filesystem support is the default; the other extras stay explicit (2026-12-13)
+
+```text
+Task: merge the D-128..D-132 features "per best practice, not only opt-in": make
+      the ones that are more correct by default the default, keep the ones that
+      write a file, take an input or cost something nobody asked for explicit,
+      and say why for each. Delegated decision; one commit of its own so it can
+      be reverted alone.
+Commit: none at the time of writing; the work is on the local branch
+        exp/commercial-lessons (from main cd375e4), planned as two commits
+        (D-128..D-132, then D-133). dist/ was not rebuilt.
+Change: D-128 is the default: src/fs/mod.rs loses DetectOptions, the *_with
+        functions, EXTENDED_MARKER and `supported()`; probe order NTFS, FAT32,
+        exFAT, FAT12/16, then the backup boot sectors when the primary one
+        identifies nothing. src/fs/ntfs.rs: lowest_vcn (read at 0x28) is gone,
+        start_vcn (0x10) is the only rule; the parent is compared with its own
+        current sequence number; extension records are skipped as files;
+        $ATTRIBUTE_LIST is always resolved. src/fs/fat32.rs: a FAT12/16 volume
+        needs a media descriptor (>= 0xF0) in its first FAT entry. src/cli.rs:
+        --extended-fs removed from info and scan, help text and errors name
+        FAT12/16/32, exFAT and NTFS. README, CHANGELOG, REPORT 3.17,
+        ARCHITECTURE, REVIEW_RESPONSE, DECISIONS (D-133, amendment lines under
+        D-128 and D-131), the B-03 row here. Kept explicit: --html-report,
+        --save-session/--resume, --max-fragments (default 2), carvex image.
+Tests: with the defaults flipped and nothing else edited the suite gave 517
+        passed, 7 failed of 524; all seven were tests of this branch asserting
+        the opt-in (exfat 2, fat_legacy 3, metadata 2) and none that existed
+        before the branch. They were rewritten (D-133 lists each, with the
+        --no-fs negative cases kept); three tests were added in
+        tests/fat_legacy.rs; export_fixture_for_fsck_exfat also writes
+        deleted.img. Removing the media-descriptor check fails two of the new
+        tests.
+Measurement (release build vs the shipped dist binary): raw-carving matrix 24
+        of 24 identical on each of mixed_fat32, mixed_ntfs and the raw twin of
+        DeletedImage.e01; filesystem-aware rows 28 of 32 identical, the four
+        NTFS --metadata rows differ by the false unsupported_mft_feature /
+        parent_sequence_mismatch notes and the METADATA_UNSUPPORTED warning only
+        (30 of 30 and 20 of 20 files; same files, hashes, validity, exit 0).
+        Default scan: same tree on the raw twin, the E01 and mixed_fat32; the
+        report of an image with no filesystem differs in the wording of
+        FS_DETECTION_FAILED only; +3,072 bytes read (six 512-byte reads, +0.004%);
+        medians 0.163 -> 0.169 s, 0.637 -> 0.637 s, 0.052 -> 0.048 s (15 runs).
+        --metadata on NTFS 0.243 -> 0.239 s and 0.403 -> 0.403 s (9 runs).
+        FAT media (mkfs.fat FAT12, FAT16, FAT16 behind an MBR; exFAT fixture bare
+        and behind an MBR): default scan was raw, FS_DETECTION_FAILED, exit 3,
+        five files (four deleted, one live); now unallocated, exit 0, the four
+        deleted files with names; --mode raw still five; --no-fs identical;
+        info exit 1 -> 0 on all five images. False-positive soak: 0 accepted of
+        1,035,281 natural sectors (apart from real boot sectors) and of 1,000,000
+        random signed sectors; 986,284 of 1,000,000 in-range BPBs over a zeroed
+        area accepted before the media-descriptor check, 0 of 300,000 after (6.6%
+        with a noisy FAT area). D1 profile with --validate decode: --max-fragments
+        2 and 4 identical (recall 5 of 6, 0 of 5 spliced, 0 of 24 false
+        positives, 8.2 s and 8.1 s). fsck.exfat clean on live.img and deleted.img.
+Gate: CARVEX_REQUIRE_MKNTFS=1 scripts/gate.sh -> GATE GREEN: fmt;
+        clippy -D warnings on all targets; size and argument limits; A10 225
+        (unchanged); 527 passed, 0 failed, 3 ignored (530 registered, 49
+        binaries); rustdoc -D warnings; MSRV 1.85; G9 66 options / 530 tests;
+        status green; PERF GREEN (s9_4m 0.371x, rand64m 0.890x of the committed
+        baselines); Part O PASS (read ratios 1.04x, 1.11x, 1.08x, the same as the
+        previous green gate); review repro 34 scenarios, 0 failures, 2 skipped
+        (X08, X17 as before; R7 and X19 pass); golden D0 8/8; benchmark smoke.
+        Skipped, tools not installed: actionlint, cargo-deny, cargo-audit,
+        coverage, fuzz smoke. DIST OK is reported only because nothing is
+        committed. Also run after the last code edit: clippy -D warnings for
+        x86_64-pc-windows-gnu and x86_64-apple-darwin, and cargo check of the
+        fuzz crate (both clean); the Wine runs of the earlier work were not
+        repeated for D-133 and nothing was run on macOS.
+Decision: D-133.
+Residual risk / next: the FAT12/16 and exFAT readers are verified against our
+        own writers and mkfs.fat/fsck.exfat, not against volumes written by
+        cameras or other implementations; a real volume whose first FAT entry is
+        below 0xF0 is scanned raw as before; --max-fragments needs an
+        independently fragmented corpus and a timing on a PNG-rich image before
+        it can be the default; the E01 stored-chunk I/O-error behaviour of
+        `image` and `scan` still needs its own decision; nothing was run on
+        macOS.
+```
+
+None of the four remaining extras changes a default run. Nothing was pushed and
+`dist/` was not rebuilt: `check_dist` compares the committed `src/` with the
+commit the binaries came from (17559f2) and will say DIST STALE (exit 1 under
+`CI=true`) until `dist/` is rebuilt from the new tree.

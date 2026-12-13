@@ -19,7 +19,7 @@ const BY_MESSAGE: [(&str, &str); 9] = [
     ),
     (
         "filesystem detection failed",
-        "the image may hold no FAT32/NTFS volume; try --mode raw --no-fs, or inspect it \
+        "the image may hold no supported volume (FAT12/16/32, exFAT, NTFS); try --mode raw --no-fs, or inspect it \
          with `carvex info <image>`",
     ),
     (

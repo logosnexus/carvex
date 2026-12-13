@@ -327,8 +327,8 @@ pub fn is_legacy_bpb(boot: &[u8]) -> bool {
     le16(boot, 0x11) != 0 && le16(boot, 0x16) != 0
 }
 
-/// Cheap plausibility test for a FAT12/16 boot sector (used only when
-/// extended detection is on, so default scans never reach it).
+/// Cheap plausibility test for a FAT12/16 boot sector; it runs after the FAT32
+/// and NTFS tests have declined the sector.
 #[must_use]
 pub fn looks_like_legacy_fat(boot: &[u8]) -> bool {
     let bps = le16(boot, 0x0b);
@@ -502,12 +502,22 @@ fn read_fat(ctx: &VolumeCtx<'_>, layout: &FatLayout) -> Result<Vec<u8>> {
         .with_context(|| format!("FAT: cannot read FAT at byte {}", geom.fat_offset))?;
     match layout.width {
         FatWidth::Fat32 => Ok(raw),
-        width => normalise_legacy_fat(&raw, width, geom.total_clusters),
+        width => {
+            // The first FAT entry carries the media descriptor (0xF0 or more) in its
+            // low byte. A zeroed or foreign area is no FAT table, whatever the boot
+            // sector claims; refusing it leaves the image to the raw scan.
+            if raw.first().is_none_or(|media| *media < 0xF0) {
+                bail!(
+                    "FAT12/16: the first FAT entry at byte {} is not a media descriptor",
+                    geom.fat_offset
+                );
+            }
+            normalise_legacy_fat(&raw, width, geom.total_clusters)
+        }
     }
 }
 
-/// Parse a FAT12 or FAT16 volume (experimental; reached only through
-/// extended detection).
+/// Parse a FAT12 or FAT16 volume.
 pub fn parse_legacy(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
     let layout = parse_geometry_legacy(boot, ctx.offset, ctx.max_len)?;
     let geom = &layout.geom;

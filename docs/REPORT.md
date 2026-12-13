@@ -59,8 +59,7 @@ CarveX was built to address these three problems for three common formats — JP
 - EWF2/Ex01, encrypted E01, L01/Lx01, AFF, differencing VHD, ESX/COWD and
   compressed streamOptimized VMDK (classic E01, split raw, fixed/dynamic VHD and
   flat/sparse VMDK are supported read-only; see §6.4 item 10).
-- ext4, APFS, HFS+. FAT12/FAT16 and exFAT are read only with the opt-in
-  `--extended-fs` (§3.17).
+- ext4, APFS, HFS+. (FAT12/FAT16 and exFAT are read since D-133, §3.17.)
 - Reassembling fragmented files based on the deleted file's runlist. The
   opt-in BGC stage in §3.6 joins only two cluster-aligned fragments and does not
   use metadata.
@@ -246,7 +245,7 @@ Order:
 1. If `--offset` is present, probe that offset directly.
 2. Probe offset 0 (superfloppy or single-partition image).
 3. Read the MBR; if partition type `0xEE` is present, try GPT first.
-4. For each partition, probe FAT32/NTFS.
+4. For each partition, probe NTFS, FAT32, exFAT and FAT12/16 (D-133), and a backup boot sector when the primary one identifies nothing.
 5. If `--partition` is not specified, select **all** valid volumes and also scan
    gaps/unsupported partitions (A-07 step 2); `--partition largest --no-gaps`
    restores the 0.1.0 behavior of selecting the largest volume.
@@ -501,8 +500,8 @@ Scores are used to filter junk candidates. The default threshold is 50.
 
 Bifragment Gap Carving (BGC) is available as an opt-in stage enabled by
 `--fragment-recovery`. It is not part of the default scan and was not used for
-the published benchmark. The stage works only inside a detected FAT32/NTFS
-volume, where cluster boundaries supply the fragment geometry. A header
+the published benchmark. The stage works only inside a detected volume (tested
+on FAT32 and NTFS), where cluster boundaries supply the fragment geometry. A header
 candidate is treated as the first fragment; a later cluster-aligned offset is
 treated as the start of the second fragment, which ends at a format footer.
 Reads are confined to scanned extents.
@@ -971,34 +970,53 @@ the payload to cover `entries x stride`; a short payload fails `xref_entries`
 and stays `partial`/`suspect`. A zero-width `/W[0]` now defaults each entry to
 type 1, per PDF 32000-1 7.5.8.2.
 
-### 3.17. Opt-in features from the comparison with commercial tools (D-128 to D-132)
+### 3.17. Features from the comparison with commercial tools (D-128 to D-133)
 
-Five features were added behind their own flags or command after comparing CarveX
-with commercial recovery tools. None of them changes a default
-run: `ab_bench.py --matrix` against the shipped binary gives 24 of 24 identical
-rows (report without timing keys, tree digest, exit code) on `mixed_fat32.img`,
-`mixed_ntfs.img` and the raw twin of `DeletedImage.e01`, 32 of 32
-filesystem-aware rows on the four benchmark images, identical bytes read by a
-default scan and, in 15 interleaved runs, medians of 0.172 s against 0.166 s
-(raw twin), 0.639 s against 0.642 s (E01) and 0.047 s against 0.047 s
-(`mixed_fat32.img`). Each is described in `docs/DECISIONS.md` with its evidence
-and what it does not do.
+Five features were added after comparing CarveX with commercial recovery tools.
+The filesystem support (D-128) is the default since D-133; the other four stay
+behind their own flag or command, for the reasons in D-133. Against the shipped
+binary, `ab_bench.py --matrix` gives 24 of 24 identical rows (report without
+timing keys, tree digest, exit code) on `mixed_fat32.img`, `mixed_ntfs.img` and
+the raw twin of `DeletedImage.e01`, and 28 of the 32 filesystem-aware rows on
+the four benchmark images are identical; the four that differ are the NTFS
+`--metadata` rows (below). A default scan writes the same tree on the raw twin,
+the E01 and `mixed_fat32.img`; the report of an image without a supported
+filesystem differs only in the wording of `FS_DETECTION_FAILED` (it now adds
+"(FAT12/16 and exFAT were tried too)"); it reads 3,072 bytes more on each of
+`mixed_fat32.img`, `mixed_ntfs.img` and the raw twin (six 512-byte reads of
+backup-boot-sector locations, +0.004%) and, in 15 interleaved runs, the medians
+are 0.163 s against 0.169 s (raw twin), 0.637 s against 0.637 s (E01) and
+0.052 s against 0.048 s (`mixed_fat32.img`). Each feature is described
+in `docs/DECISIONS.md` with its evidence and what it does not do.
 
-- **`--extended-fs` (D-128).** FAT12, FAT16 and exFAT volumes, their deleted
-  entries and names, the backup boot sector (FAT32 sector 6, exFAT sector 12,
-  NTFS last sector; warning `FS_BOOT_BACKUP_USED`, informational) and NTFS
-  `$ATTRIBUTE_LIST` extension records. An exFAT `NoFatChain` file is exact; a
-  deleted file that had a FAT chain is carved as contiguous from its first
-  cluster and says so (`exfat_chain_assumed_contiguous`). Checked against three
-  `mkfs.fat` volumes (4 of 4 deleted files recovered with names on each),
-  `fsck.exfat` and `dump.exfat` on the test writer's exFAT volume, and one real
-  ntfs-3g volume (the exFAT volumes held no deleted file, so their deleted-file
-  evidence is the in-test writer only). Orphan MFT and orphan FAT-directory scans are not
-  implemented. While checking NTFS on real volumes the default metadata pass
-  was found to flag every real non-resident deleted file `unsupported_mft_feature`
-  and `parent_sequence_mismatch` (30 of 30 and 20 of 20 on the NTFS benchmark
-  images); the default was left unchanged and `--extended-fs` does not have the
-  problem.
+- **Filesystem support (D-128, default since D-133).** FAT12, FAT16 and exFAT
+  volumes, their deleted entries and names, the backup boot sector (FAT32
+  sector 6, exFAT sector 12, NTFS last sector; warning `FS_BOOT_BACKUP_USED`,
+  informational) and NTFS `$ATTRIBUTE_LIST` extension records. An exFAT
+  `NoFatChain` file is exact; a deleted file that had a FAT chain is carved as
+  contiguous from its first cluster and says so
+  (`exfat_chain_assumed_contiguous`). Checked against `mkfs.fat` volumes (4 of 4
+  deleted files recovered with names on each), `fsck.exfat` and `dump.exfat` on
+  the test writer's exFAT volumes (live, and with two deleted files), and one
+  real ntfs-3g volume (the exFAT volumes written by `mkfs.exfat` held no deleted
+  file, so their deleted-file evidence is the in-test writer only). Orphan MFT
+  and orphan FAT-directory scans are not implemented. While checking NTFS on
+  real volumes the metadata pass was found to flag every real non-resident
+  deleted file `unsupported_mft_feature` and `parent_sequence_mismatch` (30 of 30
+  and 20 of 20 on the NTFS benchmark images, with a `METADATA_UNSUPPORTED`
+  warning); D-133 fixed the two rules at their source (starting VCN at offset
+  0x10; the parent's own current sequence number), and the same files, hashes and
+  exit status come out without the notes. A FAT12/16 boot sector is accepted only
+  when the first FAT entry holds a media descriptor: in a soak of one million
+  random boot sectors with every field in range in front of a zeroed area,
+  986,284 were accepted without the check and none of 300,000 with it, and no
+  sector of the 510,993 of `DeletedImage` or the 524,288 of the four benchmark
+  images was taken for a volume (apart from their real boot sectors). A FAT12,
+  FAT16 or exFAT volume that earlier releases scanned raw (exit 3,
+  `FS_DETECTION_FAILED`, live files included) is now scanned `unallocated` with
+  exit 0: on a 16 MiB FAT16 image with four deleted files and one live file, five
+  files before and four now, the four with names under `--metadata`;
+  `--mode raw` still returns the five.
 - **`--html-report FILE` (D-129).** One self-contained page (no script, content
   security policy `default-src 'none'`, previews as `data:` URIs, every string
   from the image escaped), files grouped by EXIF camera and day. JPEG and PNG
@@ -1024,7 +1042,10 @@ and what it does not do.
   16 of 16 each with 8 KiB chunks; no splice, no unexplained failure. A chain is
   written only when it is the single solution and the deep validator verifies
   the whole file. JPEG (content-based path search, CED) is not implemented; the
-  baseline is 0 of 54 for two to four pieces.
+  baseline is 0 of 54 for two to four pieces. It stays at 2 by default (D-133):
+  the D1 profile with `--validate decode` is the same at 2 and at 4 (recall 5 of
+  6, 0 splices, 0 of 24 false positives, 8.2 s and 8.1 s), but the evidence for
+  three or more pieces is our own corpus builder only.
 - **`carvex image SOURCE -o FILE` (D-132).** A one-pass raw copy of an E01, VHD,
   VMDK, split or raw source through the same readers as `scan`: unreadable
   ranges are zero-filled and listed in a JSON map (exit 3), `--retries` gives
@@ -1401,7 +1422,7 @@ On the test corpus, CarveX unallocated achieved a perfect 100/100 exact, 0 FP. T
 
 1. **Metadata-assisted fragmented file reassembly:** extend the two-fragment BGC stage by reading the deleted file's runlist from the MFT (NTFS) or directory entries (FAT32) when metadata remains, and measure recall/splice rate on fragmented profiles.
 2. **Additional formats:** HEIC, TIFF, DOCX, ZIP, MP4; prioritize formats with a clear structure.
-3. **File systems:** exFAT, FAT12 and FAT16 exist behind `--extended-fs` (D-128; verified against our own writers and `mkfs.fat`/`fsck.exfat`, not against volumes written by other implementations); ext4, APFS and HFS+ are not supported.
+3. **File systems:** exFAT, FAT12 and FAT16 are read by default since D-133 (D-128; verified against our own writers and `mkfs.fat`/`fsck.exfat`, not against volumes written by other implementations); ext4, APFS and HFS+ are not supported.
 4. **Broader container support:** add EWF2/Ex01, encrypted E01, L01,
    differencing VHD, ESX/COWD and compressed streamOptimized VMDK behind the
    same `ImageSource` interface, with real acquisition-tool interoperability

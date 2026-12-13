@@ -3873,6 +3873,10 @@ decision, and the consequences.
 
 ## D-128. `--extended-fs`: FAT12/16, exFAT, backup boot sectors and NTFS attribute lists, opt-in (2026-12-12)
 
+> **Amended by D-133:** the filesystem support below is the default since
+> D-133 and `--extended-fs` no longer exists (it was never released). The text
+> records the decision as it was taken.
+
 - **Context:** the first lesson of a comparison with commercial recovery tools
   (the comparison is not part of this repository) is that they read
   file-system structure, not only signatures. CarveX read FAT32
@@ -4069,6 +4073,9 @@ decision, and the consequences.
 
 ## D-131. `--max-fragments`: chained PNG chunk-CRC assembly of three to eight pieces (2026-12-12)
 
+> **Amended by D-133:** the default stays 2; D-133 records the measurement that
+> was made for a default of 4 and what would promote it.
+
 - **Context:** lesson 4 of the same comparison: commercial tools assemble
   files of more than two fragments; CarveX's B-06 joins two (D-71) and the
   PNG chunk-CRC oracle (H-30) is a single junction. Measured first, on a
@@ -4202,3 +4209,176 @@ decision, and the consequences.
   fill, a listed range). The second and third SIGINT notices are the text
   `scan` prints ("writing the report", "output directory"); they were not
   reworded for `image`.
+
+## D-133. Filesystem support is the default; the other four extras stay explicit (2026-12-13)
+
+- **Context:** D-128 to D-132 put five features behind a flag or a command so
+  that a default run could not change. The request that followed was to merge
+  them "per best practice, not only opt-in". The rule applied here: a feature
+  goes into the default when it makes the default result more correct without
+  adding an output file, an input or a cost nobody asked for, and when its
+  evidence does not come from the feature's own writer alone. `--extended-fs`
+  was never released, so removing it breaks no caller. This decision amends
+  D-128 and D-131 (their text is unchanged) and is one commit of its own, so
+  `git revert` of that commit brings the opt-in state back.
+- **Decision:**
+  1. **D-128 becomes the default, with no flag.** A volume the reader cannot
+     parse costs the user a raw scan of the whole image with
+     `FS_DETECTION_FAILED` and exit 3, which is the reverse of what `auto` is
+     for; the feature adds no output and no input; the NTFS part fixed a defect
+     (below); the measured price is 3,072 bytes read and no time. The switch was
+     removed, not defaulted to true: `DetectOptions`, the `*_with` functions,
+     `EXTENDED_MARKER` (`"extended_recovery"` in `FsInfo.details`), `--extended-fs`
+     and the `extended` parameter of the NTFS reader are gone, so there is one
+     code path. Probe order is NTFS, FAT32, exFAT, FAT12/16, then the backup boot
+     sectors only when the primary one identifies nothing; FAT32 and NTFS volumes
+     are therefore found by the code that found them before. Two rules of the
+     NTFS reader change for everybody: the starting VCN of an attribute is read
+     at offset 0x10 (it was read at 0x28, the allocated size) and a
+     `$FILE_NAME` parent is compared with the parent record's own current
+     sequence number (it was compared with the file's own); extension records
+     (a non-zero base reference) are skipped as files and `$ATTRIBUTE_LIST` is
+     resolved. With both old rules every ordinary non-resident deleted file got
+     `unsupported_mft_feature` and `parent_sequence_mismatch` (30 of 30 on
+     `all-deleted_ntfs.img`, 20 of 20 on `mixed_ntfs.img`) and the run a
+     `METADATA_UNSUPPORTED` warning, which D-128 found and left alone.
+     **New in the default path:** a FAT12/16 volume is accepted only when the
+     first FAT entry carries a media descriptor (low byte 0xF0 or more). The boot
+     sector alone was weak evidence: in a soak (below) 986,284 of 1,000,000
+     random sectors with every BPB field in range, in front of a zeroed area,
+     were accepted. A volume that fails the check is scanned raw, as before.
+     The same check was not added for FAT32: its default output has to stay
+     identical to the shipped binary. exFAT needs the eight-byte name and 53 zero
+     bytes of its boot sector, so no check was added there.
+  2. **D-129 `--html-report` stays a flag.** It writes one more file into the
+     output tree and decodes a thumbnail per JPEG and PNG on every run. Every
+     report CarveX writes is requested (`--json-report`, `--csv`, `--manifest`).
+  3. **D-130 `--save-session` / `--resume` stay flags.** Saving writes a file the
+     user did not ask for and adds fingerprint reads that the Part O read-ratio
+     gate counts; resuming is an explicit input by nature.
+  4. **D-131 `--max-fragments` stays at 2.** The candidate default was 4 when
+     `--fragment-recovery --validate decode` is on. Measured with the D1 profile
+     (30 scans) and `--validate decode`: 2 and 4 give the same result (exact
+     recall 5 of 6, splice rate 0 of 5, junk false positives 0 of 24) in 8.2 s
+     and 8.1 s; without decode the shipped and the new binary agree (4 of 6, 0,
+     0 of 24); X15 does not use `--validate decode`, so a default tied to decode
+     cannot reach it. It was not promoted because the evidence for three or more
+     pieces is our own corpus builder (D-131 says so), the help text still calls
+     it experimental, and what the search costs on a PNG-rich image with many
+     broken heads (`FRAGMENT_TIME_LIMIT` is exit 3) was not measured. It would
+     be promoted by a corpus fragmented by an allocator that is not ours and a
+     timing on such an image.
+  5. **D-132 `carvex image`** is a command already.
+- **What a default run now does differently:**
+  - A FAT12, FAT16 or exFAT volume, bare or in an MBR/GPT, used to give
+    `mode: raw`, `FS_DETECTION_FAILED`, exit 3 and every file in the image,
+    live ones included; it now gives `mode: unallocated`, exit 0 and the deleted
+    files, like FAT32 and NTFS. Measured on `mkfs.fat` volumes (FAT12 1.4 MiB,
+    FAT16 16 MiB, the latter also behind an MBR) with four deleted files and one
+    live carvable file: five files before, four now, all four deleted files
+    present, with their names under `--metadata`; `--mode raw` returns the same
+    five as before, with exit 0 and a `RAW_SCANS_ALLOCATED` notice; `--no-fs` is
+    identical to the shipped binary. The exFAT fixture of `tests/exfat.rs`
+    (two deleted files and one non-carvable live file, bare and behind an MBR)
+    gave two files in `raw` mode with exit 3 before and gives the same two (equal
+    SHA-256 sets) in `unallocated` mode with exit 0 now, with their names under
+    `--metadata`.
+    `info` exits 0 for these volumes where it exited 1.
+  - A FAT32, exFAT or NTFS volume whose primary boot sector is unusable is found
+    through its backup (`FS_BOOT_BACKUP_USED`, informational, exit 0) instead of
+    falling back to raw.
+  - NTFS `--metadata`: the two false notes and the `METADATA_UNSUPPORTED`
+    warning are gone for ordinary files; the files, their hashes, validity and
+    exit status (0) are the same. `METADATA_UNSUPPORTED` is not in
+    `Warning::incomplete()`, so no exit status changes.
+  - Messages: the "no filesystem" errors keep their first words ("no
+    FAT32/NTFS filesystem found ...", which `tests/fs_detect.rs` pins) and add
+    "(FAT12/16 and exFAT were tried too)"; other mentions of FAT32/NTFS in
+    errors, `--help` and the hint now name all supported filesystems.
+  - Not changed: any image with no supported filesystem (`DeletedImage.e01`
+    among them: still raw, exit 3), every FAT32 and NTFS scan without
+    `--metadata`, `--no-fs`.
+- **Evidence:** against the shipped `dist/carvex-linux-x86_64`, release build of
+  the final tree.
+  - `ab_bench.py --matrix` (24 rows, report without timing keys, tree digest,
+    exit code): 24 of 24 identical on each of `mixed_fat32.img`,
+    `mixed_ntfs.img` and the raw twin of `DeletedImage.e01`. Note that the
+    matrix runs `--mode raw --no-fs`; the filesystem-aware check is the next
+    item.
+  - Filesystem-aware rows (four benchmark images times eight option sets): 28
+    of 32 identical; the four that differ are the NTFS `--metadata` and
+    `--metadata --repair` rows, with the same file sets (SHA-256), validity and
+    exit status, and without the notes and the warning described above.
+  - Default scan, 15 interleaved runs: output tree identical on the raw twin, the
+    E01 and `mixed_fat32.img`; the report of an image with no filesystem differs
+    in one place, the wording of `FS_DETECTION_FAILED`. Medians 0.163 s (shipped)
+    and 0.169 s (raw twin), 0.637 s and 0.637 s (E01), 0.052 s and 0.048 s
+    (`mixed_fat32.img`). Bytes read: +3,072 (six 512-byte backup-boot reads;
+    +0.004%) on each of `mixed_fat32.img` (72,986,421 to 72,989,493),
+    `mixed_ntfs.img` (72,093,394 to 72,096,466) and the raw twin (292,803,251 to
+    292,806,323); read ratios unchanged.
+  - `--metadata` on the NTFS images, nine interleaved runs: 0.243 s to 0.239 s
+    (`mixed_ntfs.img`) and 0.403 s to 0.403 s (`all-deleted_ntfs.img`).
+  - False positives: `fs::probe` at every 512-byte offset of the raw twin
+    (510,993 sectors) and of the four benchmark images (524,288 sectors) accepted
+    nothing but their real boot sectors (the FAT32 backup copy included; this
+    run came before the media-descriptor check, which can only refuse more); a
+    million random sectors with the 0x55AA signature planted, none; a million
+    with every BPB field forced into range in front of a zeroed area: 986,284
+    accepted without the media-descriptor check, none of 300,000 with it; with
+    noise instead of zeros after the sector the rule lets 19,727 of 300,000
+    through (about 1 in 16: the first byte is 0xF0 or more), which is what the
+    boot-sector fields plus that byte can promise and why the limit below is
+    stated. The soak program was throwaway and is not in the repository; the
+    permanent tests below pin the property.
+  - `fsck.exfat` reports "clean" on both exported exFAT fixtures, the live one and
+    the one with two deleted files (the latter is new: `export_fixture_for_fsck_exfat`
+    now writes `deleted.img` as well).
+- **Tests:** the full suite with the defaults flipped and the tests only adapted
+  mechanically to compile (`probe_with` became `probe`, the flag left their
+  arguments) gave 517 passed and 7 failed of 524; the seven were tests of this
+  branch that asserted the opt-in, and no test that existed before the branch
+  failed. They
+  were rewritten, not loosened: `an_exfat_volume_is_invisible_to_default_detection`
+  became `an_exfat_volume_is_recognised_by_default_detection`;
+  `the_cli_scans_an_exfat_volume_only_with_extended_fs` became
+  `..._by_default_and_no_fs_opts_out` (it keeps a `--no-fs` case that must give
+  `mode: raw` and no volume); `fat12_and_fat16_are_invisible_to_default_detection`
+  became `..._are_recognised_by_default_detection`;
+  `the_cli_recovers_names_from_a_fat16_volume_only_with_extended_fs` became
+  `..._by_default_and_no_fs_opts_out`;
+  `a_wiped_fat32_boot_sector_is_recovered_from_its_backup_only_when_asked` lost
+  its "default sees nothing" half; `ntfs_attribute_list_extents_merge_into_one_exact_file_only_when_extended`
+  and `ntfs3g_files_are_judged_by_their_real_attributes_when_extended` lost their
+  "default mode keeps the old rules" halves (the second now checks the real
+  ntfs-3g files for the absence of both notes). Renamed without other change:
+  `extended_detection_*` (two), `a_wiped_primary_boot_sector_is_replaced_by_the_backup_when_asked`,
+  `ntfs_extended_rules_reach_volumes_inside_a_partition_table`,
+  `ntfs_garbage_attribute_list_stays_unsupported_when_extended`,
+  `ntfs_extended_parent_check_follows_the_parent_record`, the proptest
+  `ntfs_extended_attribute_lists_never_panic` and the helper `extended_rows`.
+  Committed tests that pin related behaviour and pass unchanged:
+  `tests/fs_detect.rs::rejects_images_without_a_supported_filesystem` (message
+  prefix), `tests/volume_parse_errors.rs` (three; one asserts that the NTFS cause
+  replaces the generic message), the `FS_DETECTION_FAILED` fixtures in
+  `tests/evidence_formats.rs` and `tests/ui_output.rs`, `tests/cli_contract.rs`,
+  and `tests/metadata.rs::ntfs_unsupported_attribute_list_is_never_verified`
+  (a garbage `$ATTRIBUTE_LIST` is still unsupported and never verified). New:
+  `a_boot_sector_over_an_area_without_a_fat_is_not_taken_for_a_volume` (first FAT
+  byte 0x00 and 0xEF refused, 0xF0 and 0xF8 accepted),
+  `a_fat16_volume_whose_fat_was_wiped_is_scanned_raw_with_a_warning` (CLI) and
+  `sectors_of_other_formats_are_not_taken_for_a_fat_volume` (an MBR, a GPT
+  protective MBR, a BitLocker-style header and 20,000 random signed sectors).
+  Removing the media-descriptor check fails the first two.
+- **Limits:** FAT12/16 and exFAT readers are verified against `mkfs.fat`,
+  `fsck.exfat`, `dump.exfat` and our own writers, not against volumes written by
+  other implementations or by cameras; a real volume whose first FAT entry holds
+  less than 0xF0 is scanned raw, as before. The FAT32 and NTFS probes keep
+  boot-sector plausibility only. B-06 was exercised on FAT32 and NTFS only. The
+  E01 stored-chunk I/O-error behaviour found with D-132 is unchanged and needs
+  its own decision because it also changes `scan`. Not run for this change: a
+  proptest soak beyond the built-in case counts (each block fixes its count with
+  `with_cases`, so `PROPTEST_CASES` does not scale them), the fuzz targets
+  (cargo-fuzz and nightly are not installed; the fuzz crate was only compiled),
+  the Wine runs, and anything on macOS (Windows and macOS got `clippy -D
+  warnings` only).

@@ -4,8 +4,9 @@
 //! Quick formats and stray writes often destroy sector 0 of a volume while the
 //! copy kept by the format survives: FAT32 keeps one at sector 6, `exFAT` at
 //! sector 12 of its backup boot region and NTFS in the volume's last sector.
-//! These helpers are used only by extended detection (`DetectOptions`), so a
-//! default scan never reads these sectors.
+//! A backup is read only when the primary boot sector identifies nothing, and
+//! only a copy that is a boot sector of the same family and points back at
+//! itself is trusted.
 
 use crate::io::{read_vec_at, ImageSource};
 

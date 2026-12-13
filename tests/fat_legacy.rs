@@ -1,10 +1,10 @@
-//! Experimental FAT12/FAT16 support and the FAT32 backup boot sector
-//! (`--extended-fs`). Volumes are built in memory, so no formatter is needed;
+//! FAT12/FAT16 support and the FAT32 backup boot sector. Volumes are built in
+//! memory, so no formatter is needed;
 //! the same layouts were also checked against `mkfs.fat` + mtools by hand.
 
 mod common;
 
-use carvex::fs::{self, DetectOptions, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
+use carvex::fs::{self, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use common::{fat32_volume_sectors, jpeg_with_cluster_split, png_with_cluster_split, MemSource};
 use proptest::prelude::*;
 use serde_json::Value;
@@ -229,13 +229,9 @@ impl Volume {
     }
 }
 
-fn extended() -> DetectOptions {
-    DetectOptions { extended: true }
-}
-
 fn detect(image: &[u8]) -> carvex::fs::FsInfo {
     let source = MemSource::new(image.to_vec());
-    fs::probe_with(&source, 0, image.len() as u64, None, None, extended())
+    fs::probe(&source, 0, image.len() as u64, None, None)
         .expect("probe")
         .expect("detected")
 }
@@ -276,18 +272,21 @@ fn payloads(cluster: usize) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn fat12_and_fat16_are_invisible_to_default_detection() {
-    for width in [Width::Fat12, Width::Fat16] {
+fn fat12_and_fat16_are_recognised_by_default_detection() {
+    for (width, kind) in [(Width::Fat12, FsKind::Fat12), (Width::Fat16, FsKind::Fat16)] {
         let image = Volume::new(width).image();
         let source = MemSource::new(image.clone());
-        assert!(fs::probe(&source, 0, image.len() as u64, None, None)
+        let probed = fs::probe(&source, 0, image.len() as u64, None, None)
             .unwrap()
-            .is_none());
+            .unwrap_or_else(|| panic!("{kind:?}: probe found nothing"));
+        assert_eq!(probed.kind, kind);
+        let detected = fs::detect(&source, image.len() as u64, None, None).unwrap();
+        assert_eq!(detected.kind, kind);
     }
 }
 
 #[test]
-fn extended_detection_classifies_by_cluster_count_and_reads_free_space() {
+fn detection_classifies_by_cluster_count_and_reads_free_space() {
     for (width, kind, clusters_at_most) in [
         (Width::Fat12, FsKind::Fat12, 4084u64),
         (Width::Fat16, FsKind::Fat16, 65524),
@@ -396,7 +395,7 @@ fn hostile_bpbs_are_rejected_not_trusted() {
         let mut image = base.clone();
         image[*at..*at + bytes.len()].copy_from_slice(bytes);
         let source = MemSource::new(image.clone());
-        let result = fs::probe_with(&source, 0, image.len() as u64, None, None, extended());
+        let result = fs::probe(&source, 0, image.len() as u64, None, None);
         if let Ok(Some(info)) = &result {
             // Accepting is fine only when the geometry still fits the image.
             assert!(info.length <= image.len() as u64, "mutation {at:#x}");
@@ -437,7 +436,7 @@ fn scan_json(image: &Path, dir: &Path, extra: &[&str]) -> Value {
 }
 
 #[test]
-fn the_cli_recovers_names_from_a_fat16_volume_only_with_extended_fs() {
+fn the_cli_recovers_names_from_a_fat16_volume_by_default_and_no_fs_opts_out() {
     let mut volume = Volume::new(Width::Fat16);
     let cluster = volume.cluster_size();
     let (png, jpeg) = payloads(cluster);
@@ -449,13 +448,15 @@ fn the_cli_recovers_names_from_a_fat16_volume_only_with_extended_fs() {
     let image = dir.path().join("fat16.img");
     stdfs::write(&image, volume.image()).unwrap();
 
-    let plain = scan_json(&image, &dir.path().join("plain"), &[]);
-    assert!(plain["volumes"].as_array().unwrap().is_empty());
+    // `--no-fs` is the escape hatch: no volume is read, the image is scanned raw.
+    let raw = scan_json(&image, &dir.path().join("raw"), &["--no-fs"]);
+    assert!(raw["volumes"].as_array().unwrap().is_empty());
+    assert_eq!(raw["mode"], "raw");
 
     let report = scan_json(
         &image,
         &dir.path().join("ext"),
-        &["--extended-fs", "--metadata", "--types", "png,jpeg"],
+        &["--metadata", "--types", "png,jpeg"],
     );
     assert_eq!(report["filesystem"]["kind"], "fat16");
     let names: Vec<_> = report["files"]
@@ -483,14 +484,14 @@ fn fat32_with_backup_boot() -> Vec<u8> {
 }
 
 #[test]
-fn a_wiped_fat32_boot_sector_is_recovered_from_its_backup_only_when_asked() {
+fn a_wiped_fat32_boot_sector_is_recovered_from_its_backup() {
     let mut image = fat32_with_backup_boot();
     image[..BPS].fill(0);
     let source = MemSource::new(image.clone());
     let len = image.len() as u64;
+    // `probe` reads the primary sector only; detection falls back to the backup.
     assert!(fs::probe(&source, 0, len, None, None).unwrap().is_none());
-    assert!(fs::detect(&source, len, None, None).is_err());
-    let info = fs::detect_with(&source, len, None, None, extended()).unwrap();
+    let info = fs::detect(&source, len, None, None).unwrap();
     assert_eq!(info.kind, FsKind::Fat32);
     assert_eq!(
         info.details.get("boot_sector").map(String::as_str),
@@ -504,7 +505,7 @@ fn a_backup_that_does_not_point_at_itself_is_not_trusted() {
     image[..BPS].fill(0);
     image[6 * BPS + 0x32..6 * BPS + 0x34].copy_from_slice(&7u16.to_le_bytes());
     let source = MemSource::new(image.clone());
-    assert!(fs::detect_with(&source, image.len() as u64, None, None, extended()).is_err());
+    assert!(fs::detect(&source, image.len() as u64, None, None).is_err());
 }
 
 proptest! {
@@ -529,7 +530,7 @@ proptest! {
         }
         let source = MemSource::new(image.clone());
         let len = image.len() as u64;
-        if let Ok(Some(info)) = fs::probe_with(&source, 0, len, None, None, extended()) {
+        if let Ok(Some(info)) = fs::probe(&source, 0, len, None, None) {
             prop_assert!(info.free_extents.iter().all(|e| e.offset + e.len <= len));
             let ctx = VolumeCtx {
                 source: &source,
@@ -600,7 +601,7 @@ fn regions_tile_a_fat12_and_a_fat16_image_in_every_mode() {
             &["--metadata"],
         ];
         for (n, mode) in modes.iter().enumerate() {
-            let mut extra = vec!["--extended-fs", "--types", "png,jpeg"];
+            let mut extra = vec!["--types", "png,jpeg"];
             extra.extend_from_slice(mode);
             let report = scan_json(&image, &dir.path().join(format!("run{n}")), &extra);
             assert!(
@@ -638,4 +639,122 @@ fn scanned_rows(report: &Value) -> Vec<(u64, u64)> {
         .filter(|r| r["scanned"].as_bool().unwrap())
         .map(|r| (r["offset"].as_u64().unwrap(), r["len"].as_u64().unwrap()))
         .collect()
+}
+
+/// D-133: the quick test on the boot sector accepts any sector whose BPB fields
+/// are in range, so the first FAT entry (the media descriptor) is checked as
+/// well. In the soak that preceded the switch to default detection, 986,284 of
+/// 1,000,000 random in-range boot sectors in front of a zeroed area were
+/// accepted without this check and none with it.
+#[test]
+fn a_boot_sector_over_an_area_without_a_fat_is_not_taken_for_a_volume() {
+    for (width, kind) in [(Width::Fat12, FsKind::Fat12), (Width::Fat16, FsKind::Fat16)] {
+        let volume = Volume::new(width);
+        let fats = BPS..BPS + 2 * volume.fat_sectors * BPS;
+        let len = volume.sectors * BPS;
+        for (first_byte, accepted) in [(0x00u8, false), (0xEF, false), (0xF0, true), (0xF8, true)] {
+            let mut image = volume.image();
+            image[fats.clone()].fill(0);
+            image[BPS] = first_byte;
+            image[BPS + volume.fat_sectors * BPS] = first_byte;
+            let source = MemSource::new(image);
+            let found = fs::probe(&source, 0, len as u64, None, None);
+            if accepted {
+                assert_eq!(found.unwrap().map(|info| info.kind), Some(kind));
+            } else {
+                let err = found.expect_err("a volume without a FAT must be refused");
+                assert!(
+                    format!("{err:#}").contains("media descriptor"),
+                    "{kind:?} {first_byte:#04x}: {err:#}"
+                );
+                assert!(fs::detect(&source, len as u64, None, None).is_err());
+            }
+        }
+    }
+}
+
+/// The same refusal seen from the CLI: the scan falls back to the raw scan, so
+/// nothing that the earlier releases found is lost.
+#[test]
+fn a_fat16_volume_whose_fat_was_wiped_is_scanned_raw_with_a_warning() {
+    let mut volume = Volume::new(Width::Fat16);
+    let cluster = volume.cluster_size();
+    let (png, jpeg) = payloads(cluster);
+    let a = volume.add_file(b"TRIP    PNG", &png, None);
+    let b = volume.add_file(b"PHOTO   JPG", &jpeg, None);
+    volume.delete(a);
+    volume.delete(b);
+    let mut image = volume.image();
+    let fats = BPS..BPS + 2 * volume.fat_sectors * BPS;
+    image[fats].fill(0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wiped_fat.img");
+    stdfs::write(&path, &image).unwrap();
+
+    let report = scan_json(&path, dir.path(), &["--types", "png,jpeg"]);
+    assert_eq!(report["mode"], "raw");
+    assert!(report["volumes"].as_array().unwrap().is_empty());
+    assert!(report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "FS_DETECTION_FAILED"));
+    assert_eq!(report["files"].as_array().unwrap().len(), 2);
+}
+
+/// Sectors of formats that carry a partition table or a BPB-like header without
+/// being FAT12/16, and random sectors with the signature planted, are not
+/// volumes.
+#[test]
+fn sectors_of_other_formats_are_not_taken_for_a_fat_volume() {
+    let probe = |sector: &[u8; BPS]| {
+        let mut image = sector.to_vec();
+        image.resize(4096, 0);
+        let len = image.len() as u64;
+        fs::probe(&MemSource::new(image), 0, len, None, None)
+    };
+    let signed = |mut sector: [u8; BPS]| {
+        sector[510..512].copy_from_slice(&[0x55, 0xAA]);
+        sector
+    };
+
+    // An MBR with one partition entry and no boot code, and a GPT protective MBR.
+    let mut mbr = [0u8; BPS];
+    mbr[446 + 4] = 0x0E;
+    mbr[446 + 8..446 + 12].copy_from_slice(&2048u32.to_le_bytes());
+    mbr[446 + 12..446 + 16].copy_from_slice(&30_000u32.to_le_bytes());
+    assert!(matches!(probe(&signed(mbr)), Ok(None)));
+    let mut protective = [0u8; BPS];
+    protective[446 + 4] = 0xEE;
+    protective[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    protective[446 + 12..446 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(probe(&signed(protective)), Ok(None)));
+
+    // A BitLocker volume header: NTFS-style BPB (no reserved sectors, no FATs).
+    let mut bitlocker = [0u8; BPS];
+    bitlocker[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    bitlocker[3..11].copy_from_slice(b"-FVE-FS-");
+    bitlocker[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+    bitlocker[0x0D] = 8;
+    bitlocker[0x15] = 0xF8;
+    assert!(matches!(probe(&signed(bitlocker)), Ok(None)));
+
+    // Random sectors with the signature planted: none is accepted.
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..20_000 {
+        let mut sector = [0u8; BPS];
+        for chunk in sector.chunks_mut(8) {
+            chunk.copy_from_slice(&next().to_le_bytes());
+        }
+        assert!(
+            !matches!(probe(&signed(sector)), Ok(Some(_))),
+            "a random sector was taken for a volume"
+        );
+    }
 }
