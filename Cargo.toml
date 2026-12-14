@@ -1,6 +1,6 @@
 [package]
 name = "carvex"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.85"
 authors = ["CarveX Project"]
@@ -10,6 +10,36 @@ readme = "README.md"
 repository = "https://github.com/logosnexus/carvex"
 categories = ["command-line-utilities", "filesystem"]
 keywords = ["forensics", "carving", "fat32", "ntfs", "recovery"]
+
+# Release archives put the binary and docs at the archive root, so binstall
+# needs an explicit pkg-url/bin-dir pair. The archives are built by
+# .github/workflows/release.yml; compile fallback is disabled so a binstall
+# either verifies a published archive or fails.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+disabled-strategies = ["quick-install", "compile"]
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
+# The static x86_64 Linux binary is packaged as a Debian amd64 .deb by the
+# release workflow. `target/release/` is rewritten to the selected target
+# directory by cargo-deb, so the same metadata works locally and in CI.
+[package.metadata.deb]
+maintainer = "CarveX Project <logosnexus@users.noreply.github.com>"
+copyright = "2026, CarveX Project"
+license-file = ["LICENSE", "0"]
+depends = []
+extended-description = """Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT32/NTFS awareness. The binary is statically linked and has no runtime dependencies."""
+section = "utils"
+priority = "optional"
+assets = [
+  ["target/release/carvex", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/carvex/README.md", "644"],
+]
 
 [workspace]
 members = ["crates/winio"]
@@ -49,6 +79,12 @@ carvex-winio = { version = "0.1.0", path = "crates/winio" }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+# The musl allocator was measurably slower for multi-threaded carving than the
+# glibc default (dist/README.md, R2-02). Use mimalloc only for musl release
+# binaries; the glibc and Windows builds keep the platform allocator.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1.52"
+
 [dev-dependencies]
 proptest = "1.11.0"
 
@@ -57,7 +93,11 @@ panic = "unwind"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 overflow-checks = true
+# D-03/D-40: panic containment is a documented safety property and is exercised
+# by tests/panic_containment.rs. `panic = "abort"` would bypass catch_unwind and
+# turn a recoverable candidate panic into process termination, so keep unwind.
 panic = "unwind"
+strip = true
