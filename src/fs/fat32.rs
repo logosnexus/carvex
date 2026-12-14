@@ -317,6 +317,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         label: Some(label),
         details,
         fat_cache: Some(fat_cache),
+        boot_at: None,
     })
 }
 
@@ -410,7 +411,6 @@ fn parse_geometry_legacy(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLa
             fat_size * bps64
         );
     }
-    let cluster_size = bps64 * u64::from(spc);
     // Only now clamp to the image: the extents and the FAT read cover the
     // clusters that the image really holds.
     let available_sectors = max_len / bps64;
@@ -423,6 +423,7 @@ fn parse_geometry_legacy(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLa
         bail!("FAT12/16: volume has no data clusters");
     }
     let raw_bytes = table_bytes(total_clusters);
+    let cluster_size = bps64 * u64::from(spc);
     let base = |sector: u64| {
         offset
             .checked_add(sector * bps64)
@@ -572,6 +573,7 @@ pub fn parse_legacy(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         label: Some(label),
         details,
         fat_cache: Some(fat.into()),
+        boot_at: None,
     })
 }
 

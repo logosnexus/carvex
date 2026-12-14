@@ -7255,7 +7255,7 @@ fn deleted_entries_for_volume(
         fat: volume.fat_cache.as_deref(),
     };
     match catch_unwind(AssertUnwindSafe(|| {
-        fsx::deleted_entries(&volume_ctx, ctx.limits)
+        fsx::deleted_entries_for(&volume_ctx, volume, ctx.limits)
     })) {
         Ok(Ok(deleted)) => {
             state.stats.mft_scanned = state

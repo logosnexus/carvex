@@ -233,15 +233,55 @@ pub struct DeletedEntries {
 }
 
 /// Dispatch metadata recovery for a selected volume.
+///
+/// Without the detection result at hand, the boot sector is chosen the way
+/// detection chooses it: the primary one when `probe` recognises a volume
+/// there, otherwise a valid backup.  A caller that has the [`FsInfo`] should
+/// use [`deleted_entries_for`] so both passes read the very same sector.
 pub fn deleted_entries(ctx: &VolumeCtx<'_>, limits: &MetadataLimits) -> Result<DeletedEntries> {
-    let mut boot = ctx.read_vec(ctx.offset, 512)?;
-    if !backup::boot_is_recognised(&boot) {
-        // A volume found through its backup boot sector keeps a damaged
-        // primary one; read the metadata through the same backup.
-        if let Some(found) = backup::find_backup_boot(ctx.source, ctx.offset, ctx.max_len) {
-            boot = found.boot;
-        }
-    }
+    let image_len = ctx.offset.saturating_add(ctx.max_len).min(ctx.source.len());
+    let primary = matches!(
+        probe(ctx.source, ctx.offset, image_len, None, None),
+        Ok(Some(_))
+    );
+    let boot_at = if primary {
+        None
+    } else {
+        backup::find_backup_boot(
+            ctx.source,
+            ctx.offset,
+            ctx.max_len,
+            backup::VolumeEnd::Declared,
+        )
+        .map(|found| found.at)
+    };
+    deleted_entries_at(ctx, boot_at, limits)
+}
+
+/// Metadata recovery for a detected volume, through the boot sector that
+/// detection used (D-135, review bug 6).
+pub fn deleted_entries_for(
+    ctx: &VolumeCtx<'_>,
+    volume: &FsInfo,
+    limits: &MetadataLimits,
+) -> Result<DeletedEntries> {
+    deleted_entries_at(ctx, volume.boot_at, limits)
+}
+
+/// Metadata recovery reading the boot sector at `boot_at` (a backup copy), or
+/// the primary one at the volume offset when `boot_at` is `None`.
+fn deleted_entries_at(
+    ctx: &VolumeCtx<'_>,
+    boot_at: Option<u64>,
+    limits: &MetadataLimits,
+) -> Result<DeletedEntries> {
+    let boot = match boot_at {
+        None => ctx.read_vec(ctx.offset, 512)?,
+        // The NTFS copy may lie one sector past the declared volume length,
+        // so it is read from the source rather than through `ctx`.
+        Some(at) => read_vec_at(ctx.source, at, 512)
+            .with_context(|| format!("cannot read the backup boot sector at byte {at}"))?,
+    };
     if boot.get(3..7) == Some(b"NTFS") {
         ntfs::deleted_entries(ctx, &boot, limits)
     } else if exfat::looks_like_exfat(&boot) {
@@ -322,6 +362,12 @@ pub struct FsInfo {
     /// Not part of the report and not serialized.
     #[serde(skip)]
     pub(crate) fat_cache: Option<Arc<[u8]>>,
+    /// D-135 (review bug 6): absolute offset of the backup boot sector that
+    /// detection used, or `None` when the primary one was used.  The metadata
+    /// pass reads the same sector.  Not serialized (the report already names
+    /// it in `details.boot_sector`).
+    #[serde(skip)]
+    pub(crate) boot_at: Option<u64>,
 }
 
 impl FsInfo {
@@ -1308,7 +1354,9 @@ pub fn probe_backup(
     image_len: u64,
     identity: (Option<usize>, Option<String>),
 ) -> Result<Option<FsInfo>> {
-    let Some(found) = backup::find_backup_boot(source, offset, volume_len) else {
+    let Some(found) =
+        backup::find_backup_boot(source, offset, volume_len, backup::VolumeEnd::Bound)
+    else {
         return Ok(None);
     };
     let (partition_index, partition_type) = identity;
@@ -1336,6 +1384,7 @@ pub fn probe_backup(
     })?;
     fs.details
         .insert("boot_sector".into(), format!("backup at byte {}", found.at));
+    fs.boot_at = Some(found.at);
     Ok(Some(fs))
 }
 

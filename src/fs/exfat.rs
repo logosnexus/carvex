@@ -540,6 +540,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         label: root.label,
         details: details(&geom),
         fat_cache: None,
+        boot_at: None,
     })
 }
 
