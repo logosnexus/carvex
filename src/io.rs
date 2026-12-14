@@ -56,10 +56,13 @@ pub trait ImageSource: Send + Sync {
     }
 }
 
-/// A regular file opened read-only.
+/// A regular file, or a raw disk or volume device, opened read-only.
 pub struct RawFile {
     file: File,
     len: u64,
+    /// D-136: the device's logical sector size when every read must be
+    /// aligned to it (a Windows disk or volume); zero for a regular file.
+    align: u64,
 }
 
 impl RawFile {
@@ -68,11 +71,27 @@ impl RawFile {
     /// `metadata().len()` returns zero for block devices on some platforms, so
     /// fall back to seeking to the end.  The fallback is only used when the
     /// metadata length is zero; normal files keep their existing behaviour.
+    ///
+    /// D-136: on Windows a disk (`\\.\PhysicalDrive2`) or volume (`\\.\E:`)
+    /// cannot be sized by `metadata()` at all ("Incorrect function"), so its
+    /// length and logical sector size come from the device itself, and every
+    /// later read is aligned to that sector size.
     pub fn open(path: &Path) -> Result<Self> {
         let mut file =
             File::open(path).with_context(|| format!("cannot open image '{}'", path.display()))?;
-        let mut len = file
-            .metadata()
+        let stat = file.metadata();
+        #[cfg(windows)]
+        if !stat.as_ref().is_ok_and(std::fs::Metadata::is_file) {
+            if let Some(device) = windows_device(&file) {
+                return Self {
+                    file,
+                    len: device.len,
+                    align: device.align,
+                }
+                .non_empty(path);
+            }
+        }
+        let mut len = stat
             .with_context(|| format!("cannot stat image '{}'", path.display()))?
             .len();
         if len == 0 {
@@ -85,11 +104,166 @@ impl RawFile {
             file.seek(SeekFrom::Start(current))
                 .with_context(|| format!("cannot rewind '{}'", path.display()))?;
         }
-        if len == 0 {
+        Self {
+            file,
+            len,
+            align: 0,
+        }
+        .non_empty(path)
+    }
+
+    fn non_empty(self, path: &Path) -> Result<Self> {
+        if self.len == 0 {
             bail!("image '{}' is empty", path.display());
         }
-        Ok(Self { file, len })
+        Ok(self)
     }
+
+    #[cfg(unix)]
+    fn read_raw(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        self.file.read_at(buf, offset)
+    }
+
+    #[cfg(windows)]
+    fn read_raw(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        self.file.seek_read(buf, offset)
+    }
+}
+
+/// D-136: length and read alignment of a Windows disk or volume device.
+#[cfg(windows)]
+struct WindowsDevice {
+    len: u64,
+    align: u64,
+}
+
+/// D-136: ask the handle whether it is a disk or volume, and if so for its
+/// length and logical sector size.  `None` for anything else.
+#[cfg(windows)]
+fn windows_device(file: &File) -> Option<WindowsDevice> {
+    let geometry = lazare_winio::device_geometry(file).ok()?;
+    // A volume handle stops at the end of its file system unless this is
+    // allowed; a disk handle does not need it and may refuse it.
+    let _ = lazare_winio::allow_extended_volume_reads(file);
+    Some(WindowsDevice {
+        len: geometry.length,
+        align: device_read_unit(geometry.length, geometry.logical_sector),
+    })
+}
+
+/// D-136: the alignment to use for a device of `len` bytes that reported
+/// `logical_sector`.  A device that reports none is read in 4 KiB units,
+/// which also suits a 512-byte device, unless its length is not a multiple
+/// of 4 KiB, in which case only 512 can reach its last sector.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn device_read_unit(len: u64, logical_sector: Option<u32>) -> u64 {
+    match logical_sector.map(u64::from) {
+        Some(sector) if sector.is_power_of_two() && (512..=MAX_DEVICE_SECTOR).contains(&sector) => {
+            sector
+        }
+        _ if len % 4096 == 0 => 4096,
+        _ => 512,
+    }
+}
+
+/// D-136: the size of a Windows disk or volume named by `path`, for the
+/// identity snapshot, which cannot `stat` a device either.
+#[cfg(windows)]
+pub(crate) fn device_len(path: &Path) -> Option<u64> {
+    let file = File::open(path).ok()?;
+    if file.metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    windows_device(&file).map(|device| device.len)
+}
+
+/// D-136: largest logical sector size accepted from a device.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_DEVICE_SECTOR: u64 = 64 * 1024;
+
+/// D-136: most bytes one aligned device read moves through its bounce buffer.
+const MAX_ALIGNED_SPAN: u64 = 4 * 1024 * 1024;
+
+/// D-136: memory alignment of the bounce buffer.  Unbuffered device reads
+/// may need the buffer aligned as well as the offset; a page is enough for
+/// any sector size up to 4 KiB, and the sector size itself covers larger.
+const BUFFER_ALIGN: u64 = 4096;
+
+/// D-136: read up to `buf.len()` bytes at `offset` from a source of `len`
+/// bytes that only accepts reads whose offset and length are multiples of
+/// `align`, through `read_raw`.
+///
+/// A request that is already aligned, in offset, length and buffer address,
+/// goes straight through; any other is widened to whole sectors, read into an
+/// aligned bounce buffer, and the requested bytes are copied out.  At most
+/// [`MAX_ALIGNED_SPAN`] bytes are read per call, so the caller may get a
+/// short count, as `read_at` allows.  This is platform independent so the
+/// arithmetic is tested everywhere, though only Windows devices use it.
+pub(crate) fn read_aligned(
+    read_raw: &dyn Fn(u64, &mut [u8]) -> io::Result<usize>,
+    len: u64,
+    align: u64,
+    offset: u64,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    if offset >= len || buf.is_empty() {
+        return Ok(0);
+    }
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
+    if align == 0 || !align.is_power_of_two() {
+        return Err(invalid("device read alignment is not a power of two"));
+    }
+    let want = (buf.len() as u64).min(len - offset);
+    let direct = offset % align == 0
+        && want % align == 0
+        && (buf.as_ptr() as usize as u64) % BUFFER_ALIGN.max(align) == 0;
+    if direct {
+        let take =
+            usize::try_from(want.min(MAX_ALIGNED_SPAN)).map_err(|_| invalid("read too large"))?;
+        let dest = buf
+            .get_mut(..take)
+            .ok_or_else(|| invalid("read too large"))?;
+        return read_raw(offset, dest);
+    }
+
+    let start = offset - offset % align;
+    // Never ask past the sector that holds the device's last byte.
+    let device_end = len.div_ceil(align).saturating_mul(align);
+    let want = want.min(MAX_ALIGNED_SPAN - (offset - start));
+    let end = (offset + want)
+        .div_ceil(align)
+        .saturating_mul(align)
+        .min(device_end);
+    let span = usize::try_from(end - start).map_err(|_| invalid("read too large"))?;
+    let mem_align = usize::try_from(BUFFER_ALIGN.max(align)).map_err(|_| invalid("alignment"))?;
+    let mut bounce = vec![0u8; span + mem_align];
+    let lead = bounce.as_ptr().align_offset(mem_align);
+    let window = bounce
+        .get_mut(lead..lead + span)
+        .ok_or_else(|| invalid("bounce buffer misaligned"))?;
+
+    let mut filled = 0usize;
+    while filled < span {
+        let rest = window
+            .get_mut(filled..)
+            .ok_or_else(|| invalid("bounce buffer overrun"))?;
+        match read_raw(start + filled as u64, rest)? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    let skip = usize::try_from(offset - start).map_err(|_| invalid("alignment"))?;
+    let usable = filled.saturating_sub(skip).min(want as usize);
+    let src = window
+        .get(skip..skip + usable)
+        .ok_or_else(|| invalid("bounce buffer overrun"))?;
+    let dest = buf
+        .get_mut(..usable)
+        .ok_or_else(|| invalid("bounce buffer overrun"))?;
+    dest.copy_from_slice(src);
+    Ok(usable)
 }
 
 impl ImageSource for RawFile {
@@ -97,16 +271,25 @@ impl ImageSource for RawFile {
         self.len
     }
 
-    #[cfg(unix)]
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        use std::os::unix::fs::FileExt;
-        self.file.read_at(buf, offset)
+        if self.align == 0 {
+            return self.read_raw(offset, buf);
+        }
+        read_aligned(
+            &|at, dest| self.read_raw(at, dest),
+            self.len,
+            self.align,
+            offset,
+            buf,
+        )
     }
 
-    #[cfg(windows)]
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        use std::os::windows::fs::FileExt;
-        self.file.seek_read(buf, offset)
+    fn sector_size(&self) -> u64 {
+        if self.align == 0 {
+            512
+        } else {
+            self.align
+        }
     }
 }
 
@@ -215,5 +398,113 @@ pub(crate) mod tests {
             "e6dc2ba3e17e0c6bc3f9cbf04d4f136502eefdf735a6ad7081d61e60a6eceaf5"
         );
         assert!(read_exact_at(&src, &mut buf, 99).is_err());
+    }
+
+    /// D-136: a strict device: every read must start and end on a sector
+    /// boundary, like a Windows disk or volume handle, which fails such a
+    /// read with "The parameter is incorrect".
+    fn strict_device(
+        data: &[u8],
+        sector: u64,
+    ) -> impl Fn(u64, &mut [u8]) -> io::Result<usize> + '_ {
+        move |offset, dest| {
+            if offset % sector != 0 || dest.len() as u64 % sector != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unaligned device read",
+                ));
+            }
+            let start = offset as usize;
+            if start >= data.len() {
+                return Ok(0);
+            }
+            let n = dest.len().min(data.len() - start);
+            dest[..n].copy_from_slice(&data[start..start + n]);
+            Ok(n)
+        }
+    }
+
+    fn read_all_aligned(data: &[u8], sector: u64, offset: u64, len: usize) -> Vec<u8> {
+        let device = strict_device(data, sector);
+        let mut out = vec![0u8; len];
+        let mut done = 0;
+        while done < len {
+            let n = read_aligned(
+                &device,
+                data.len() as u64,
+                sector,
+                offset + done as u64,
+                &mut out[done..],
+            )
+            .unwrap();
+            if n == 0 {
+                break;
+            }
+            done += n;
+        }
+        out.truncate(done);
+        out
+    }
+
+    #[test]
+    fn aligned_reads_serve_any_offset_and_length_from_a_strict_device() {
+        let data: Vec<u8> = (0..64 * 1024u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        for sector in [512u64, 4096] {
+            for (offset, len) in [
+                (0u64, 8usize),
+                (1, 1),
+                (511, 2),
+                (4095, 4098),
+                (sector, sector as usize),
+                (3 * sector + 17, 10_000),
+                (data.len() as u64 - 3, 3),
+                (data.len() as u64 - 5, 100), // runs past the end
+            ] {
+                let got = read_all_aligned(&data, sector, offset, len);
+                let end = (offset as usize + len).min(data.len());
+                assert_eq!(
+                    got,
+                    &data[offset as usize..end],
+                    "sector {sector}, offset {offset}, len {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_aligned_read_never_asks_past_the_last_sector() {
+        // A 4Kn device of 3 sectors: the bounce span must stop at 12 KiB.
+        let data = vec![0xA5u8; 3 * 4096];
+        let asked = std::sync::Mutex::new(0u64);
+        let device = |offset: u64, dest: &mut [u8]| -> io::Result<usize> {
+            let end = offset + dest.len() as u64;
+            let mut max = asked.lock().unwrap();
+            *max = (*max).max(end);
+            strict_device(&data, 4096)(offset, dest)
+        };
+        let mut buf = vec![0u8; 9000];
+        let n = read_aligned(&device, data.len() as u64, 4096, 4000, &mut buf).unwrap();
+        assert_eq!(n, 3 * 4096 - 4000);
+        assert!(*asked.lock().unwrap() <= data.len() as u64);
+        let n = read_aligned(
+            &device,
+            data.len() as u64,
+            4096,
+            data.len() as u64,
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn the_device_read_unit_follows_the_reported_sector() {
+        assert_eq!(device_read_unit(1 << 30, Some(512)), 512);
+        assert_eq!(device_read_unit(1 << 30, Some(4096)), 4096);
+        // Nonsense or missing sizes fall back to a unit that still works.
+        assert_eq!(device_read_unit(1 << 30, Some(0)), 4096);
+        assert_eq!(device_read_unit(1 << 30, Some(520)), 4096);
+        assert_eq!(device_read_unit(1 << 30, None), 4096);
+        assert_eq!(device_read_unit((1 << 30) + 512, None), 512);
     }
 }
