@@ -4340,3 +4340,22 @@ Residual risk / next: no run on real Windows or macOS (CI's two jobs would be
         and Windows binaries in dist/ are rebuilt from the D-134 commit in the
         commit after it (dist/README.md).
 ```
+
+### Review fixes — D-135, Windows raw devices — D-136 (2026-12-14)
+
+```text
+Task: fix the seven bugs of the review of ui-d134-terminal-ui, and the Windows
+        error "cannot stat image '\\.\PhysicalDrive2': Incorrect function".
+Branch: fix-d134-review-and-windows-image, from ui-d134-terminal-ui (73b72c8),
+        one commit per bug, one for D-136, one for the docs.
+Change: D-135 items 1-7 (fat32, cli, html/thumb, session, fs/backup + fs/mod,
+        image/mod); D-136: crates/winio (DeviceIoControl, the only unsafe),
+        io.rs RawFile device path + read_aligned + ImageSource::sector_size,
+        util::file_identity for devices.
+Gate: see the commit messages; fmt, clippy -D warnings (Linux, and
+        x86_64-pc-windows-gnu on all targets), full cargo test, rustdoc.
+Decision: D-135, D-136.
+Residual risk / next: no run against a real Windows disk or volume (only
+        cross-compiled, plus unit tests against a simulated strict device);
+        dist/ not rebuilt.
+```

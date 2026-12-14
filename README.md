@@ -337,11 +337,16 @@ own flag or command; none changes a default run.
   ```
 
   `SOURCE` may be anything `scan` opens (raw, split, E01, VHD, VMDK, `-` for
-  stdin; a block device is opened like a file but was not tested). A range that cannot be read is written as zeroes and
-  listed with its reason in the JSON map; the SHA-256 is of the full image.
-  `--on-read-error abort` stops at the first one, `--retries` (default 2) gives
-  a failing 512-byte sector more attempts, `--sparse` leaves holes for zero
-  blocks. The image is written to a temporary file and published at the end:
+  stdin, or a device: `/dev/sdb` on Linux, `\\.\PhysicalDrive2` or `\\.\E:`
+  on Windows, run as Administrator). On Windows the device's length and
+  logical sector size (512 or 4096) come from the device, and every read is
+  aligned to that sector (D-136); this was cross-compiled and unit-tested
+  against a simulated device but not yet run against a real Windows disk. A
+  range that cannot be read is written as zeroes and listed with its reason in
+  the JSON map; the SHA-256 is of the full image. `--retries` (default 2) gives
+  each failing sector (512 bytes, or the device's sector size) more attempts;
+  `--on-read-error abort` stops at the first sector that still fails after
+  them, `--sparse` leaves holes for zero blocks. The image is written to a temporary file and published at the end:
   nothing is replaced without `--force`, the source can never be the
   destination, and an error, `--on-read-error abort`, or a first or second
   SIGINT leaves no partial image and no temporary file. A third SIGINT ends the
