@@ -35,8 +35,9 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 #[command(
     name = "lazare",
     version,
-    about = "Header/footer file carver for JPEG, PNG and PDF with FAT, exFAT and NTFS awareness",
-    long_about = "Lazare recovers deleted JPEG, PNG and PDF files from raw disk images.\n\
+    about = "Header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT, exFAT and NTFS awareness",
+    long_about = "Lazare recovers deleted JPEG, PNG and PDF files from raw disk images,\n\
+and on request (--types) Word DOCX, Excel XLSX and SQLite files.\n\
 It combines signature carving (header/footer) with structural validation and,\n\
 for FAT12/16/32, exFAT and NTFS, restricts scanning to unallocated clusters\n\
 reported by the filesystem allocation metadata (FAT, exFAT bitmap or $Bitmap).",
@@ -205,7 +206,7 @@ struct ScanArgs {
     /// Directory for the stdin spool file
     #[arg(help_heading = "Input", display_order = 160, long)]
     spool_dir: Option<PathBuf>,
-    /// Comma-separated types: jpeg,jpg,png,pdf
+    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (the last three are opt-in)
     #[arg(
         help_heading = "Detection",
         display_order = 200,

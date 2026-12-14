@@ -14,6 +14,11 @@ mod pdf_validate;
 pub mod png;
 mod repair;
 mod repair_image;
+/// SQLite 3 database analysis and validation (D-137).
+pub mod sqlite;
+mod zip;
+
+pub(crate) use zip::plausible_header as zip_plausible_header;
 
 pub(crate) use repair::{
     build_plan, validate as validate_repair, RepairError, RepairPlan, ValidatedRepair,
@@ -76,6 +81,15 @@ pub enum FileType {
     /// PDF document.
     #[value(alias = "pdf", help = "PDF document")]
     Pdf,
+    /// Word document (OOXML ZIP package, D-137).
+    #[value(help = "Word document (OOXML: .docx/.docm/.dotx)")]
+    Docx,
+    /// Excel workbook (OOXML ZIP package, D-137).
+    #[value(help = "Excel workbook (OOXML: .xlsx/.xlsm/.xltx)")]
+    Xlsx,
+    /// SQLite 3 database file (D-137).
+    #[value(alias = "sqlite3", help = "SQLite 3 database")]
+    Sqlite,
 }
 
 impl FileType {
@@ -103,8 +117,27 @@ impl FileType {
     }
 
     /// The `all` associated function.
-    pub fn all() -> [FileType; 3] {
+    pub fn all() -> [FileType; 6] {
+        [
+            FileType::Jpeg,
+            FileType::Png,
+            FileType::Pdf,
+            FileType::Docx,
+            FileType::Xlsx,
+            FileType::Sqlite,
+        ]
+    }
+
+    /// The types scanned when `--types` is not given: the three original
+    /// formats. The D-137 types (DOCX, XLSX, `SQLite`) are opt-in.
+    pub fn defaults() -> [FileType; 3] {
         [FileType::Jpeg, FileType::Png, FileType::Pdf]
+    }
+
+    /// Whether B-06 fragment joining (head + gap + footer) supports this
+    /// type. The D-137 formats have no searchable footer of their own.
+    pub fn supports_fragment_join(self) -> bool {
+        matches!(self, FileType::Jpeg | FileType::Png | FileType::Pdf)
     }
 }
 
@@ -132,7 +165,7 @@ pub struct FormatSpec {
 }
 
 /// The `FORMATS` constant.
-pub const FORMATS: [FormatSpec; 3] = [
+pub const FORMATS: [FormatSpec; 6] = [
     FormatSpec {
         file_type: FileType::Jpeg,
         ext: "jpg",
@@ -156,6 +189,30 @@ pub const FORMATS: [FormatSpec; 3] = [
         header: b"%PDF-",
         footer: "%%EOF",
         validation: "xref/startxref, trailer /Root, revisions",
+    },
+    FormatSpec {
+        file_type: FileType::Docx,
+        ext: "docx",
+        label: "DOCX",
+        header: &[0x50, 0x4B, 0x03, 0x04],
+        footer: "50 4B 05 06 (EOCD)",
+        validation: "ZIP entries/central dir, OOXML main part",
+    },
+    FormatSpec {
+        file_type: FileType::Xlsx,
+        ext: "xlsx",
+        label: "XLSX",
+        header: &[0x50, 0x4B, 0x03, 0x04],
+        footer: "50 4B 05 06 (EOCD)",
+        validation: "ZIP entries/central dir, OOXML main part",
+    },
+    FormatSpec {
+        file_type: FileType::Sqlite,
+        ext: "sqlite",
+        label: "SQLite",
+        header: sqlite::MAGIC,
+        footer: "none (header page count)",
+        validation: "header, page count; decode: page walk",
     },
 ];
 
@@ -365,10 +422,15 @@ pub fn base_validity_checks(
         Validation::Decoded => checks.push(ValidationCheck::new(
             "content_check",
             Some(true),
-            if kind == FileType::Pdf {
-                "PDF structure checks passed; page content was not rendered"
-            } else {
-                "payload decoded successfully"
+            match kind {
+                FileType::Pdf => "PDF structure checks passed; page content was not rendered",
+                FileType::Docx | FileType::Xlsx => {
+                    "every ZIP entry decoded with matching CRC-32; document content was not rendered"
+                }
+                FileType::Sqlite => {
+                    "every page accounted for by the b-tree walk; row contents were not checked"
+                }
+                FileType::Jpeg | FileType::Png => "payload decoded successfully",
             },
         )),
         Validation::Unverified => checks.push(ValidationCheck::new(
@@ -573,6 +635,8 @@ pub(crate) fn analyze_with_limits_meter(
         FileType::Jpeg => jpeg::analyze(data, at_limit),
         FileType::Png => png::analyze_with_limits(data, at_limit, limits),
         FileType::Pdf => pdf::analyze_with_meter(data, at_limit, pdf_mode, limits, work),
+        FileType::Docx | FileType::Xlsx => zip::analyze(kind, data, at_limit, work),
+        FileType::Sqlite => sqlite::analyze(data, at_limit),
     }
 }
 
@@ -774,6 +838,8 @@ pub(crate) fn validate_deep_detail_meter(
         FileType::Jpeg => Ok(validate_jpeg_detail(data, analysis, limits)),
         FileType::Png => Ok(validate_png_detail(data, analysis, limits)),
         FileType::Pdf => pdf_validate::validate_meter(data, analysis, limits, work),
+        FileType::Docx | FileType::Xlsx => zip::validate_meter(kind, data, analysis, limits, work),
+        FileType::Sqlite => sqlite::validate_meter(data, analysis, limits, work),
     }
 }
 
