@@ -159,12 +159,10 @@ dependencies.
 
 ### `cargo binstall`
 
-If `cargo-binstall` is installed, the crate metadata points at the same
-release archives:
-
-```bash
-cargo binstall carvex
-```
+`Cargo.toml` carries `[package.metadata.binstall]` entries for the same release
+archives. The crate is not yet published on crates.io, so `cargo binstall
+carvex` will use these entries once that publication exists; until then use the
+installer or build from source.
 
 The compile fallback is disabled, so `cargo binstall` succeeds only when it can
 download and verify a matching published archive.
