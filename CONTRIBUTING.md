@@ -70,6 +70,41 @@ cargo test
 - Reproduce independent review scenarios: `scripts/review_repro.py` (R1–R8),
   run with `--assert --xfail scripts/repro_xfail.txt`.
 
+## Releasing
+
+1. Set `version` in `Cargo.toml` and add a matching `## [X.Y.Z] — YYYY-MM-DD`
+   section to `CHANGELOG.md` (the release job refuses to publish without it).
+2. Refresh the committed `dist/` binaries from the new source commit and update
+   `dist/README.md` and `dist/SHA256SUMS`; `CI=true bash scripts/check_dist.sh`
+   must print `DIST OK`.
+3. Run the local release checks:
+
+   ```bash
+   actionlint .github/workflows/*.yml
+   python3 scripts/release_notes.py --check X.Y.Z
+   python3 scripts/package_release.py --version X.Y.Z \
+     --target x86_64-unknown-linux-musl \
+     --binary target/x86_64-unknown-linux-musl/release/lazare \
+     --out /tmp/lazare-package
+   ```
+
+4. Commit the version, changelog, and dist changes, then tag and push:
+
+   ```bash
+   git tag -a vX.Y.Z -m "Lazare X.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+The tag triggers `.github/workflows/release.yml`, which verifies that the tag
+matches `Cargo.toml`, builds the six targets, runs each binary, packages the
+archives, writes `SHA256SUMS`, attests the assets and creates the GitHub
+Release. Run the workflow manually with `publish=false` for a dry run that
+builds and uploads workflow artifacts without creating a release. The job needs
+only `GITHUB_TOKEN`; no repository secrets are required.
+
+Do not move or reuse a published tag. If a release fails before publishing,
+fix the workflow on the branch, then create a new patch version.
+
 ## Decision documentation
 
 Every consequential decision (behavior change, rename, dropping a feature,

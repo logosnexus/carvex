@@ -1,105 +1,192 @@
 # Installation
 
-This page installs Lazare 0.0.4 on Linux or Windows x86_64, verifies the
-download, and builds from source when a prebuilt binary is not suitable.
+This page installs Lazare 0.0.5 from the GitHub release assets, verifies the
+download, and builds from source when a prebuilt archive is not suitable.
 
 > **Canonical source:** <https://github.com/logosnexus/lazare>
 >
-> **Release:** 0.0.4
+> **Release:** 0.0.5
 >
 > **Audience:** forensic examiners, incident responders, and engineers setting
 > up a workstation or an analysis VM.
 
 ## 1. Choose a package
 
-| Platform | File | Requirements |
+Each release publishes six archives, a Debian package, `SHA256SUMS` and
+`install.sh`. Unix archives contain `lazare`, `README.md`, `LICENSE` and
+`CHANGELOG.md`; the Windows archive contains `lazare.exe` and the same
+documents.
+
+| Target | Runtime | Archive |
 |---|---|---|
-| Linux x86_64 | [`dist/lazare-linux-x86_64`](../dist/lazare-linux-x86_64) | glibc 2.34 or newer |
-| Windows x86_64 | [`dist/lazare-windows-x86_64.exe`](../dist/lazare-windows-x86_64.exe) | 64-bit Windows |
-| Checksums | [`dist/SHA256SUMS`](../dist/SHA256SUMS) | SHA-256 |
+| `x86_64-unknown-linux-gnu` | glibc 2.28 or newer | `lazare-0.0.5-x86_64-unknown-linux-gnu.tar.gz` |
+| `x86_64-unknown-linux-musl` | static, no libc requirement | `lazare-0.0.5-x86_64-unknown-linux-musl.tar.gz` |
+| `aarch64-unknown-linux-musl` | static, ARM64 Linux | `lazare-0.0.5-aarch64-unknown-linux-musl.tar.gz` |
+| `x86_64-pc-windows-msvc` | 64-bit Windows | `lazare-0.0.5-x86_64-pc-windows-msvc.zip` |
+| `aarch64-apple-darwin` | macOS 11+ on Apple silicon | `lazare-0.0.5-aarch64-apple-darwin.tar.gz` |
+| `x86_64-apple-darwin` | macOS 11+ on Intel | `lazare-0.0.5-x86_64-apple-darwin.tar.gz` |
+| Debian `amd64` | Debian/Ubuntu, no runtime dependencies | `lazare_0.0.5-1_amd64.deb` |
 
-The Linux binary is a stripped, glibc-linked PIE
-(`x86_64-unknown-linux-gnu`). It is **not** a static musl binary. A musl build
-from the same release line was measured but is not shipped because it failed
-the X23/R5 performance controls; see [`dist/README.md`](../dist/README.md).
+The musl archives are the default for x86_64 Linux. They are fully static and
+do not depend on the host glibc. The gnu archive is linked against glibc 2.28
+and uses the system allocator; choose it only when a dynamically linked glibc
+binary is required. All Linux release builds use runtime CPU feature detection
+and are not compiled with `-C target-cpu=native`.
 
-Only Linux and Windows x86_64 binaries are shipped. Other platforms can build
-from source, but they are not covered by the release binaries. CI also runs the
-test suite on macOS.
+The repository also commits `dist/lazare-linux-x86_64` and
+`dist/lazare-windows-x86_64.exe` as CI evidence. Those files are **not** the
+release archives: the committed Linux binary is glibc-linked and needs glibc
+2.34. Use the release assets for installation.
 
-## 2. Verify the download
+## 2. Install with the release installer (Linux and macOS)
 
-### Linux verification
-
-Run these commands from the repository root:
-
-```bash
-(cd dist && sha256sum -c SHA256SUMS)
-```
-
-Every line must end in `OK`. Then make the binary executable:
-
-```bash
-chmod +x dist/lazare-linux-x86_64
-./dist/lazare-linux-x86_64 --version
-# lazare 0.0.4
-```
-
-### Windows PowerShell verification
-
-Run these commands from the repository root:
-
-```powershell
-Get-FileHash .\dist\lazare-windows-x86_64.exe -Algorithm SHA256
-```
-
-Compare the value with the matching line in `dist/SHA256SUMS`. Then run:
-
-```powershell
-.\dist\lazare-windows-x86_64.exe --version
-# lazare 0.0.4
-```
-
-The executable is unsigned. If SmartScreen warns, verify the SHA-256 before
-choosing to run it.
-
-## 3. Install on `PATH` (optional)
-
-### Linux installation
+The installer detects the operating system and architecture, downloads the
+matching archive, verifies it against the release `SHA256SUMS`, checks
+`lazare --version`, and installs to `$HOME/.local/bin`.
 
 ```bash
-sudo install -m 0755 dist/lazare-linux-x86_64 /usr/local/bin/lazare
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/lazare/v0.0.5/install.sh
+less install.sh
+LAZARE_VERSION=0.0.5 bash install.sh
 lazare --version
+# lazare 0.0.5
 ```
 
-To install for one user instead:
+Useful settings:
+
+| Variable | Meaning |
+|---|---|
+| `LAZARE_VERSION` | Version to install without the leading `v`; defaults to the latest release. |
+| `LAZARE_LIBC` | `musl` (default) or `gnu` on x86_64 Linux. ARM64 Linux always uses musl. |
+| `LAZARE_INSTALL_DIR` | Destination directory, default `$HOME/.local/bin`. |
+| `LAZARE_VERIFY_ATTESTATION=1` | Also verify the GitHub build attestation with `gh attestation verify`. |
+
+If `$HOME/.local/bin` is not on `PATH`, add it in your shell profile. For a
+system-wide install, run the installer with
+`LAZARE_INSTALL_DIR=/usr/local/bin` and appropriate permissions, or use the
+manual `install` commands below.
+
+## 3. Install manually
+
+### Linux and macOS
+
+Set the archive name for the host, then download the archive and checksums from
+the release:
 
 ```bash
-install -m 0755 dist/lazare-linux-x86_64 "$HOME/.local/bin/lazare"
+version=0.0.5
+target=x86_64-unknown-linux-musl   # or x86_64-unknown-linux-gnu
+archive="lazare-$version-$target.tar.gz"
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
+curl -fsSLO "$base/$archive"
+curl -fsSLO "$base/SHA256SUMS"
 ```
 
-Ensure `$HOME/.local/bin` is on `PATH`.
+Verify the one archive against the checksum file:
 
-### Windows installation
+```bash
+grep "  $archive\$" SHA256SUMS | sha256sum -c -
+```
 
-Create a tools directory, copy the executable there, and add that directory to
-`PATH`:
+On macOS `sha256sum` is usually absent; use `shasum` instead:
+
+```bash
+grep "  $archive\$" SHA256SUMS | shasum -a 256 -c -
+```
+
+Optionally verify the build provenance with an authenticated GitHub CLI:
+
+```bash
+gh attestation verify "$archive" --repo logosnexus/lazare
+```
+
+Extract and install:
+
+```bash
+tar -xzf "$archive"
+sudo install -m 0755 lazare /usr/local/bin/lazare
+lazare --version
+# lazare 0.0.5
+```
+
+### Windows PowerShell
+
+Download `lazare-0.0.5-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the
+release page, then compare the hash before extracting:
+
+```powershell
+$archive = "lazare-0.0.5-x86_64-pc-windows-msvc.zip"
+$expected = (Select-String -Path .\SHA256SUMS -Pattern "  $archive$").Line.Split()[0]
+$actual = (Get-FileHash .\$archive -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw "checksum mismatch" }
+Expand-Archive .\$archive -DestinationPath .\lazare
+.\lazare\lazare.exe --version
+# lazare 0.0.5
+```
+
+To install for the current user:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-Copy-Item .\dist\lazare-windows-x86_64.exe "$HOME\bin\lazare.exe"
+Copy-Item .\lazare\lazare.exe "$HOME\bin\lazare.exe"
 $env:Path += ";$HOME\bin"
 lazare --version
 ```
 
-For a persistent user setting, update the user `Path` and open a new terminal:
+For a persistent setting, add `$HOME\bin` to the user `Path` and open a new
+terminal. The executable is unsigned; if SmartScreen warns, verify the SHA-256
+and the source before running it.
 
-```powershell
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-[Environment]::SetEnvironmentVariable("Path", "$userPath;$HOME\bin", "User")
+### Debian and Ubuntu
+
+Download the `.deb` and `SHA256SUMS`, verify the checksum, then install:
+
+```bash
+version=0.0.5
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
+deb="lazare_${version}-1_amd64.deb"
+curl -fsSLO "$base/$deb"
+curl -fsSLO "$base/SHA256SUMS"
+grep "  $deb\$" SHA256SUMS | sha256sum -c -
+sudo apt install "./$deb"
+lazare --version
+# lazare 0.0.5
 ```
 
-## 4. Build from source
+The package installs `/usr/bin/lazare` plus the README and copyright under
+`/usr/share/doc/lazare/`. Its binary is static and declares no runtime
+dependencies.
+
+### `cargo binstall`
+
+If `cargo-binstall` is installed, the crate metadata points at the same
+release archives:
+
+```bash
+cargo binstall lazare
+```
+
+The compile fallback is disabled, so `cargo binstall` succeeds only when it can
+download and verify a matching published archive.
+
+## 4. Verify the installation
+
+```bash
+lazare --version
+lazare scan --help
+```
+
+Inspect a known image before scanning evidence:
+
+```bash
+lazare info /path/to/test-image.img
+```
+
+A supported filesystem is reported with its partition offset, cluster geometry
+and free extents. An unsupported or unparsable image still scans with `raw`
+when that mode is selected, but `info` will say what was detected.
+
+## 5. Build from source
 
 Lazare requires Rust 1.85 or newer (MSRV). The repository's
 `rust-toolchain.toml` pins Rust 1.100.0 for reproducible build, test and lint.
@@ -118,6 +205,32 @@ cargo install --path . --locked
 lazare --version
 ```
 
+### Static musl build
+
+The release workflow uses `cargo-zigbuild` so the C dependency of the musl
+allocator is compiled with Zig:
+
+```bash
+python3 -m venv zigbuild-venv
+zigbuild-venv/bin/python -m pip install "cargo-zigbuild==0.25.0" "ziglang==0.15.1"
+rustup target add x86_64-unknown-linux-musl
+CARGO_ZIGBUILD_PYTHON_PATH="$PWD/zigbuild-venv/bin/python" \
+  zigbuild-venv/bin/cargo-zigbuild zigbuild --release --locked \
+  --target x86_64-unknown-linux-musl
+file target/x86_64-unknown-linux-musl/release/lazare
+```
+
+Alternatively, install `musl-tools` and set the C compiler explicitly:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc \
+  cargo build --release --locked --target x86_64-unknown-linux-musl
+```
+
+The musl build uses `mimalloc`; the glibc and Windows builds use the platform
+allocator.
+
 ### Development and test prerequisites
 
 - Python 3 for `bench/` and `scripts/`.
@@ -132,30 +245,16 @@ cargo test --all-features --locked
 bash scripts/gate.sh
 ```
 
-## 5. Verify the installation
-
-```bash
-lazare --version
-lazare scan --help
-```
-
-Inspect a known image before scanning evidence:
-
-```bash
-lazare info /path/to/test-image.img
-```
-
-A supported filesystem is reported with its partition offset, cluster geometry
-and free extents. An unsupported or unparsable image still scans with `raw`
-when that mode is selected, but `info` will say what was detected.
-
 ## 6. Troubleshooting
 
 | Symptom | Cause and remedy |
 |---|---|
-| `GLIBC_2.34 not found` | The prebuilt Linux binary needs glibc 2.34+. Build from source on the older system. |
-| `Permission denied` | Run `chmod +x dist/lazare-linux-x86_64`, or install it with `install -m 0755`. |
-| SmartScreen warning on Windows | The executable is unsigned. Verify `SHA256SUMS` and confirm the source. |
+| `GLIBC_2.28 not found` (or newer) | Use the static `x86_64-unknown-linux-musl` archive, or build from source on the older system. |
+| `Permission denied` | Make the binary executable with `chmod +x lazare`, or install it with `install -m 0755`. |
+| `lazare: command not found` | Add the install directory (`$HOME/.local/bin` by default) to `PATH`. |
+| macOS refuses to open a browser-downloaded binary | Remove the quarantine attribute with `xattr -d com.apple.quarantine lazare`, or install with `curl` and `install.sh`. |
+| SmartScreen warning on Windows | The executable is unsigned. Verify `SHA256SUMS` and the source before running it. |
+| Checksum mismatch | Delete the download and retry from the release URL. Do not run a mismatched archive. |
 | `cannot open image` | Check the path and read permissions. Lazare opens images read-only; it never repairs a missing permission by writing. |
 | Raw device access fails on Windows | Use an elevated shell and the `\\.\PhysicalDriveN` or `\\.\E:` path. Real-device validation is still limited; see the README limitations. |
 | Output directory not empty | Choose an empty directory or pass `--force` only when you intend to add files to an existing output set. |

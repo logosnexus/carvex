@@ -9,7 +9,7 @@ partition images, and forensic containers — with structural validation,
 unallocated-space scanning, and reproducible evidence.
 
 [![CI](https://github.com/logosnexus/lazare/actions/workflows/ci.yml/badge.svg)](https://github.com/logosnexus/lazare/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-0.0.4-blue.svg)](https://github.com/logosnexus/lazare/releases/tag/v0.0.4)
+[![Release](https://img.shields.io/badge/release-0.0.5-blue.svg)](https://github.com/logosnexus/lazare/releases/tag/v0.0.5)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
 
@@ -28,7 +28,7 @@ NTFS allocation metadata to scan only **unallocated space** when possible. The
 result is fewer false positives than raw scanning, with JSON/CSV reports that
 record what was carved, how it was validated, and what was not scanned.
 
-**Current release:** [0.0.4](CHANGELOG.md) · **MSRV:** Rust 1.85 · **License:** MIT
+**Current release:** [0.0.5](CHANGELOG.md) · **MSRV:** Rust 1.85 · **License:** MIT
 
 ## Why Lazare
 
@@ -79,22 +79,28 @@ record what was carved, how it was validated, and what was not scanned.
 
 ## Quick start
 
-This is the shortest safe path for a Linux x86_64 examiner. Run the commands
-from the repository root. Windows commands and full installation details are in
-[Installation](#installation). A step-by-step tutorial is in
-[`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+This is the shortest safe path for a Linux x86_64 examiner. Windows commands
+and full installation details are in [Installation](#installation). A
+step-by-step tutorial is in [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 
-### 1. Verify a prebuilt binary
+### 1. Install a prebuilt binary
+
+Linux and macOS:
 
 ```bash
-(cd dist && sha256sum -c SHA256SUMS)
-chmod +x dist/lazare-linux-x86_64
-export PATH="$PWD/dist:$PATH"
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/lazare/v0.0.5/install.sh
+less install.sh
+LAZARE_VERSION=0.0.5 bash install.sh
 lazare --version
-# lazare 0.0.4
+# lazare 0.0.5
 ```
 
-The release binaries and their SHA-256 checksums are in [`dist/`](dist/). If
+The installer selects the archive for the host, verifies it against the
+release `SHA256SUMS`, and writes `lazare` to `~/.local/bin` by default. On
+x86_64 Linux it uses the static musl build; set `LAZARE_LIBC=gnu` for the
+glibc 2.28+ build. Windows users download
+`lazare-0.0.5-x86_64-pc-windows-msvc.zip` from the
+[release page](https://github.com/logosnexus/lazare/releases/tag/v0.0.5). If
 your platform is not covered, [build from source](#build-from-source).
 
 ### 2. Inspect the evidence image
@@ -160,39 +166,90 @@ Next: [Installation](#installation) · [Command reference](#command-reference) �
 
 ### Prebuilt binaries
 
-Lazare 0.0.4 is published as one executable per platform: Linux x86_64 and
-Windows x86_64. No Rust toolchain or package manager is required at runtime.
+A release publishes six archives, a Debian `amd64` package, `install.sh` and
+`SHA256SUMS`. Unix archives contain `lazare`, `README.md`, `LICENSE` and
+`CHANGELOG.md`; the Windows archive contains `lazare.exe` and the same
+documents. No Rust toolchain is required at runtime.
 
-| File | Platform | Notes |
-|---|---|---|
-| `dist/lazare-linux-x86_64` | Linux x86_64 | glibc-linked PIE (`x86_64-unknown-linux-gnu`), stripped; minimum GLIBC 2.34 |
-| `dist/lazare-windows-x86_64.exe` | Windows x86_64 | PE32+, GNU toolchain (`x86_64-pc-windows-gnu`), stripped |
-| `dist/SHA256SUMS` | — | SHA-256 checksums for both binaries |
+| Target | Runtime requirement |
+|---|---|
+| `x86_64-unknown-linux-gnu` | glibc 2.28 or newer |
+| `x86_64-unknown-linux-musl` | static, no libc requirement |
+| `aarch64-unknown-linux-musl` | static, ARM64 Linux |
+| `x86_64-pc-windows-msvc` | 64-bit Windows |
+| `aarch64-apple-darwin` | macOS 11+ on Apple silicon |
+| `x86_64-apple-darwin` | macOS 11+ on Intel |
+| `lazare_0.0.5-1_amd64.deb` | Debian/Ubuntu amd64 |
 
-Linux (from the repository root):
+Archive names are `lazare-0.0.5-<target>.tar.gz` (`.zip` on Windows).
+
+#### Installer (Linux and macOS)
 
 ```bash
-(cd dist && sha256sum -c SHA256SUMS)
-chmod +x dist/lazare-linux-x86_64
-sudo install -m 0755 dist/lazare-linux-x86_64 /usr/local/bin/lazare
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/lazare/v0.0.5/install.sh
+less install.sh
+LAZARE_VERSION=0.0.5 bash install.sh
+lazare --version
+# lazare 0.0.5
+```
+
+The installer verifies the archive against `SHA256SUMS` and installs to
+`$HOME/.local/bin`. Set `LAZARE_LIBC=gnu` on x86_64 Linux for the glibc build,
+`LAZARE_INSTALL_DIR` for another destination, or
+`LAZARE_VERIFY_ATTESTATION=1` to verify the GitHub build attestation with `gh`.
+
+#### Manual download and verification
+
+```bash
+version=0.0.5
+target=x86_64-unknown-linux-musl   # or x86_64-unknown-linux-gnu
+archive="lazare-$version-$target.tar.gz"
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
+curl -fsSLO "$base/$archive"
+curl -fsSLO "$base/SHA256SUMS"
+grep "  $archive\$" SHA256SUMS | sha256sum -c -
+gh attestation verify "$archive" --repo logosnexus/lazare   # optional
+tar -xzf "$archive"
+sudo install -m 0755 lazare /usr/local/bin/lazare
+```
+
+On macOS, replace `sha256sum -c -` with `shasum -a 256 -c -`.
+
+Windows PowerShell:
+
+```powershell
+$archive = "lazare-0.0.5-x86_64-pc-windows-msvc.zip"
+$expected = (Select-String -Path .\SHA256SUMS -Pattern "  $archive$").Line.Split()[0]
+$actual = (Get-FileHash .\$archive -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw "checksum mismatch" }
+Expand-Archive .\$archive -DestinationPath .\lazare
+.\lazare\lazare.exe --version
+```
+
+#### Debian and Ubuntu
+
+```bash
+sudo apt install ./lazare_0.0.5-1_amd64.deb
 lazare --version
 ```
 
-Windows PowerShell (from the repository root):
+The package installs `/usr/bin/lazare` and documentation under
+`/usr/share/doc/lazare/`. Its binary is static and declares no runtime
+dependencies.
 
-```powershell
-Get-FileHash .\dist\lazare-windows-x86_64.exe -Algorithm SHA256
-# Compare the value with dist/SHA256SUMS.
-.\dist\lazare-windows-x86_64.exe --version
-```
+#### gnu or musl?
 
-The Linux binary is **not** a static musl build: it requires glibc 2.34 or
-newer. A musl build from the same release line was measured but is not shipped
-because it failed the X23/R5 performance controls; see
-[`dist/README.md`](dist/README.md). The Windows executable is built and
-exercised by CI on a `windows-latest` runner. Raw-device paths such as
-`\\.\PhysicalDrive2` require Administrator rights and are not yet validated on
-real Windows hardware.
+The static musl archives have no host libc dependency and are the default on
+Linux. The gnu archive is linked against glibc 2.28 and uses the system
+allocator. Both use runtime CPU feature detection; neither is built with
+`-C target-cpu=native`. The musl builds use `mimalloc` because the musl default
+allocator failed the X23/R5 performance controls (see
+[`dist/README.md`](dist/README.md)).
+
+The repository also commits `dist/lazare-linux-x86_64` and
+`dist/lazare-windows-x86_64.exe` as build evidence for CI. Those files are not
+the release archives; the committed Linux binary is glibc-linked and requires
+glibc 2.34.
 
 ### Build from source
 
@@ -214,17 +271,22 @@ cargo install --path . --locked
 cargo test --all-features --locked
 ```
 
-Python 3 is used by the benchmark and helper scripts. `ntfs-3g` is required for
-the NTFS fixtures on Linux. The full release gate is `bash scripts/gate.sh`.
+For a static Linux binary, see the musl and `cargo-zigbuild` steps in
+[`docs/INSTALL.md`](docs/INSTALL.md#5-build-from-source). Python 3 is used by
+the benchmark and helper scripts. `ntfs-3g` is required for the NTFS fixtures
+on Linux. The full release gate is `bash scripts/gate.sh`.
 
 ### Platform notes
 
-- **Linux x86_64:** the prebuilt binary requires glibc 2.34 or newer. Build
-  from source on older distributions.
-- **Windows x86_64:** the prebuilt PE32+ binary runs on 64-bit Windows; use an
-  elevated shell for raw device paths.
-- **Other platforms:** build from source. Only Linux and Windows x86_64
-  binaries are shipped; CI also runs the test suite on macOS.
+- **Linux x86_64:** use the static musl archive on any distribution; the gnu
+  archive needs glibc 2.28 or newer.
+- **Linux ARM64:** the static musl archive runs on ARM64 Linux.
+- **macOS:** the archives target macOS 11 or newer. They are not code-signed or
+  notarized; a browser download may need `xattr -d com.apple.quarantine`.
+- **Windows x86_64:** the PE32+ archive runs on 64-bit Windows; use an elevated
+  shell for raw device paths. The executable is unsigned, so SmartScreen may
+  warn.
+- **Other platforms:** build from source. CI also runs the test suite on macOS.
 
 ## Command reference
 
