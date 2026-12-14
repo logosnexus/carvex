@@ -205,9 +205,18 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
 }
 
 /// Return file size and mtime (Unix seconds) without opening the file.
+///
+/// D-136: a Windows disk or volume (`\\.\PhysicalDrive2`) cannot be
+/// `stat`ed; its identity is its device length, with no mtime.
 pub fn file_identity(path: &Path) -> Result<(u64, Option<u64>)> {
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("cannot stat '{}'", path.display()))?;
+    let meta = std::fs::metadata(path);
+    #[cfg(windows)]
+    if !meta.as_ref().is_ok_and(std::fs::Metadata::is_file) {
+        if let Some(len) = crate::io::device_len(path) {
+            return Ok((len, None));
+        }
+    }
+    let meta = meta.with_context(|| format!("cannot stat '{}'", path.display()))?;
     let mtime = meta
         .modified()
         .ok()

@@ -11,6 +11,10 @@ repository = "https://github.com/logosnexus/carvex"
 categories = ["command-line-utilities", "filesystem"]
 keywords = ["forensics", "carving", "fat32", "ntfs", "recovery"]
 
+[workspace]
+members = ["crates/winio"]
+exclude = ["fuzz"]
+
 [lib]
 name = "carvex"
 path = "src/lib.rs"
@@ -35,6 +39,11 @@ tempfile = "3"
 anstream = "1"
 anstyle = "1"
 terminal_size = "0.4"
+
+# D-136: the Windows device queries need `DeviceIoControl`, which is unsafe;
+# they live in their own crate so the carvex crate keeps `forbid(unsafe_code)`.
+[target.'cfg(windows)'.dependencies]
+carvex-winio = { path = "crates/winio" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }

@@ -150,6 +150,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "carvex-winio",
  "clap",
  "crc32fast",
  "ctrlc",
@@ -164,6 +165,13 @@ dependencies = [
  "sha2",
  "tempfile",
  "terminal_size",
+]
+
+[[package]]
+name = "carvex-winio"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
