@@ -1099,7 +1099,7 @@ fn a_utf8_terminal_gets_the_window_banner_and_the_designed_layout() {
         rows[bottom + 1].starts_with("    carve · recover · restore"),
         "{text}"
     );
-    assert!(rows[bottom + 1].ends_with("JPEG · PNG · PDF"), "{text}");
+    assert!(rows[bottom + 1].ends_with("multi-format"), "{text}");
     assert!(
         rows[bottom + 2].starts_with(&format!("    v{}", env!("CARGO_PKG_VERSION"))),
         "{text}"

@@ -1,6 +1,6 @@
 # CarveX
 
-**CarveX** is a Rust command-line tool for recovering **JPEG, PNG, and PDF** files from a disk image or partition image, and on request (`--types`) **Word DOCX, Excel XLSX and SQLite** files. It combines:
+**CarveX** is a Rust command-line tool for recovering **JPEG, PNG, PDF, Word DOCX, Excel XLSX and SQLite** files from a disk image or partition image. A scan with no `--types` checks every supported signature; `--types` narrows the set. It combines:
 
 - **Signature-based carving** (header/footer) with full **structural validation** rather than merely searching for an end byte;
 - **FAT12/16/32, exFAT and NTFS filesystem detection** to scan only **unallocated** space, greatly reducing false positives;
@@ -29,10 +29,10 @@ Detailed technical report (theoretical basis, design, experiments, limitations):
 
 | Area | Details |
 |---|---|
-| Formats | JPEG (baseline, progressive, EXIF thumbnail), PNG (all valid color types, CRC-32), PDF (xref table, incremental update, xref stream detection) |
+| Formats | JPEG (baseline, progressive, EXIF thumbnail), PNG (all valid color types, CRC-32), PDF (xref table, incremental update, xref stream detection), DOCX/XLSX (OOXML ZIP package), SQLite 3 (page graph) |
 | Filesystems | FAT12, FAT16, FAT32 (read the FAT table), exFAT (allocation bitmap), NTFS (reads `$MFT`, `$Bitmap` and `$ATTRIBUTE_LIST`), MBR/GPT, superfloppy, backup boot sectors |
 | Scan modes | `auto`, `unallocated`, `raw`, `allocated` |
-| Structural validation | JPEG marker/segment walk; PNG chunk walk + CRC; PDF object/xref/`startxref`/`%%EOF` |
+| Structural validation | JPEG marker/segment walk; PNG chunk walk + CRC; PDF object/xref/`startxref`/`%%EOF`; DOCX/XLSX ZIP entries, central directory and OOXML main part; SQLite header and page accounting |
 | Noise resistance | Structural score threshold, minimum/maximum size, nested file removal, SHA-256 dedupe (optional) |
 | Output | Filenames include the offset, JSON/CSV reports, statistics by type |
 | Operation | Parallel scanning, per-extent read limits, no writes to the source image; opt-in `--save-session`/`--resume` |
@@ -80,10 +80,11 @@ Free extents   : 7 (largest 48.7 MiB)
 ./target/release/carvex scan /evidence/disk.img \
   -o recovered \
   --mode unallocated \
-  --types jpeg,png,pdf \
   --json-report recovered-report.json \
   --csv-report recovered-report.csv
 ```
+
+A scan without `--types` checks every supported signature: JPEG, PNG, PDF, DOCX, XLSX and SQLite. Add `--types` to narrow the set (for example `--types jpeg,png,pdf`).
 
 If `--mode` is not specified, the default mode is `auto`: use `unallocated` when a supported filesystem (FAT12/16/32, exFAT, NTFS) is detected, otherwise scan the whole image with `raw`.
 
@@ -139,7 +140,7 @@ Main options:
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
 | `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
 | `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
-| `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (the last three are opt-in) |
+| `--types <TYPES>` | `jpeg,png,pdf,docx,xlsx,sqlite` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (default: all) |
 | `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
 | `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |
@@ -744,7 +745,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 644 tests (265 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 14 `e01_segments` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 6 `imaging_e01` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 8 `office_sqlite` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 32 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 648 tests (268 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 14 `e01_segments` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 6 `imaging_e01` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 9 `office_sqlite` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 32 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

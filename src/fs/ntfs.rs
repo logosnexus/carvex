@@ -880,10 +880,10 @@ fn filetime_iso(raw: u64) -> Option<String> {
     ))
 }
 
-// Extension guess for a deleted entry: the default types only, since
-// DOCX and XLSX share the ZIP header (D-137).
+// Extension guess for a deleted entry: only the types whose header names the
+// format, since DOCX and XLSX share the ZIP header (D-137).
 fn ntfs_signature_match(head: &[u8]) -> Option<&'static str> {
-    FileType::defaults()
+    FileType::header_named()
         .into_iter()
         .find(|kind| head.starts_with(kind.header()))
         .map(FileType::ext)

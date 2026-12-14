@@ -159,8 +159,9 @@ const WINDOW_TEXT_WIDTH: usize = 50;
 /// The tagline under the frame.
 const WINDOW_TAGLINE: &str = "carve · recover · restore";
 
-/// What the tool carves, shown flush right on the first text row.
-const WINDOW_FORMATS: &str = "JPEG · PNG · PDF";
+/// What the tool carves, shown flush right on the first text row. The exact
+/// list is in the run configuration and in `carvex signatures` (D-141).
+const WINDOW_FORMATS: &str = "multi-format";
 
 /// The filesystems it reads, flush right on the second row. The design said
 /// `FAT32 · NTFS`; since D-133 detection also covers FAT12/16 and `exFAT`.
@@ -389,7 +390,7 @@ mod tests {
             first.starts_with("    carve \u{b7} recover \u{b7} restore"),
             "{first:?}"
         );
-        assert!(first.ends_with("JPEG \u{b7} PNG \u{b7} PDF"), "{first:?}");
+        assert!(first.ends_with("multi-format"), "{first:?}");
         assert!(second.starts_with("    v9.8.7"), "{second:?}");
         assert!(second.ends_with("FAT/exFAT \u{b7} NTFS"), "{second:?}");
         assert_eq!(

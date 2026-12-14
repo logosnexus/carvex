@@ -207,14 +207,37 @@ fn d137_truncated_sqlite_is_a_whole_page_partial() {
 }
 
 #[test]
-fn d137_default_types_are_unchanged() {
+fn d141_default_types_scan_every_supported_format() {
     let payloads: Vec<Vec<u8>> = FIXTURES.iter().map(|(name, _)| fixture(name)).collect();
     let report = scan(&image(&payloads), &[]);
+    let found = files(&report);
+    assert_eq!(found.len(), FIXTURES.len(), "report: {report:#}");
+    for ((name, kind), payload) in FIXTURES.iter().zip(&payloads) {
+        let hash = carvex::util::sha256_hex(payload);
+        let file = found
+            .iter()
+            .find(|file| file["sha256"] == hash.as_str())
+            .unwrap_or_else(|| panic!("{name} was not carved by the default scan: {report:#}"));
+        assert_eq!(file["type"], *kind, "{name}");
+    }
+    let selected = report["options"]["types"].as_array().unwrap();
+    for expected in ["jpg", "png", "pdf", "docx", "xlsx", "sqlite"] {
+        assert!(
+            selected.iter().any(|kind| kind.as_str() == Some(expected)),
+            "default --types omitted {expected}: {report:#}"
+        );
+    }
+}
+
+#[test]
+fn d141_explicit_types_still_narrow_the_default() {
+    let payloads: Vec<Vec<u8>> = FIXTURES.iter().map(|(name, _)| fixture(name)).collect();
+    let report = scan(&image(&payloads), &["--types", "jpeg,png,pdf"]);
     assert!(
         files(&report)
             .iter()
-            .all(|f| !matches!(f["type"].as_str(), Some("docx" | "xlsx" | "sqlite"))),
-        "the new types are opt-in: {report:#}"
+            .all(|file| !matches!(file["type"].as_str(), Some("docx" | "xlsx" | "sqlite"))),
+        "an explicit --types list must still narrow the scan: {report:#}"
     );
 }
 

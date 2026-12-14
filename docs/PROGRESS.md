@@ -4461,3 +4461,29 @@ Decision: D-140.
 Residual risk / next: not opened with libewf/EnCase/FTK; dist binaries not
         rebuilt on this branch.
 ```
+
+### Multi-format banner and default scan of every signature — D-141 (2026-12-14)
+
+```text
+Task: owner: the banner must say multi-format, not JPEG · PNG · PDF, and a
+        scan without --types must check every supported signature.
+Branch: fix-d140-e01-segment-review (from 00cda00, D-140 dist rebuild).
+Change: src/signatures/mod.rs: defaults() = all six, header_named() for
+        deleted-entry guessing; src/scan.rs: ScanOptions::default() uses
+        all(); src/cli.rs: --types default and help text cover all six;
+        src/ui/banner.rs: format row says multi-format; README, CHANGELOG,
+        docs/UI.md, docs/ARCHITECTURE.md and DECISIONS (D-141).
+New tests: 4 (lib: defaults=all and header_named exclusions; cli: default
+        set; office_sqlite: default all vs explicit narrowing; the H-47
+        oracle keeps its three classic corpus types explicitly).
+Evidence: default scan of target/DeletedImage.raw gives the pinned
+        6b40d716... digest, 254 files, 10,543,163 B, identical to the
+        explicit six-type and pre-D-141 three-type runs; mixed_fat32 gives
+        0747b3fa... and 20 files in all three cases, so the Part O
+        thresholds did not move.
+Gate: GATE GREEN (648 passed, 10 ignored; clippy Linux and Windows clean;
+        MSRV 1.85 OK; CARVEX_FUZZ_SECONDS=1 smoke).
+Decision: D-141.
+Residual risk / next: dist binaries rebuilt from this HEAD in the follow-up
+        dist commit; nothing frozen under Part O was edited.
+```

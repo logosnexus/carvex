@@ -1,5 +1,5 @@
-//! `CarveX`: structural file carving for JPEG, PNG and PDF images, and on
-//! request for DOCX, XLSX and `SQLite` files (D-137).
+//! `CarveX`: structural file carving for JPEG, PNG, PDF, DOCX, XLSX and
+//! `SQLite` files. Every supported signature is scanned by default (D-141).
 //!
 //! The library is deliberately small and dependency-light so that the parsers
 //! can be audited and fuzzed independently from the command-line front end.
