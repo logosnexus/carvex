@@ -4647,3 +4647,73 @@ decision, and the consequences.
   dynamic-disk cases. CI's `windows-latest` job compiles and tests the crate
   on Windows but has no raw device to read. `dist/` binaries are not rebuilt
   by this change.
+
+## D-137. Opt-in DOCX, XLSX and SQLite carving (2026-12-14)
+
+- **Context:** the owner asked to extend carvex to Word DOCX, Excel XLSX and
+  SQLite files. Until now the registry held JPEG, PNG and PDF only, and every
+  gate (golden digests, the `ab_bench` matrix, PERF) was measured on those.
+  OOXML files are ZIP archives: every entry starts with the same `PK\x03\x04`
+  header, so an interior entry looks like the start of a file, and plain ZIP,
+  PPTX, XLSB, JAR and EPUB share the signature. SQLite has a clear 16-byte magic
+  and its length in the header, but no footer.
+- **Decision:**
+  1. **Three new `--types`, off by default.** `docx`, `xlsx`, `sqlite`
+     (alias `sqlite3`) are accepted by `--types`; the default stays
+     `jpeg,png,pdf`, so default runs, golden digests and benchmarks do not
+     change. The report schema's `type` enum gains the three names (additive).
+  2. **ZIP walk, no new dependency** (`src/signatures/zip.rs`). Local entries are
+     walked in order; a data descriptor (bit 3) is found by searching for the
+     next signature whose distance matches the descriptor's compressed size.
+     Then the central directory and end record are cross-checked against the
+     local entries. Rejected: encryption, ZIP64, multi-disk archives, methods
+     other than stored and deflate, and any candidate the end record shows to
+     be inside a larger archive (its directory offset does not match), so an
+     interior entry is never carved as a file of its own.
+  3. **Word or Excel by content.** The main part's content type in
+     `[Content_Types].xml` decides (document, template and macro-enabled
+     variants; `.xlsb` and PowerPoint are rejected); folder names `word/` and
+     `xl/` are only a fallback. A first entry outside the right folder or the
+     shared package parts is not a candidate for that type.
+  4. **Decode level.** `--validate decode` inflates every entry with
+     `flate2` and checks its CRC-32 and size (`zip_entry_crc`) and that the main
+     part is XML (`ooxml_main_part`). Declared sizes beyond
+     `--max-validator-memory` leave the file `unverified`.
+  5. **Repair.** A truncated DOCX/XLSX whose `[Content_Types].xml` and main part
+     survived is rebuilt from its complete, CRC-verified entries with a new
+     central directory and end record; the result is analysed and decoded again
+     before it is reported `repaired`.
+  6. **SQLite** (`src/signatures/sqlite.rs`). The header must hold a power-of-two
+     page size, file format 1 or 2, the fixed payload fractions, a zero reserve
+     beyond page size and a page count that is valid (`change counter ==
+     version-valid-for`); the length is page size × page count. Page 1 must be
+     a table b-tree page. A header written before SQLite 3.7.0 has no
+     trustworthy size and is rejected. `--validate decode` walks the schema,
+     every table and index b-tree, overflow chains (each must end in a zero
+     link), the freelist, pointer-map pages and the lock-byte page, and
+     requires every page to be used exactly once (`sqlite_pages`); each record
+     header must add up to its payload size and table rowids must increase
+     within a page. Row values and index/table agreement are not checked
+     (SQLite has no checksums), so `verified` means a sound page structure,
+     not proven row contents. There is no SQLite repair: missing pages cannot be
+     rebuilt, so a truncated database stays `partial` in whole pages.
+  7. **No B-06 fragment join** for the new types (`FileType::supports_fragment_join`).
+- **Consequences:** verified on files written by LibreOffice, python-docx,
+  openpyxl and SQLite 3.45 (rollback journal, WAL, auto-vacuum, incremental
+  vacuum, 512-byte and 64 KiB pages): carved byte-identical and `verified`
+  in a raw image, interior entries not carved, Word and Excel told apart.
+  A stress run of 600 mutated copies (bit flips, cuts, deletions, insertions)
+  in four raw images: no crash or internal error; every DOCX/XLSX reported
+  `verified` or `repaired` (58) passes Python's `zipfile.testzip`; 24 of 87
+  SQLite files reported `verified` fail `PRAGMA integrity_check`, all through
+  changed row values, index entries or key order inside a sound page
+  structure. The stress run found and fixed three gaps first: a false
+  declared size skipped the ZIP decode check, an overflow chain was not
+  required to end, and record sizes were not checked.
+  Limits: LibreOffice and openpyxl write `[Content_Types].xml` last, so when
+  their tail is lost the kind is guessed from folder names, the score is 20
+  (below the default `--min-score`) and no repair is possible; a WAL database
+  is carved without its `-wal` file (noted); a truncated database's end is the
+  end of whole pages up to the medium's end, because filler cannot be told
+  from pages without them; not tested on Office files written by Microsoft
+  Office itself, or on real deleted-file images.

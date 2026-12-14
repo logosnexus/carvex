@@ -1,6 +1,6 @@
 # CarveX
 
-**CarveX** is a Rust command-line tool for recovering **JPEG, PNG, and PDF** files from a disk image or partition image. It combines:
+**CarveX** is a Rust command-line tool for recovering **JPEG, PNG, and PDF** files from a disk image or partition image, and on request (`--types`) **Word DOCX, Excel XLSX and SQLite** files. It combines:
 
 - **Signature-based carving** (header/footer) with full **structural validation** rather than merely searching for an end byte;
 - **FAT12/16/32, exFAT and NTFS filesystem detection** to scan only **unallocated** space, greatly reducing false positives;
@@ -139,7 +139,7 @@ Main options:
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
 | `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
 | `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
-| `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf |
+| `--types <TYPES>` | `jpeg,png,pdf` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (the last three are opt-in) |
 | `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
 | `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |
@@ -450,6 +450,8 @@ Each candidate is bounded by the **end of the extent** containing it, so CarveX 
 | JPEG | Walk markers/segments in order; confirm SOF, dimensions, SOS, entropy data, EOI; handle marker stuffing, restart markers, multi-scan progressive; ignore fake EOI inside EXIF thumbnails | 100 if complete; 60 if SOF+SOS present but truncated; lower if structure is missing |
 | PNG | Walk each chunk; require IHDR first, check bit depth/color type, PLTE for indexed images, IDAT, IEND; compute CRC-32 for each chunk | 100 minus 15 per bad CRC (max 45); 60 if IHDR+IDAT present but truncated |
 | PDF | Check version, object headers, `/Root`, `startxref`, xref/object targets, choose a revision; do not swallow the next `%PDF-` | 50 base + 10 per object + 20 for a valid startxref + 10 for `/Root` + 10 for xref in the chosen revision |
+| DOCX / XLSX (opt-in, D-137) | Walk the ZIP local entries in order (data descriptors included), then the central directory and end record; reject an entry that is not the first of its archive, encryption, ZIP64 and methods other than stored/deflate; tell Word from Excel by the main part in `[Content_Types].xml` (folder names as a fallback). `--validate decode` inflates every entry and checks its CRC-32 and size | 100 if complete, minus 15 per directory mismatch; 50 if truncated but classified, 20 if only folder names say which kind |
+| SQLite (opt-in, D-137) | Check the 100-byte header (page size, versions, payload fractions, a trustworthy in-header page count); the length is page size × page count. `--validate decode` walks every b-tree, overflow chain, freelist and pointer-map page, requires each page to be used exactly once, record sizes to match and rowids to be in order; row values are not checked (run `PRAGMA integrity_check`) | 100 if complete; 60 if truncated (whole pages only) |
 
 Candidates scoring below `--min-score` are discarded. This eliminates most accidental `FF D8 FF` or `%PDF-` sequences in free space. With `--repair`, the default judges a deep-validated repair on the repaired bytes, so small truncated PNGs that score 40 before repair can be recovered without lowering `--min-score` (§9 Q13 / D-79). `--no-repair-rescore` restores the legacy carved-prefix gate; `--repair-rescore` is accepted as a compatibility no-op. If no repair validates, the original score is used.
 
@@ -718,7 +720,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 588 tests (239 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 30 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 615 tests (258 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 8 `office_sqlite` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 30 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated

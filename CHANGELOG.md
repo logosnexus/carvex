@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Opt-in DOCX, XLSX and SQLite carving (D-137): `--types docx,xlsx,sqlite`
+  (the default stays `jpeg,png,pdf`). DOCX and XLSX are walked as ZIP archives,
+  told apart by the OOXML main part, and checked entry by entry (CRC-32) with
+  `--validate decode`; `--repair` rebuilds the central directory of a truncated
+  package from its verified entries. SQLite is sized from its header page count
+  and, with `--validate decode`, every page must belong to exactly one b-tree,
+  overflow chain, freelist or pointer map, record sizes must match and rowids
+  must be in order; row values and index agreement are not checked, so run
+  `PRAGMA integrity_check` on a recovered database before relying on it. Not supported: encrypted, ZIP64 or
+  multi-disk archives, PowerPoint and `.xlsb`, SQLite headers older than 3.7.0,
+  SQLite repair, `-wal` files, B-06 fragment recovery for these types. New fuzz
+  target `office_sqlite`. The report schema's `type` enum gains `docx`, `xlsx`,
+  `sqlite`.
 - Five features from the comparison with commercial recovery tools (D-128 to
   D-132). The filesystem support is the default (D-133); the other four stay
   behind their own flag or command. Against the shipped `dist/` binary the
