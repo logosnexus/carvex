@@ -209,6 +209,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Review of the D-134 branch (D-135):
+  - A FAT12/FAT16 image cut short (a partial acquisition) was typed from the
+    clusters left in the file, so a truncated FAT16 volume could be read as
+    FAT12. The FAT width now comes from the boot sector's own count; the
+    clamp to the file only limits what is read.
+  - `scan` wrote a session, report or log over its own input image when given
+    the same path (or a hard link to it), destroying the evidence while still
+    finishing normally. Such a path, and two outputs that name the same file,
+    are now refused before anything is written.
+  - An HTML report decoded a preview of any size a small JPEG or PNG claimed
+    (a progressive JPEG header or a deflate bomb could ask for gigabytes). One
+    preview decode is now bounded by `--max-validator-memory`, never above
+    `--max-memory`, and by the size of the data it came from.
+  - `--resume` with a lower `--max-candidates` than the session holds carved
+    more candidates than a fresh scan would; it is now refused with a message.
+  - The exFAT/FAT32 backup boot sector was used by detection but not by the
+    deleted-entry pass, so a volume whose sector 0 was overwritten lost its
+    deleted names; both passes now take the same boot sector.
+  - An empty partition before an NTFS volume could borrow the NTFS backup
+    boot sector beyond its own end. A backup is now looked for only inside
+    the volume, and an NTFS copy must point back at itself.
+  - `--on-read-error abort` stopped at the first failing read without the
+    sector retries, and recorded the whole failed read as unreadable; it now
+    retries each sector and stops at the first one that still fails.
+- `lazare image \\.\PhysicalDrive2` (and any Windows disk or volume) failed with
+  "cannot stat image ... Incorrect function" (D-136). The device's length and
+  logical sector size now come from the device, and every read is aligned to
+  that sector (512 or 4096 bytes); retries re-read whole device sectors.
+  Cross-compiled and unit-tested against a simulated strict device; not yet
+  run against a real Windows disk.
+
 - NTFS `--metadata` (D-133): the rules for non-resident files misjudged every
   ordinary deleted file. They read the allocated size (offset 0x28) as the
   starting VCN and compared the parent's sequence number with the file's own,

@@ -22,6 +22,8 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `serde_json` | 1.0.154 | JSON report | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | File/image SHA-256, streaming | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | Temporary spool for stdin images; temporary directories in integration tests | MIT OR Apache-2.0 |
+| `lazare-winio` | 0.1.0 (path, `crates/winio`) | Windows only: length and logical sector size of a raw disk or volume through `DeviceIoControl` (D-136); the only `unsafe` code of the project, outside the `lazare` crate | MIT |
+| `windows-sys` | 0.61.2 | Windows only, through `lazare-winio`: the `DeviceIoControl` binding and the IOCTL structures; already in the lock file through other dependencies | MIT OR Apache-2.0 |
 | `terminal_size` | 0.4.4 | Console width for the status line and tables on Linux and Windows without `unsafe` in Lazare (D-126); the only new package of the UI work | MIT OR Apache-2.0 |
 
 ## Dev dependencies

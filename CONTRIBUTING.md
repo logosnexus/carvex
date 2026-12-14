@@ -40,6 +40,9 @@ cargo test
 ## Hard rules
 
 - **No `unsafe`.** The crate root forbids `unsafe_code` (`#![forbid(unsafe_code)]`).
+  The one exception is `crates/winio` (D-136): two Windows `DeviceIoControl`
+  calls that size a disk or volume, each with its safety argument beside it.
+  It is compiled only on Windows and holds no parser.
 - **No panic/`unwrap`/`expect`/unchecked indexing on image data.** The
   `src/fs/*` and `src/signatures/*` modules enable
   `#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]`;

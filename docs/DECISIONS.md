@@ -4556,3 +4556,94 @@ decision, and the consequences.
   banner in each case. The locale test reads names (`UTF-8`, `utf8`), not the
   installed locales. A live terminal resize during a run was not exercised (as
   in D-126).
+
+## D-135. Fixes from the review of the D-134 branch (2026-12-14)
+
+- **Context:** A review of `ui-d134-terminal-ui` found seven bugs in code the
+  branch carries from D-128 to D-133. Each is fixed in its own commit with a
+  regression test that names D-135.
+- **Decision:**
+  1. **FAT width from the declared size.** `parse_geometry_legacy` types the
+     volume (FAT12/16/32) from the cluster count the boot sector declares; the
+     clamp to the bytes present in a truncated image is applied after, and only
+     bounds the clusters read. (`tests/fat_legacy.rs`)
+  2. **`scan` never writes over its input.** Before `ui::init` opens the log,
+     every `--save-session`, `--json-report`, `--csv-report`, `--html-report`
+     and `--log-file` path is compared with the image (`imaging::refuse_same_file`,
+     the D-132 check: same resolved name, or same inode on Unix), and with each
+     other; after the image opens, the same check runs against every backing
+     file (split, E01, VHD, VMDK segments). (`tests/cli_contract.rs`)
+  3. **Preview decodes are bounded.** `HtmlOptions::max_decode_memory` defaults
+     to `DEFAULT_MAX_VALIDATOR_MEMORY` and the CLI sets it to
+     `--max-validator-memory`, capped by `--max-memory`. A JPEG is decoded only
+     if its scaled output (and, when progressive, its full coefficient buffer)
+     fits, and only if its frame claims at most 512 samples per byte of data; a
+     PNG only if its inflated size fits and is at most 64 times its IDAT bytes
+     (or 32 MiB). A refused preview is a card without a thumbnail.
+  4. **`--resume` respects `--max-candidates`.** A session that holds more
+     candidates of the requested types than the run's limit is refused, not
+     cut: a fresh scan's per-chunk quotas and deduplication cannot be replayed
+     from the saved list, so any cut would differ from a fresh run.
+  5. **One boot sector for both passes.** `FsInfo` keeps (not serialized) the
+     offset of the backup boot sector detection used, and the deleted-entry
+     pass (`deleted_entries_for`) reads the same one. `deleted_entries`
+     without a volume decides the way detection does.
+  6. **A backup boot sector belongs to its volume.** Detection looks for a
+     backup only inside the partition (`VolumeEnd::Bound`); the declared end is
+     used only where no partition bounds it. An NTFS copy must carry the NTFS
+     name, a sane sector size, and a total sector count that puts it exactly
+     where it was found.
+  7. **Abort after retries.** `PolicySource` re-reads a failed range sector by
+     sector with the `--retries` attempts under every policy; under `abort` it
+     records only the first sector that still fails and stops there. The
+     re-read unit is the source's `sector_size()` (D-136).
+- **Consequences:** default output on intact images is unchanged (the full
+  test suite passes unchanged); a resume that used to over-carve now exits
+  with an error that names the limit; a report that names the image now exits
+  with an error instead of destroying it.
+
+## D-136. Windows raw disks and volumes; one isolated `unsafe` crate (2026-12-14)
+
+- **Context:** `lazare image \\.\PhysicalDrive2 -o E:\case\disk.raw` failed at
+  once with "cannot stat image ... Incorrect function. (os error 1)".
+  `File::metadata` on a Windows disk or volume handle fails; `seek(End)` does
+  not give the device size either; and such a handle accepts only reads whose
+  offset and length are multiples of the logical sector size (512, or 4096 on a
+  4Kn disk), while lazare reads at any byte offset. The device size and sector
+  size are available only through `DeviceIoControl`, an `unsafe` FFI call, and
+  the crate forbids `unsafe` (D-126 item 11 declined an unsafe Win32 call for a
+  cosmetic reason; this one is needed for the tool to work at all).
+- **Decision:**
+  1. **A separate crate holds the only `unsafe`.** `crates/winio`
+     (`lazare-winio`, a workspace member, `publish = false`) is a dependency on
+     Windows only, through `windows-sys` 0.61 (already in the lock file). It
+     exposes two safe functions: `device_geometry` (`IOCTL_DISK_GET_LENGTH_INFO`
+     and `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`) and `allow_extended_volume_reads`
+     (`FSCTL_ALLOW_EXTENDED_DASD_IO`, so a volume can be read past the end of
+     its file system). Each `unsafe` block is one synchronous call with a
+     written safety argument. The `lazare` crate keeps `forbid(unsafe_code)`.
+  2. **`RawFile` asks the device.** On Windows, when `metadata()` fails or does
+     not describe a regular file, `RawFile::open` queries the handle; a disk
+     or volume gets its length and read unit from the device. A device that
+     reports no usable sector size is read in 4 KiB units (512 if its length is
+     not a multiple of 4 KiB). Regular files are opened exactly as before.
+  3. **Aligned reads.** A device read is widened to whole sectors, read into a
+     bounce buffer aligned in memory to the larger of 4 KiB and the sector, and
+     the requested bytes copied out (at most 4 MiB per call); an already aligned
+     request goes straight through. `read_aligned` is platform independent and
+     unit-tested against a simulated device that rejects unaligned reads.
+  4. **`ImageSource::sector_size`.** A new defaulted trait method (512) lets
+     `PolicySource` re-read a failed range in the device's own sectors, so a
+     4Kn disk is retried in 4 KiB units instead of failing every 512-byte
+     attempt.
+  5. **Identity.** `util::file_identity` sizes a Windows device from the
+     device too (no mtime), so the open-time snapshot and `IMAGE_MODIFIED`
+     check work.
+- **Consequences:** imaging and scanning a Windows disk or volume (as
+  Administrator) can work. Verified here: `cargo check` and `cargo clippy
+  -D warnings` for `x86_64-pc-windows-gnu` on all targets, and the alignment
+  tests on Linux. Not verified: a run against a real Windows disk or volume,
+  a 4Kn disk, a volume whose geometry query fails, and the BitLocker or
+  dynamic-disk cases. CI's `windows-latest` job compiles and tests the crate
+  on Windows but has no raw device to read. `dist/` binaries are not rebuilt
+  by this change.
