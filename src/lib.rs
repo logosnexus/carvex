@@ -25,6 +25,8 @@
 
 /// Command-line argument parsing and top-level command dispatch.
 pub mod cli;
+/// EWF-E01 writer behind `lazare image --output-format e01`.
+pub mod ewf_write;
 pub mod fs;
 pub mod html;
 pub mod image;

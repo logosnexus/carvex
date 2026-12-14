@@ -1331,3 +1331,55 @@ fn a_dumb_terminal_no_banner_and_quiet_stay_ascii_in_a_utf8_locale() {
     );
     assert_eq!(finding_lines(&text).len(), 3, "{text}");
 }
+
+/// Review request (D-138): `lazare image` and `lazare info` on a terminal show
+/// the same banner as `scan`, and `--no-banner` removes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn image_on_a_terminal_shows_the_banner_and_no_banner_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let source = image.to_str().unwrap().to_string();
+    for (name, extra, wanted) in [
+        ("with.raw", None, true),
+        ("without.raw", Some("--no-banner"), false),
+    ] {
+        let output = dir.path().join(name).to_str().unwrap().to_string();
+        let mut args = vec!["image", source.as_str(), "-o", output.as_str()];
+        args.extend(extra);
+        let Some((raw, code)) = pty::run(80, &args, &[]) else {
+            return;
+        };
+        assert_eq!(code, 0, "{raw}");
+        let text = replay(&strip_ansi(&raw)).join("\n");
+        assert_eq!(
+            text.contains("authorized forensic"),
+            wanted,
+            "{extra:?}:\n{text}"
+        );
+        assert!(text.contains("Imaging "), "{text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn info_on_a_terminal_shows_the_banner_and_no_banner_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let source = image.to_str().unwrap();
+    for (extra, wanted) in [(None, true), (Some("--no-banner"), false)] {
+        let mut args = vec!["info", source];
+        args.extend(extra);
+        // The mixed image has no file system, so `info` ends with an error;
+        // the banner comes first either way.
+        let Some((raw, _code)) = pty::run(80, &args, &[]) else {
+            return;
+        };
+        let text = replay(&strip_ansi(&raw)).join("\n");
+        assert_eq!(
+            text.contains("authorized forensic"),
+            wanted,
+            "{extra:?}:\n{text}"
+        );
+    }
+}
