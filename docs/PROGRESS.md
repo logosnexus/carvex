@@ -4399,3 +4399,27 @@ Residual risk / next: no Office files written by Microsoft Office in the
         openpyxl package (content types written last) scores 20 and cannot be
         repaired; the new types are not part of the benchmark or golden sets.
 ```
+
+### Banner for info and image, E01 output — D-138 (2026-12-14)
+
+```text
+Task: owner: `carvex.exe image` shows no banner, `carvex info` neither; add E01
+        as an output of `carvex image`; then push a new branch.
+Branch: feat-ooxml-sqlite (continues D-137).
+Change: cli.rs/image_cmd.rs: banner and --no-banner for info and image;
+        --output-format auto|raw|e01, --compression, five case fields;
+        src/ewf_write.rs (new): one-segment EWF-E01 writer; imaging.rs:
+        image_to_file_as with raw/E01 sinks and sector padding; map fields
+        output_format, image_size, md5; dependency md-5 0.10.
+New tests: 12 (lib: ewf_write 4; tests/imaging_e01.rs 6;
+        tests/ui_output.rs 2 terminal tests for the info and image banner).
+Evidence: every written E01 is walked section by section from the libyal
+        specification and read back by carvex; a scan of the E01 finds the
+        raw scan's files; an independent Python walk agreed; a 513 MiB mixed
+        source wrote a 205 MiB E01 in 3 s and read back byte for byte.
+Gate: GATE GREEN (617 passed, 10 ignored; clippy Linux and Windows clean).
+Decision: D-138.
+Residual risk / next: not yet opened in EnCase, FTK Imager or libewf; one
+        segment only; carvex's reader decodes segment suffixes as base 36, so
+        a real set of ten or more segments (.E10) does not open.
+```

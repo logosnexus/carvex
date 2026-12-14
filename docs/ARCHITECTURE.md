@@ -52,7 +52,8 @@ according to the degree of completeness of the evidence.
 | `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |
 | `src/session.rs` | `--save-session` / `--resume` (D-130): the discovery result as an untrusted JSON file with an image fingerprint. |
 | `src/html/*` | `--html-report` (D-129): self-contained page, bounded EXIF reader, thumbnails. |
-| `src/imaging.rs` | `carvex image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals. |
+| `src/imaging.rs` | `carvex image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
+| `src/ewf_write.rs` | EWF-E01 writer (D-138): one segment, `header2`/`header`, `volume`, `sectors`/`table`/`table2` groups of up to 16 375 chunks compressed in parallel, `data`, `error2`, MD5 `hash`, `done`. |
 | `src/report.rs` | Serde model of `ScanReport`; atomic JSON write (temp + rename); schema 1 = schema 2 without the v2 fields; CSV. |
 
 ## 3. Invariants

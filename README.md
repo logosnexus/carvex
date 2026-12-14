@@ -36,7 +36,7 @@ Detailed technical report (theoretical basis, design, experiments, limitations):
 | Noise resistance | Structural score threshold, minimum/maximum size, nested file removal, SHA-256 dedupe (optional) |
 | Output | Filenames include the offset, JSON/CSV reports, statistics by type |
 | Operation | Parallel scanning, per-extent read limits, no writes to the source image; opt-in `--save-session`/`--resume` |
-| Imaging | `carvex image`: one-pass raw copy of E01/VHD/VMDK/split/raw with an unreadable-range map |
+| Imaging | `carvex image`: one-pass copy of a disk, E01, VHD, VMDK, split or raw source to a raw or E01 image, with an unreadable-range map |
 | Review | Opt-in `--html-report`: one self-contained page with previews grouped by camera and day |
 
 ## Quick start
@@ -108,7 +108,7 @@ The Windows binary has not been tested on a real Windows machine during developm
 ### `carvex info`
 
 ```text
-carvex info IMAGE [--input-format FMT] [--partition N | --offset BYTES] [--json]
+carvex info IMAGE [--input-format FMT] [--partition N | --offset BYTES] [--json] [--no-banner]
 ```
 
 Displays the filesystem type, partition offset, cluster geometry, number of free clusters, free extents, and BPB/boot sector information. For images with a partition table, `info` also lists all volumes and image regions (`volumes[]`, `regions[]` in `--json`); `--partition N` views only a specific partition.
@@ -193,7 +193,7 @@ Main options:
 
 ### Terminal output
 
-On a terminal `carvex scan` shows a banner, a run-configuration block,
+On a terminal `carvex scan` shows a banner (so do `info` and `image`, D-138), a run-configuration block,
 timestamped log lines (UTC), one live status line (bytes, percent, rate, ETA,
 candidates), a `[+]` line for each carved file under a column header, a
 results table by file type and a footer ending with `ending @ HH:MM:SS`.
@@ -330,11 +330,30 @@ own flag or command; none changes a default run.
   recovered, and an ambiguous chain writes nothing. JPEG multi-fragment assembly
   is not implemented. It stays at 2 by default: its evidence comes only from our
   own corpus builder (D-133 lists what would promote it).
-- **`carvex image`** copies a source to one raw file:
+- **`carvex image`** copies a source to one raw file, or to an E01:
 
   ```text
   carvex image SOURCE -o FILE [--map FILE] [--retries N] [--sparse] [--force]
+  carvex image SOURCE -o FILE.E01 [--compression none|fast|best]
+               [--case-number T] [--evidence-number T] [--description T]
+               [--examiner T] [--notes T]
   ```
+
+  **E01 output (D-138).** An output named `*.E01`, or `--output-format e01`,
+  writes one EWF-E01 segment file in the layout EnCase and libewf use: 32 KiB
+  chunks (zlib, or stored with an Adler-32 when that is smaller), tables of at
+  most 16 375 chunks mirrored by `table2`, an MD5 in the `hash` section and, when
+  ranges could not be read, an `error2` section listing their sectors. The case
+  fields go into `header2` (UTF-16, any script) and `header` (ASCII; other
+  characters become `?`); they cannot contain a tab or a line break. The summary
+  and the map add the MD5; a source that is not whole 512-byte sectors is padded
+  with zeroes (`warning[IMAGE_E01_PADDED]`, and both hashes cover the padding).
+  `--output-format raw` keeps a raw copy under any name. Not written: several
+  segment files (so a FAT32 destination limits the image to 4 GiB), the SHA-1
+  `digest` section, EWF2 (`.Ex01`), passwords. The files are checked by a
+  section-by-section walk written from the libyal EWF specification and read
+  back by carvex's own reader; they have not yet been opened in EnCase, FTK
+  Imager or libewf.
 
   `SOURCE` may be anything `scan` opens (raw, split, E01, VHD, VMDK, `-` for
   stdin, or a device: `/dev/sdb` on Linux, `\\.\PhysicalDrive2` or `\\.\E:`
@@ -654,7 +673,8 @@ carvex/
 │   ├── cli.rs               # CLI definitions
 │   ├── io.rs                # ImageSource + RawFile
 │   ├── image/               # split raw, E01, VHD, VMDK, stdin sources
-│   ├── imaging.rs           # `carvex image`: raw copy with an unreadable-range map
+│   ├── imaging.rs           # `carvex image`: raw or E01 copy with an unreadable-range map
+│   ├── ewf_write.rs         # EWF-E01 writer for `carvex image`
 │   ├── session.rs           # --save-session / --resume
 │   ├── html/                # --html-report (page, EXIF reader, thumbnails)
 │   ├── scan.rs              # scanning engine, carving, filtering, reporting
@@ -720,7 +740,7 @@ cargo test
 ```
 
 <!-- BEGIN GENERATED TEST COUNT -->
-The current suite has 615 tests (258 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 8 `office_sqlite` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 30 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
+The current suite has 627 tests (262 unit + 2 `backup_boot` + 18 `cli_contract` + 4 `e01_exact_reads` + 6 `e01_hostile` + 13 `evidence_formats` + 15 `exfat` + 15 `fat_legacy` + 11 `fragment_recovery` + 3 `free_stream` + 8 `fs_detect` + 8 `html_report` + 16 `imaging` + 6 `imaging_e01` + 2 `jpeg_frame_budget` + 1 `jpeg_unsupported_validation` + 1 `limit_defaults` + 5 `memory_budget` + 45 `metadata` + 8 `office_sqlite` + 3 `panic_containment` + 2 `pdf_interleaved_footers` + 11 `pdf_structure_validation` + 3 `pdf_window_independence` + 8 `png_chain` + 3 `png_crc_validity` + 4 `png_decode_budget` + 2 `png_validator_budget` + 7 `properties` + 2 `read_amplification` + 1 `read_amplification_small` + 3 `region_coverage` + 6 `regress_e01_safety` + 6 `regress_h44` + 7 `regress_h47` + 13 `regress_repair_images` + 5 `regress_tail_padding` + 1 `regress_task_plan` + 5 `regress_vmdk_safety` + 1 `repair_budget` + 7 `repair_validation` + 7 `scan_integration` + 10 `session` + 1 `sigint_escape` + 2 `time_budget_cli` + 32 `ui_output` + 1 `validity_model` + 3 `volume_parse_errors` + 7 `work_budgets` + 15 `write_durability`).
 <!-- END GENERATED TEST COUNT -->
 Run the full G0-G9 release gate with `bash scripts/gate.sh`: it also runs G7
 golden hashes, G8 performance checks against committed baselines, a generated
