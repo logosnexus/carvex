@@ -15,8 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--evidence-number`, `--description`, `--examiner`, `--notes`. The map gains
   `output_format`, `image_size` and, for E01, `md5`. New dependency: `md-5`
   (RustCrypto, the family of `sha2`).
-- Opt-in DOCX, XLSX and SQLite carving (D-137): `--types docx,xlsx,sqlite`
-  (the default stays `jpeg,png,pdf`). DOCX and XLSX are walked as ZIP archives,
+- DOCX, XLSX and SQLite carving (D-137; in the default set since D-141):
+  `--types docx,xlsx,sqlite`. DOCX and XLSX are walked as ZIP archives,
   told apart by the OOXML main part, and checked entry by entry (CRC-32) with
   `--validate decode`; `--repair` rebuilds the central directory of a truncated
   package from its verified entries. SQLite is sized from its header page count
@@ -474,6 +474,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Default scan types (D-141): a scan with no `--types` now checks every
+  supported signature (JPEG, PNG, PDF, DOCX, XLSX and SQLite) instead of only
+  JPEG/PNG/PDF; `--types` still narrows the set, and the run configuration
+  lists the effective list. The banner's format row now reads `multi-format`
+  instead of `JPEG · PNG · PDF`. A deleted-entry extension guess still uses
+  only headers that name their format, because DOCX and XLSX share the ZIP
+  magic (D-137).
 - Filesystem detection (D-133): FAT12, FAT16 and exFAT volumes, bare or in an
   MBR/GPT, are recognised by `info` and `scan`. In `auto` mode they are scanned
   like FAT32 and NTFS, `unallocated`, with exit status 0, where earlier releases

@@ -731,7 +731,7 @@ impl ScanOptions {
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
-            types: FileType::defaults().to_vec(),
+            types: FileType::all().to_vec(),
             mode: ScanMode::Auto,
             min_size: 256,
             max_size: 64 * 1024 * 1024,

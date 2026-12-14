@@ -116,7 +116,8 @@ impl FileType {
             .unwrap_or(&FORMATS[0])
     }
 
-    /// The `all` associated function.
+    /// Every supported format, in registry order. This is also the default
+    /// set for `--types` (D-141).
     pub fn all() -> [FileType; 6] {
         [
             FileType::Jpeg,
@@ -128,10 +129,22 @@ impl FileType {
         ]
     }
 
-    /// The types scanned when `--types` is not given: the three original
-    /// formats. The D-137 types (DOCX, XLSX, `SQLite`) are opt-in.
-    pub fn defaults() -> [FileType; 3] {
-        [FileType::Jpeg, FileType::Png, FileType::Pdf]
+    /// The types scanned when `--types` is not given: every supported
+    /// signature (D-141, superseding the D-137 opt-in default).
+    pub fn defaults() -> [FileType; 6] {
+        Self::all()
+    }
+
+    /// The types whose header alone names the format. DOCX and XLSX share
+    /// the ZIP local-file header (D-137), so a deleted entry's first bytes
+    /// cannot tell them apart; `SQLite` has its own 16-byte magic.
+    pub fn header_named() -> [FileType; 4] {
+        [
+            FileType::Jpeg,
+            FileType::Png,
+            FileType::Pdf,
+            FileType::Sqlite,
+        ]
     }
 
     /// Whether B-06 fragment joining (head + gap + footer) supports this
@@ -1646,6 +1659,19 @@ mod tests {
             assert_eq!(spec.file_type, kind);
             assert!(!spec.header.is_empty());
         }
+    }
+
+    #[test]
+    fn defaults_are_every_registered_type() {
+        assert_eq!(FileType::defaults(), FileType::all());
+    }
+
+    #[test]
+    fn header_named_excludes_the_shared_zip_signature() {
+        let named = FileType::header_named();
+        assert!(named.contains(&FileType::Sqlite));
+        assert!(!named.contains(&FileType::Docx));
+        assert!(!named.contains(&FileType::Xlsx));
     }
 
     #[test]

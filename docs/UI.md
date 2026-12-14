@@ -220,12 +220,15 @@ rows, yellow the disclaimer, which is wrapped to the width rather than cut:
     ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         JPEG · PNG · PDF
+    carve · recover · restore         multi-format
     v0.0.4                            FAT/exFAT · NTFS
 ```
 
 The design's last row said `FAT32 · NTFS`; since D-133 the filesystem
-detection also reads FAT12/16 and exFAT, so the banner says so. Every
+detection also reads FAT12/16 and exFAT, so the banner says so. Since D-141 a
+scan with no `--types` covers every supported signature, so the format row
+says `multi-format` instead of listing three; the exact set appears under
+`Signatures` in the run configuration and in `lazare signatures`. Every
 non-ASCII character is on a whitelist that a test enforces (box drawing, block
 elements, `·`), so no character of unknown width can slip into the frame.
 
@@ -275,7 +278,7 @@ On a UTF-8 terminal 100 columns wide:
     ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         JPEG · PNG · PDF
+    carve · recover · restore         multi-format
     v0.0.4                            FAT/exFAT · NTFS
 
 
@@ -286,7 +289,7 @@ For authorized forensic and educational use only. Always work on a copy.
   Size       : 4.00 MiB (4194304 bytes)
   Format     : raw
   Filesystem : not detected (--no-fs)
-  Signatures : JPEG, PNG, PDF
+  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite
   Mode       : raw
   Output     : rec
   Threads    : 4, chunk 4.00 MiB
@@ -336,7 +339,7 @@ receives the same lines after a `# Lazare v... log started ...` header:
   Size       : 4.00 MiB (4194304 bytes)
   Format     : raw
   Filesystem : not detected (--no-fs)
-  Signatures : JPEG, PNG, PDF
+  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite
   Mode       : raw
   Output     : rec2
   Threads    : 4, chunk 4.00 MiB

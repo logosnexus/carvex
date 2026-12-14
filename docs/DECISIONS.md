@@ -4860,3 +4860,40 @@ decision, and the consequences.
   size), and `.001`/`.bin`/`.E0A` opening alone with the warning. Writer:
   `ewf_write::tests::d140_output_beside_an_old_second_segment_is_refused`.
   Not opened with libewf, EnCase or FTK Imager (not available).
+
+## D-141. Multi-format banner and default scan of every signature (2026-12-14)
+
+- **Context:** the owner asked that the banner say multi-format rather than
+  `JPEG · PNG · PDF`, and that a scan without `--types` check every signature
+  Lazare supports. D-137 had made DOCX, XLSX and `SQLite` opt-in to keep the
+  old default byte-for-byte; the owner now overrides that default.
+- **Decision:**
+  1. `FileType::defaults()` and `ScanOptions::default()` are every registered
+     type, in registry order: JPEG, PNG, PDF, DOCX, XLSX, `SQLite`. The CLI's
+     `--types` default is the same six, so the help text and a library scan
+     agree. `--types` still narrows the set exactly as before.
+  2. The window banner's format row reads `multi-format`; the effective list
+     stays visible under `Signatures` in the run configuration and in `lazare
+     signatures`.
+  3. Deleted-entry extension guessing does not use the full default set: DOCX
+     and XLSX share the ZIP local-file header, so the first match would name an
+     XLSX `.docx`. It uses the new `FileType::header_named()` (JPEG, PNG, PDF,
+     `SQLite`), which keeps the previous classic behaviour and adds only the
+     unambiguous `SQLite` magic.
+- **Rejected:** keeping the three classic formats as the library default while
+  only changing the CLI (a programmatic scan would disagree with the command
+  line); guessing ZIP types from the header (wrong for XLSX and DOCX, D-137);
+  listing all six in the banner (it would no longer fit the 58-column frame and
+  would duplicate the run configuration).
+- **Evidence:** the default run on `target/DeletedImage.raw` (261,628,416 B)
+  still produces the pinned digest `6b40d71666f165cc20e02d37d4d84671470243c985890cf1d245be6ec6316c64`:
+  254 files, 10,543,163 B, the same as an explicit
+  `--types jpeg,png,pdf,docx,xlsx,sqlite` run and as the pre-D-141 default, so
+  the Part O gate thresholds did not move. `bench/images/mixed_fat32.img` is
+  also unchanged (`0747b3fa0f81ef926188904dff71e1729211fd8b5d4170ee1066efc1bdd21b63`,
+  20 files) for no `--types`, the six-type explicit list and the old
+  three-type list. Tests: the defaults/all registry equality, the CLI default
+  set, the `header_named` exclusion, the banner assertions, a default scan
+  that carves every D-137 fixture with the right type, and an explicit
+  `--types` scan that still excludes them; the H-47 prefix oracle now names
+  its three classic corpus types instead of following the growing default.

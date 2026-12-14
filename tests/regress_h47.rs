@@ -31,6 +31,11 @@ use std::sync::OnceLock;
 const EXHAUSTIVE_HEAD: usize = 2048;
 const MUTATION_HEAD: usize = 8 * 1024;
 
+/// The H-47 corpus covers the classic analyzers; DOCX/XLSX/SQLite were added
+/// later (D-137) and are exercised by their own tests. Kept explicit so the
+/// default set can grow (D-141) without changing what this oracle pins.
+const H47_KINDS: [FileType; 3] = [FileType::Jpeg, FileType::Png, FileType::Pdf];
+
 struct CorpusSet {
     jpeg: Vec<(String, Vec<u8>)>,
     png: Vec<(String, Vec<u8>)>,
@@ -310,7 +315,7 @@ fn mutate(bytes: &mut Vec<u8>, rng: &mut Rng, files: &[(String, Vec<u8>)]) {
 
 #[test]
 fn every_final_prefix_verdict_is_stable_across_all_three_formats() {
-    for kind in FileType::defaults() {
+    for kind in H47_KINDS {
         for (tag, input) in exhaustive_inputs(kind) {
             check_every_prefix(kind, &format!("{kind:?}:{tag}"), &input);
         }
@@ -330,7 +335,7 @@ proptest! {
         fraction in 0u64..=1000,
         second in 0usize..4,
     ) {
-        let kind = FileType::defaults()[kind_index];
+        let kind = H47_KINDS[kind_index];
         let full = mutated_input(kind, seed);
         if !full.is_empty() {
             let primary = full.len().saturating_mul(fraction as usize) / 1000;
@@ -537,7 +542,7 @@ fn differential_mutate(base: &[u8], rng: &mut Rng) -> Vec<u8> {
 pub fn analysis_text(with_mutations: bool) -> String {
     let mut out = String::new();
     let mut all = Vec::new();
-    for kind in FileType::defaults() {
+    for kind in H47_KINDS {
         for (name, bytes) in files_for(kind) {
             let need = analyze_kind(kind, bytes, true);
             fmt_need(&mut out, kind, &format!("orig:{name}"), &need);

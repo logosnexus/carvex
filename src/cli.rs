@@ -35,12 +35,13 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 #[command(
     name = "lazare",
     version,
-    about = "Header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT, exFAT and NTFS awareness",
-    long_about = "Lazare recovers deleted JPEG, PNG and PDF files from raw disk images,\n\
-and on request (--types) Word DOCX, Excel XLSX and SQLite files.\n\
-It combines signature carving (header/footer) with structural validation and,\n\
-for FAT12/16/32, exFAT and NTFS, restricts scanning to unallocated clusters\n\
-reported by the filesystem allocation metadata (FAT, exFAT bitmap or $Bitmap).",
+    about = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT, exFAT and NTFS awareness",
+    long_about = "Lazare recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX and\n\
+SQLite files from raw disk images. All supported signatures are scanned by\n\
+default; --types narrows the set. It combines signature carving (header/footer)\n\
+with structural validation and, for FAT12/16/32, exFAT and NTFS, restricts\n\
+scanning to unallocated clusters reported by the filesystem allocation metadata\n\
+(FAT, exFAT bitmap or $Bitmap).",
     override_usage = "lazare [OPTIONS] <COMMAND>",
     styles = HELP_STYLES,
     disable_help_flag = true,
@@ -209,14 +210,14 @@ struct ScanArgs {
     /// Directory for the stdin spool file
     #[arg(help_heading = "Input", display_order = 160, long)]
     spool_dir: Option<PathBuf>,
-    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (the last three are opt-in)
+    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (default: all)
     #[arg(
         help_heading = "Detection",
         display_order = 200,
         short = 't',
         long = "types",
         value_delimiter = ',',
-        default_value = "jpeg,png,pdf"
+        default_value = "jpeg,png,pdf,docx,xlsx,sqlite"
     )]
     types: Vec<FileType>,
     /// Output directory for carved files (must be empty unless --force)
@@ -2013,6 +2014,19 @@ mod display_flag_tests {
     #[test]
     fn the_clap_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_default_scan_types_cover_every_registered_format() {
+        let cli = parse(&["lazare", "scan", "image.img", "-o", "out"]);
+        let Command::Scan(args) = cli.command else {
+            panic!("expected the scan subcommand");
+        };
+        let mut got = args.types;
+        got.sort_by_key(|kind| kind.label());
+        let mut want = FileType::all().to_vec();
+        want.sort_by_key(|kind| kind.label());
+        assert_eq!(got, want);
     }
 
     #[test]
