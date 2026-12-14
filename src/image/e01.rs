@@ -886,19 +886,25 @@ fn section_name(raw: &[u8]) -> String {
     String::from_utf8_lossy(name).trim().to_ascii_lowercase()
 }
 
+/// D-139: find every segment of the set that `path` belongs to.
+///
+/// EWF names its segments `.E01` to `.E99`, then `.EAA`, `.EAB` ... `.EZZ`,
+/// `.FAA` ... up to `.ZZZ` (libewf, `EnCase`, FTK Imager); a lower-case set
+/// (`.e01`, `.s01`) keeps its case. Before D-139 the two characters were read
+/// as a base-36 number, so `.E10` stood for segment 36 and a set of ten or
+/// more segments lost everything after `.E09`.
 fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .context("E01 image needs a three-character segment extension")?;
-    if ext.len() != 3 {
+    if ext.len() != 3 || !ext.is_ascii() {
         bail!(
             "E01 image '{}' needs an extension such as .E01",
             path.display()
         );
     }
-    let prefix = &ext[..1];
-    let number = base36_decode(&ext[1..])
+    let (base, number) = segment_number(path, ext)
         .with_context(|| format!("invalid EWF segment extension '.{ext}'"))?;
     if number == 0 {
         bail!("EWF segment numbers start at 01");
@@ -907,10 +913,10 @@ fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut n = number;
     loop {
-        let candidate = path.with_extension(format!("{prefix}{}", base36_encode(n)?));
-        if !candidate.is_file() {
+        let candidate = segment_extension(base, n).map(|e| path.with_extension(e));
+        let Some(candidate) = candidate.filter(|c| c.is_file()) else {
             break;
-        }
+        };
         paths.push(candidate);
         if n == 1 {
             break;
@@ -920,8 +926,7 @@ fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
     paths.reverse();
 
     let mut n = number + 1;
-    loop {
-        let candidate = path.with_extension(format!("{prefix}{}", base36_encode(n)?));
+    while let Some(candidate) = segment_extension(base, n).map(|e| path.with_extension(e)) {
         if !candidate.is_file() {
             break;
         }
@@ -931,36 +936,64 @@ fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn base36_decode(text: &str) -> Option<u32> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 2 {
+/// D-139: the set's first letter and the segment number of extension `ext`.
+///
+/// `E01`..`E99` are segments 1 to 99. A three-letter extension counts on from
+/// 100 at `?AA`, where `?` is the set's first letter; `FAA` follows `EZZ`, so
+/// the first letter is found as the nearest letter at or below the
+/// extension's first letter whose `?01` segment exists beside `path`.
+fn segment_number(path: &Path, ext: &str) -> Option<(u8, u32)> {
+    let [first, second, third] = <[u8; 3]>::try_from(ext.as_bytes()).ok()?;
+    if !first.is_ascii_alphabetic() {
         return None;
     }
-    let mut value = 0u32;
-    for b in bytes {
-        let digit = match b {
-            b'0'..=b'9' => u32::from(b - b'0'),
-            b'a'..=b'z' => u32::from(b - b'a') + 10,
-            b'A'..=b'Z' => u32::from(b - b'A') + 10,
-            _ => return None,
-        };
-        value = value.checked_mul(36)?.checked_add(digit)?;
+    if second.is_ascii_digit() && third.is_ascii_digit() {
+        return Some((
+            first,
+            u32::from(second - b'0') * 10 + u32::from(third - b'0'),
+        ));
     }
-    Some(value)
+    let letters = [first, second, third];
+    let upper = first.is_ascii_uppercase();
+    if !letters
+        .iter()
+        .all(|b| b.is_ascii_alphabetic() && b.is_ascii_uppercase() == upper)
+    {
+        return None;
+    }
+    let a = if upper { b'A' } else { b'a' };
+    let base = (a..=first)
+        .rev()
+        .find(|b| segment_extension(*b, 1).is_some_and(|e| path.with_extension(e).is_file()))
+        .unwrap_or(first);
+    let value =
+        100 + u32::from(first - base) * 26 * 26 + u32::from(second - a) * 26 + u32::from(third - a);
+    Some((base, value))
 }
 
-fn base36_encode(value: u32) -> Result<String> {
-    const DIGITS: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    if value > 35 * 36 + 35 {
-        bail!("EWF segment number {value} exceeds the two-character extension limit");
+/// D-139: extension of segment `n` in a set whose first letter is `base`, or
+/// `None` past `ZZZ` (`zzz`).
+fn segment_extension(base: u8, n: u32) -> Option<String> {
+    if n == 0 || !base.is_ascii_alphabetic() {
+        return None;
     }
-    let high = *DIGITS
-        .get((value / 36) as usize)
-        .context("EWF segment number digit out of range")?;
-    let low = *DIGITS
-        .get((value % 36) as usize)
-        .context("EWF segment number digit out of range")?;
-    Ok(format!("{}{}", high as char, low as char))
+    if n < 100 {
+        return Some(format!("{}{n:02}", base as char));
+    }
+    let a = if base.is_ascii_uppercase() {
+        b'A'
+    } else {
+        b'a'
+    };
+    let z = a + 25;
+    let rest = n - 100;
+    let third = a + u8::try_from(rest % 26).ok()?;
+    let second = a + u8::try_from((rest / 26) % 26).ok()?;
+    let first = base.checked_add(u8::try_from(rest / (26 * 26)).ok()?)?;
+    if first > z {
+        return None;
+    }
+    String::from_utf8(vec![first, second, third]).ok()
 }
 
 #[cfg(test)]
@@ -1052,6 +1085,46 @@ mod tests {
         // A 4 TB acquisition (131M chunks at 32 KiB) needs about 6 GiB.
         let four_tb = 4_000_000_000_000u64 / (32 * 1024);
         assert!(check_chunk_budget(four_tb, &limits_with(8 << 30)).is_ok());
+    }
+
+    #[test]
+    fn d139_segment_extensions_follow_the_ewf_naming() {
+        assert_eq!(segment_extension(b'E', 1).as_deref(), Some("E01"));
+        assert_eq!(segment_extension(b'E', 9).as_deref(), Some("E09"));
+        assert_eq!(segment_extension(b'E', 10).as_deref(), Some("E10"));
+        assert_eq!(segment_extension(b'E', 99).as_deref(), Some("E99"));
+        assert_eq!(segment_extension(b'E', 100).as_deref(), Some("EAA"));
+        assert_eq!(segment_extension(b'E', 101).as_deref(), Some("EAB"));
+        assert_eq!(segment_extension(b'E', 126).as_deref(), Some("EBA"));
+        assert_eq!(segment_extension(b'E', 775).as_deref(), Some("EZZ"));
+        assert_eq!(segment_extension(b'E', 776).as_deref(), Some("FAA"));
+        assert_eq!(segment_extension(b'E', 14_971).as_deref(), Some("ZZZ"));
+        assert_eq!(segment_extension(b'E', 14_972), None);
+        assert_eq!(segment_extension(b'e', 100).as_deref(), Some("eaa"));
+        assert_eq!(segment_extension(b's', 12).as_deref(), Some("s12"));
+        assert_eq!(segment_extension(b'E', 0), None);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)] // fixture setup in a test
+    fn d139_segment_numbers_round_trip_beside_a_first_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.E01");
+        std::fs::write(&path, b"x").unwrap();
+        for n in [1u32, 9, 10, 36, 99, 100, 101, 775, 776, 14_971] {
+            let ext = segment_extension(b'E', n).unwrap();
+            assert_eq!(
+                segment_number(&dir.path().join(format!("case.{ext}")), &ext),
+                Some((b'E', n)),
+                "{ext}"
+            );
+        }
+        assert_eq!(segment_number(&path, "E0A"), None);
+        assert_eq!(segment_number(&path, "EaA"), None);
+        assert_eq!(segment_number(&path, "101"), None);
+        // No `.?01` beside it: the extension's own letter starts the set.
+        let lone = dir.path().join("other.GAB");
+        assert_eq!(segment_number(&lone, "GAB"), Some((b'G', 101)));
     }
 
     #[test]
