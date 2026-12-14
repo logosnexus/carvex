@@ -290,6 +290,56 @@ fn a_session_that_stopped_at_the_candidate_limit_reproduces_that_limit() {
     );
 }
 
+/// D-135 (review bug 4): a session saved below its limit cannot answer a run
+/// with a lower limit.  A fresh run stops at that limit with
+/// `CANDIDATE_LIMIT`, so the resume must not quietly carve everything.
+#[test]
+fn a_resume_with_a_lower_candidate_limit_than_the_session_holds_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("card.session");
+    let image = image();
+    let saved = run(
+        &image,
+        &dir.path().join("saved"),
+        both(),
+        save_to(&session),
+        |o| o.max_candidates = 50,
+    )
+    .unwrap();
+    assert!(!codes(&saved).contains(&"CANDIDATE_LIMIT"));
+    let fresh = run(
+        &image,
+        &dir.path().join("fresh"),
+        both(),
+        SessionSpec::default(),
+        |o| o.max_candidates = 2,
+    )
+    .unwrap();
+    assert!(codes(&fresh).contains(&"CANDIDATE_LIMIT"));
+    let error = run(
+        &image,
+        &dir.path().join("resumed"),
+        both(),
+        resume_from(&session),
+        |o| o.max_candidates = 2,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("candidate limit of 2"),
+        "{error:#}"
+    );
+    // A limit at least as large as the saved list still resumes.
+    let resumed = run(
+        &image,
+        &dir.path().join("resumed-wide"),
+        both(),
+        resume_from(&session),
+        |o| o.max_candidates = 20,
+    )
+    .unwrap();
+    assert_eq!(files(&saved), files(&resumed));
+}
+
 #[test]
 fn a_session_for_another_image_or_other_discovery_settings_is_refused() {
     let dir = tempfile::tempdir().unwrap();
