@@ -43,7 +43,7 @@ terminal_size = "0.4"
 # D-136: the Windows device queries need `DeviceIoControl`, which is unsafe;
 # they live in their own crate so the lazare crate keeps `forbid(unsafe_code)`.
 [target.'cfg(windows)'.dependencies]
-lazare-winio = { path = "crates/winio" }
+lazare-winio = { version = "0.1.0", path = "crates/winio" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
