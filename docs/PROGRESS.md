@@ -4359,3 +4359,43 @@ Residual risk / next: no run against a real Windows disk or volume (only
         cross-compiled, plus unit tests against a simulated strict device);
         dist/ not rebuilt.
 ```
+
+### Opt-in DOCX, XLSX and SQLite — D-137 (2026-12-14)
+
+```text
+Task: extend lazare to Word DOCX, Excel XLSX and SQLite files (owner's request).
+Branch: feat-ooxml-sqlite, from fix-d134-review-and-windows-image (fd02d41).
+Change: src/signatures/zip.rs (ZIP walk, OOXML classification, CRC decode
+        check, central-directory repair), src/signatures/sqlite.rs (header,
+        page count, page-accounting decode walk); FileType gains Docx, Xlsx,
+        Sqlite plus FileType::defaults() and supports_fragment_join(); scan.rs
+        plausibility, window and B-06 exclusions, metadata pass tries every
+        selected type that shares a header; repair.rs arms; HTML groups;
+        report schema type enum; fuzz target office_sqlite; README, CLI help,
+        ARCHITECTURE, CHANGELOG.
+New tests: 27 (lib: zip 12, sqlite 7; tests/office_sqlite.rs 8: byte-identical
+        and verified carving of five real-writer fixtures, structure-only
+        claims, DOCX/XLSX separation, no interior-entry carves, truncated DOCX
+        repaired, truncated SQLite whole-page partial, default types unchanged,
+        H-47 prefix-verdict stability). Existing tests: only exhaustive
+        matches gained an arm and the H-47 corpus loops name the default types.
+Evidence: 87 MB raw image with ten real files (LibreOffice, python-docx,
+        openpyxl, SQLite rollback/WAL/auto-vacuum/incremental vacuum, 512 B and
+        64 KiB pages): all ten byte-identical and verified in 0.23 s; an
+        embedded stored PNG is nested-suppressed; a 90 % python-docx is
+        repaired (16 of 17 entries). The prefix test found and fixed one H-47
+        violation (a 100-byte SQLite prefix was rejected instead of asking for
+        page 1). Stress: 600 mutated copies in four images, no crash; DOCX/XLSX
+        verified or repaired 58/58 pass zipfile.testzip; SQLite verified 63/87
+        pass PRAGMA integrity_check (the rest differ only in row values, index
+        entries or key order).
+Gate: fmt; clippy -D warnings (Linux and x86_64-pc-windows-gnu, all targets);
+        size and argument limits; gate.sh GREEN; cargo test --all-features 605 passed,
+        0 failed, 10 ignored; rustdoc -D warnings; MSRV 1.85; G9 66 options /
+        615 tests; status green.
+Decision: D-137.
+Residual risk / next: no Office files written by Microsoft Office in the
+        fixtures; no real deleted-file image; a truncated LibreOffice or
+        openpyxl package (content types written last) scores 20 and cannot be
+        repaired; the new types are not part of the benchmark or golden sets.
+```
