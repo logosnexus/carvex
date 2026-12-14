@@ -309,6 +309,32 @@ fn detection_classifies_by_cluster_count_and_reads_free_space() {
     }
 }
 
+/// D-135 (review bug 1): the FAT width comes from the cluster count the boot
+/// sector declares.  A FAT16 volume truncated so that fewer than 4,085
+/// clusters remain in the image is still FAT16, and its 16-bit table is
+/// decoded as such.
+#[test]
+fn a_truncated_fat16_image_is_still_read_as_fat16() {
+    let mut volume = Volume::new(Width::Fat16);
+    let cluster = volume.cluster_size();
+    let (png, jpeg) = payloads(cluster);
+    volume.add_file(b"A       PNG", &png, None);
+    volume.add_file(b"B       JPG", &jpeg, None);
+    let used = (png.len().div_ceil(cluster) + jpeg.len().div_ceil(cluster)) as u64;
+    let kept_clusters = 3000usize;
+    let mut image = volume.image();
+    image.truncate((volume.data_start_sector() + kept_clusters * volume.spc) * BPS);
+    let info = detect(&image);
+    assert_eq!(info.kind, FsKind::Fat16, "declared 8,143 clusters: FAT16");
+    assert_eq!(info.total_clusters, kept_clusters as u64);
+    // Read as FAT12, the packed table would report garbage here.
+    assert_eq!(info.free_clusters, info.total_clusters - used);
+    assert!(info
+        .free_extents
+        .iter()
+        .all(|e| e.offset + e.len <= image.len() as u64));
+}
+
 #[test]
 fn deleted_files_in_the_fixed_root_and_in_subdirectories_are_recovered() {
     for width in [Width::Fat12, Width::Fat16] {

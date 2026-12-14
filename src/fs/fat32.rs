@@ -378,6 +378,41 @@ fn parse_geometry_legacy(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLa
         .context("FAT12/16: FAT area overflow")?;
     let root_sector = u64::from(reserved) + fat_sectors;
     let data_start_sector = root_sector + root_sectors;
+    if data_start_sector >= total_from_boot {
+        bail!("FAT12/16: data region starts beyond end of volume");
+    }
+    // D-135 (review bug 1): the FAT width is a property of the
+    // volume, so it is decided from the cluster count the boot sector
+    // declares, as Microsoft's rule says.  A truncated image keeps its FAT16
+    // table width; only the clusters that are actually present are read.
+    let declared_clusters = (total_from_boot - data_start_sector) / u64::from(spc);
+    if declared_clusters == 0 {
+        bail!("FAT12/16: volume has no data clusters");
+    }
+    let width = if declared_clusters < 4085 {
+        FatWidth::Fat12
+    } else if declared_clusters < 65525 {
+        FatWidth::Fat16
+    } else {
+        bail!("FAT12/16: {declared_clusters} clusters is too many for FAT16");
+    };
+    let table_bytes = |clusters: u64| {
+        let entries = clusters + 2;
+        match width {
+            FatWidth::Fat12 => (entries * 3).div_ceil(2),
+            _ => entries * 2,
+        }
+    };
+    let declared_bytes = table_bytes(declared_clusters);
+    if declared_bytes > fat_size * bps64 {
+        bail!(
+            "FAT12/16: FAT is too small ({} bytes, {declared_bytes} needed)",
+            fat_size * bps64
+        );
+    }
+    let cluster_size = bps64 * u64::from(spc);
+    // Only now clamp to the image: the extents and the FAT read cover the
+    // clusters that the image really holds.
     let available_sectors = max_len / bps64;
     let total_sectors = total_from_boot.min(available_sectors);
     if data_start_sector >= total_sectors {
@@ -387,25 +422,7 @@ fn parse_geometry_legacy(boot: &[u8], offset: u64, max_len: u64) -> Result<FatLa
     if total_clusters == 0 {
         bail!("FAT12/16: volume has no data clusters");
     }
-    let width = if total_clusters < 4085 {
-        FatWidth::Fat12
-    } else if total_clusters < 65525 {
-        FatWidth::Fat16
-    } else {
-        bail!("FAT12/16: {total_clusters} clusters is too many for FAT16");
-    };
-    let entries = total_clusters + 2;
-    let raw_bytes = match width {
-        FatWidth::Fat12 => (entries * 3).div_ceil(2),
-        _ => entries * 2,
-    };
-    if raw_bytes > fat_size * bps64 {
-        bail!(
-            "FAT12/16: FAT is too small ({} bytes, {raw_bytes} needed)",
-            fat_size * bps64
-        );
-    }
-    let cluster_size = bps64 * u64::from(spc);
+    let raw_bytes = table_bytes(total_clusters);
     let base = |sector: u64| {
         offset
             .checked_add(sector * bps64)
