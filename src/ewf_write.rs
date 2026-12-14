@@ -667,6 +667,16 @@ pub fn check_output_name(path: &std::path::Path) -> Result<()> {
             path.display()
         );
     }
+    // D-140: readers take an existing `.E02` beside it as segment 2 of the
+    // new image, which then fails to open (or, with matching geometry, reads
+    // another acquisition's data).
+    if let Some(second) = crate::image::existing_second_segment(path) {
+        bail!(
+            "'{}' already exists beside the output; E01 readers would take it as segment 2 \
+             of the new image. Move the old segments away or choose another name",
+            second.display()
+        );
+    }
     Ok(())
 }
 
@@ -775,6 +785,19 @@ mod tests {
         assert!(writer.finish(&[]).is_err(), "a short source is refused");
         assert!(check_output_name(std::path::Path::new("disk.raw")).is_err());
         assert!(check_output_name(std::path::Path::new("disk.e01")).is_ok());
+    }
+
+    #[test]
+    fn d140_output_beside_an_old_second_segment_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("case.E01");
+        assert!(check_output_name(&output).is_ok());
+        std::fs::write(dir.path().join("case.E02"), b"old").unwrap();
+        let error = check_output_name(&output).unwrap_err().to_string();
+        assert!(error.contains("case.E02"), "{error}");
+        let lower = dir.path().join("other.e01");
+        std::fs::write(dir.path().join("other.e02"), b"old").unwrap();
+        assert!(check_output_name(&lower).is_err());
     }
 
     fn region(offset: u64, len: u64) -> UnreadableRegion {
