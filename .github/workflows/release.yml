@@ -270,7 +270,9 @@ jobs:
         run: |
           set -euo pipefail
           PY=python3
-          command -v python3 >/dev/null 2>&1 || PY=python
+          if [ "${RUNNER_OS:-}" = "Windows" ] || ! command -v python3 >/dev/null 2>&1; then
+            PY=python
+          fi
           "$PY" scripts/package_release.py \
             --version "${{ needs.prepare.outputs.version }}" \
             --target "${{ matrix.target }}" \
