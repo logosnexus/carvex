@@ -481,9 +481,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
   `x86_64-pc-windows-msvc`, and both Apple targets), publishes them with
   `SHA256SUMS`, build-provenance attestations, `install.sh` and an amd64
-  `.deb`. A `workflow_dispatch` run with `publish=false` builds the same
-  artifacts without creating a release. Release binaries use fat LTO and
-  stripped symbols.
+  `.deb`. A `workflow_dispatch` run with `publish=false` builds the six
+  archives and the amd64 `.deb` without creating a release. Release binaries
+  use fat LTO and stripped symbols.
 - The static Linux archives use `mimalloc` on musl only. The 0.0.4 musl build
   failed X23 (2.452 s default vs 1.048 s single-thread, 2.34x) and R5
   (5.020 s); with `mimalloc` the same controls pass and X23 parallel carving
