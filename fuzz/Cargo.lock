@@ -101,6 +101,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "lazare-winio",
  "clap",
  "crc32fast",
  "ctrlc",
@@ -123,6 +124,13 @@ dependencies = [
  "lazare",
  "libfuzzer-sys",
  "tempfile",
+]
+
+[[package]]
+name = "lazare-winio"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
