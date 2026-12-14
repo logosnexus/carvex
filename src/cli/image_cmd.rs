@@ -3,7 +3,8 @@
 //! read (D-132). The copy itself lives in [`crate::imaging`]; this module
 //! parses the options, opens the source and reports.
 
-use crate::imaging::{self, ImageMap, ImageOutcome, ImageSpec};
+use crate::ewf_write::{EwfCompression, EwfMetadata};
+use crate::imaging::{self, ImageMap, ImageOutcome, ImageSpec, OutputFormat};
 use crate::io::{
     open_image_with_read_retries, ContainerLimits, InputFormat, OnReadError, OpenOptions,
     VhdSectorBitmap, DEFAULT_MAX_CONTAINER_SECTIONS,
@@ -14,6 +15,17 @@ use crate::util::{human_size, parse_size};
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
+
+/// The container `carvex image` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum OutputFormatArg {
+    /// `e01` when the output is named *.E01, otherwise `raw`.
+    Auto,
+    /// One raw file, byte for byte.
+    Raw,
+    /// One EWF-E01 segment file with MD5 (D-138).
+    E01,
+}
 
 /// What `carvex image` does with a range the source cannot return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -26,7 +38,7 @@ pub(super) enum ReadErrorPolicy {
 
 #[derive(Parser)]
 #[command(
-    override_usage = "carvex image <SOURCE> -o <FILE> [OPTIONS]",
+    override_usage = "carvex image <SOURCE> -o <FILE> [--output-format raw|e01] [OPTIONS]",
     disable_help_flag = true,
     after_help = "NOTE: this is one pass with a sector retry, not a data-recovery tool. A range \
 that stays unreadable is written as zeroes and listed in the map; for a failing disk use a \
@@ -36,6 +48,7 @@ written), 130 after a second interrupt (a third ends the process at once and can
 *.tmp* file), 1 error.\n\n\
 Examples:\n  \
 carvex image /dev/sdb -o disk.raw --map disk.map.json\n  \
+carvex image /dev/sdb -o disk.E01 --case-number 2026-17 --examiner \"J. Doe\"\n  \
 carvex image evidence.E01 -o evidence.raw --sparse"
 )]
 pub(super) struct ImageArgs {
@@ -72,7 +85,7 @@ pub(super) struct ImageArgs {
     /// Maximum sections in one container segment (0 = unlimited)
     #[arg(help_heading = "Input", display_order = 200, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
     max_container_sections: usize,
-    /// Raw image to write (never replaced without --force)
+    /// Image to write (never replaced without --force)
     #[arg(
         help_heading = "Output",
         display_order = 300,
@@ -110,6 +123,30 @@ pub(super) struct ImageArgs {
     /// Print the map as JSON on stdout
     #[arg(help_heading = "Output", display_order = 360, long)]
     json: bool,
+    /// Container to write: auto (e01 for *.E01), raw or e01
+    #[arg(help_heading = "Output", display_order = 305, long, value_enum, default_value_t = OutputFormatArg::Auto)]
+    output_format: OutputFormatArg,
+    /// E01 chunk compression: none, fast (default) or best
+    #[arg(help_heading = "E01", display_order = 370, long, value_enum)]
+    compression: Option<EwfCompression>,
+    /// E01 case number
+    #[arg(help_heading = "E01", display_order = 380, long, value_name = "TEXT")]
+    case_number: Option<String>,
+    /// E01 evidence number
+    #[arg(help_heading = "E01", display_order = 390, long, value_name = "TEXT")]
+    evidence_number: Option<String>,
+    /// E01 description of the evidence
+    #[arg(help_heading = "E01", display_order = 400, long, value_name = "TEXT")]
+    description: Option<String>,
+    /// E01 examiner name
+    #[arg(help_heading = "E01", display_order = 410, long, value_name = "TEXT")]
+    examiner: Option<String>,
+    /// E01 notes
+    #[arg(help_heading = "E01", display_order = 420, long, value_name = "TEXT")]
+    notes: Option<String>,
+    /// Do not print the logo, tagline and disclaimer
+    #[arg(help_heading = "Display", display_order = 450, long)]
+    pub(super) no_banner: bool,
 }
 
 fn parse_chunk_size(text: &str) -> Result<usize, String> {
@@ -126,6 +163,51 @@ fn parse_chunk_size(text: &str) -> Result<usize, String> {
         })
 }
 
+/// The container to write, from `--output-format` and the output name. The
+/// E01 options are refused for a raw image so they are never silently lost.
+fn output_format(args: &ImageArgs) -> Result<OutputFormat> {
+    let named_e01 = args
+        .output
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("e01"));
+    let e01 = match args.output_format {
+        OutputFormatArg::Auto => named_e01,
+        OutputFormatArg::Raw => false,
+        OutputFormatArg::E01 => true,
+    };
+    let fields = [
+        ("--compression", args.compression.is_some()),
+        ("--case-number", args.case_number.is_some()),
+        ("--evidence-number", args.evidence_number.is_some()),
+        ("--description", args.description.is_some()),
+        ("--examiner", args.examiner.is_some()),
+        ("--notes", args.notes.is_some()),
+    ];
+    if !e01 {
+        if let Some((flag, _)) = fields.iter().find(|(_, set)| *set) {
+            anyhow::bail!(
+                "{flag} applies to an E01 image; name the output *.E01 or add --output-format e01"
+            );
+        }
+        return Ok(OutputFormat::Raw);
+    }
+    let metadata = EwfMetadata {
+        case_number: args.case_number.clone().unwrap_or_default(),
+        evidence_number: args.evidence_number.clone().unwrap_or_default(),
+        description: args.description.clone().unwrap_or_default(),
+        examiner: args.examiner.clone().unwrap_or_default(),
+        notes: args.notes.clone().unwrap_or_default(),
+    };
+    metadata.validate()?;
+    crate::ewf_write::check_output_name(&args.output)?;
+    anyhow::ensure!(!args.sparse, "--sparse applies to a raw image only");
+    Ok(OutputFormat::E01 {
+        compression: args.compression.unwrap_or(EwfCompression::Fast),
+        metadata,
+    })
+}
+
 /// Exit status of an interrupted copy: 130 after a second signal, else 4.
 fn interrupted_status(interrupt: &Interrupt) -> i32 {
     if interrupt.forced() {
@@ -137,6 +219,8 @@ fn interrupted_status(interrupt: &Interrupt) -> i32 {
 
 /// Run `carvex image`.
 pub(super) fn image(args: ImageArgs) -> Result<i32> {
+    ui::banner();
+    let format = output_format(&args)?;
     let interrupt = scan::install_interrupt_handler()?;
     if let Some(map) = &args.map {
         imaging::check_map_path(map, args.force)?;
@@ -161,21 +245,38 @@ pub(super) fn image(args: ImageArgs) -> Result<i32> {
         imaging::refuse_same_file(std::slice::from_ref(&args.output), map, "image")?;
     }
     ui::info(format_args!(
-        "Imaging {} ({}, {}) to {}",
+        "Imaging {} ({}, {}) to {}{}",
         args.source.display(),
         source.format.as_str(),
         human_size(source.len),
-        args.output.display()
+        args.output.display(),
+        match &format {
+            OutputFormat::Raw => String::new(),
+            OutputFormat::E01 { compression, .. } => {
+                format!(" as E01 ({} compression)", compression.as_str())
+            }
+        }
     ));
+    if let OutputFormat::E01 { .. } = format {
+        let media = crate::ewf_write::media_len(source.len);
+        if media != source.len {
+            ui::warn(format_args!(
+                "warning[IMAGE_E01_PADDED]: the source is {} bytes, not whole 512-byte sectors; \
+                 the E01 holds it padded with {} zero byte(s), and the hashes cover the padding",
+                source.len,
+                media - source.len
+            ));
+        }
+    }
 
-    let outcome = copy_with_status(&args, &source, &interrupt)?;
+    let outcome = copy_with_status(&args, &source, &format, &interrupt)?;
     if outcome.interrupted {
         ui::warn(format_args!(
             "interrupted; no image was written (a partial copy is never published)"
         ));
         return Ok(interrupted_status(&interrupt));
     }
-    report(&args, source.format.as_str(), source.len, &outcome)
+    report(&args, source.format.as_str(), source.len, &format, &outcome)
 }
 
 /// Open the source; `None` means a stop request ended the open.
@@ -206,6 +307,7 @@ fn open_source(args: &ImageArgs, interrupt: &Interrupt) -> Result<Option<crate::
 fn copy_with_status(
     args: &ImageArgs,
     source: &crate::io::OpenedImage,
+    format: &OutputFormat,
     interrupt: &Interrupt,
 ) -> Result<ImageOutcome> {
     let status = ui::status(ui::PhaseSpec {
@@ -217,22 +319,35 @@ fn copy_with_status(
     let progress = |done: u64, unreadable: u64| {
         status.update_status(done, unreadable.div_ceil(512));
     };
-    imaging::image_to_file(&ImageSpec {
-        source: source.source.as_ref(),
-        regions: &source.unreadable_regions,
-        len: source.len,
-        output: &args.output,
-        force: args.force,
-        sparse: args.sparse,
-        chunk_size: args.chunk_size,
-        max_regions: imaging::MAX_REGIONS,
-        interrupt: Some(interrupt),
-        progress: Some(&progress),
-    })
+    imaging::image_to_file_as(
+        &ImageSpec {
+            source: source.source.as_ref(),
+            regions: &source.unreadable_regions,
+            len: source.len,
+            output: &args.output,
+            force: args.force,
+            sparse: args.sparse,
+            chunk_size: args.chunk_size,
+            max_regions: imaging::MAX_REGIONS,
+            interrupt: Some(interrupt),
+            progress: Some(&progress),
+        },
+        format,
+    )
 }
 
 /// Write the map, print the summary, and choose the exit status.
-fn report(args: &ImageArgs, format: &str, len: u64, outcome: &ImageOutcome) -> Result<i32> {
+fn report(
+    args: &ImageArgs,
+    format: &str,
+    len: u64,
+    output_format: &OutputFormat,
+    outcome: &ImageOutcome,
+) -> Result<i32> {
+    let md5 = outcome
+        .e01
+        .as_ref()
+        .map(|summary| crate::util::hex(&summary.md5));
     let unreadable_bytes = outcome.unreadable_bytes();
     let complete = outcome.unreadable.is_empty();
     let source = args.source.display().to_string();
@@ -244,9 +359,12 @@ fn report(args: &ImageArgs, format: &str, len: u64, outcome: &ImageOutcome) -> R
         source: &source,
         source_format: format,
         size: len,
+        output_format: output_format.as_str(),
+        image_size: outcome.bytes,
         output: &output,
         sparse: args.sparse,
         sha256: &outcome.sha256,
+        md5: md5.as_deref(),
         complete,
         unreadable_bytes,
         unreadable_regions: &outcome.unreadable,
@@ -282,8 +400,22 @@ fn summarize(args: &ImageArgs, map: &ImageMap<'_>, outcome: &ImageOutcome) {
             format!("{} ({} bytes)", human_size(map.size), map.size),
         ),
         ("SHA-256".to_string(), outcome.sha256.clone()),
-        ("Elapsed".to_string(), format!("{secs:.1} s ({rate}/s)")),
     ];
+    if let Some(summary) = &outcome.e01 {
+        rows.insert(
+            1,
+            (
+                "Format".to_string(),
+                format!(
+                    "E01, one segment, {} chunk(s), {} on disk",
+                    summary.chunks,
+                    human_size(summary.file_len)
+                ),
+            ),
+        );
+        rows.push(("MD5".to_string(), crate::util::hex(&summary.md5)));
+    }
+    rows.extend([("Elapsed".to_string(), format!("{secs:.1} s ({rate}/s)"))]);
     if let Some(path) = &args.map {
         rows.push(("Map".to_string(), path.display().to_string()));
     }

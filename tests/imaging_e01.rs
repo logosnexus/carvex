@@ -1,0 +1,482 @@
+//! D-138: `carvex image` writes an EWF-E01 image.
+//!
+//! The written files are checked three ways: an independent walk of the
+//! section chain written here from the published EWF specification (every
+//! descriptor, table and checksum), a conversion back to raw with carvex's
+//! own E01 reader, and a scan of the E01 that must find what the raw scan
+//! finds.
+
+mod common;
+
+use carvex::util::sha256_hex;
+use flate2::read::ZlibDecoder;
+use md5::{Digest, Md5};
+use serde_json::Value;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_carvex")
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(bin())
+        .args(args)
+        .arg("--no-color")
+        .output()
+        .expect("run carvex")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn path(p: &Path) -> &str {
+    p.to_str().expect("utf-8 path")
+}
+
+fn pattern(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|i| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            // Some runs of zeroes, so compression has something to do.
+            if (i / 4096) % 5 == 0 {
+                0
+            } else {
+                u8::try_from((state >> 33) & 0xFF).unwrap()
+            }
+        })
+        .collect()
+}
+
+fn md5_hex(data: &[u8]) -> String {
+    carvex::util::hex(&Md5::digest(data))
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in data {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn u32_at(buf: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+}
+
+fn u64_at(buf: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
+}
+
+fn inflate(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    ZlibDecoder::new(data).read_to_end(&mut out).unwrap();
+    out
+}
+
+/// What an independent walk of an E01 finds.
+#[derive(Default)]
+struct Walk {
+    sections: Vec<String>,
+    media: Vec<u8>,
+    md5: String,
+    header2: String,
+    header: String,
+    errors: Vec<(u32, u32)>,
+    compressed: usize,
+    stored: usize,
+}
+
+/// Walk every section of a single-segment E01 by the specification, check
+/// every checksum, and decode the media from the tables.
+fn walk(file: &[u8]) -> Walk {
+    assert_eq!(&file[..13], b"EVF\x09\x0d\x0a\xff\x00\x01\x01\x00\x00\x00");
+    let mut walk = Walk::default();
+    let mut pos = 13usize;
+    let mut sectors_start = 0usize;
+    let mut last_table: Vec<u8> = Vec::new();
+    let mut volume: Vec<u8> = Vec::new();
+    loop {
+        let d = &file[pos..pos + 76];
+        assert_eq!(u32_at(d, 72), adler32(&d[..72]), "descriptor at {pos}");
+        let name = String::from_utf8_lossy(&d[..16])
+            .trim_end_matches('\0')
+            .to_string();
+        let next = usize::try_from(u64_at(d, 16)).unwrap();
+        let size = usize::try_from(u64_at(d, 24)).unwrap();
+        walk.sections.push(name.clone());
+        let data = if size >= 76 {
+            &file[pos + 76..pos + size]
+        } else {
+            &[][..]
+        };
+        match name.as_str() {
+            "header2" => {
+                let raw = inflate(data);
+                assert_eq!(&raw[..2], b"\xff\xfe");
+                let units: Vec<u16> = raw[2..]
+                    .chunks(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect();
+                walk.header2 = String::from_utf16(&units).unwrap();
+            }
+            "header" => walk.header = String::from_utf8(inflate(data)).unwrap(),
+            "volume" | "data" => {
+                assert_eq!(data.len(), 1052);
+                assert_eq!(u32_at(data, 1048), adler32(&data[..1048]));
+                if volume.is_empty() {
+                    volume = data.to_vec();
+                } else {
+                    assert_eq!(data, volume.as_slice(), "data mirrors volume");
+                }
+            }
+            "sectors" => sectors_start = pos + 76,
+            "table" | "table2" => {
+                let count = u32_at(data, 0) as usize;
+                assert_eq!(u32_at(data, 20), adler32(&data[..20]));
+                let entries = &data[24..24 + 4 * count];
+                assert_eq!(u32_at(data, 24 + 4 * count), adler32(entries));
+                assert_eq!(data.len(), 24 + 4 * count + 4);
+                if name == "table" {
+                    let base = usize::try_from(u64_at(data, 8)).unwrap();
+                    assert_eq!(base, sectors_start);
+                    for i in 0..count {
+                        let raw = u32_at(entries, 4 * i);
+                        let start = base + (raw & 0x7fff_ffff) as usize;
+                        let end = if i + 1 < count {
+                            base + (u32_at(entries, 4 * i + 4) & 0x7fff_ffff) as usize
+                        } else {
+                            pos
+                        };
+                        let blob = &file[start..end];
+                        if raw & 0x8000_0000 != 0 {
+                            walk.media.extend_from_slice(&inflate(blob));
+                            walk.compressed += 1;
+                        } else {
+                            let (payload, check) = blob.split_at(blob.len() - 4);
+                            assert_eq!(u32_at(check, 0), adler32(payload));
+                            walk.media.extend_from_slice(payload);
+                            walk.stored += 1;
+                        }
+                    }
+                    last_table = data.to_vec();
+                } else {
+                    assert_eq!(data, last_table.as_slice(), "table2 mirrors table");
+                }
+            }
+            "error2" => {
+                let n = u32_at(data, 0) as usize;
+                assert_eq!(u32_at(data, 516), adler32(&data[..516]));
+                let entries = &data[520..520 + 8 * n];
+                assert_eq!(u32_at(data, 520 + 8 * n), adler32(entries));
+                walk.errors = (0..n)
+                    .map(|i| (u32_at(entries, 8 * i), u32_at(entries, 8 * i + 4)))
+                    .collect();
+            }
+            "hash" => {
+                assert_eq!(data.len(), 36);
+                assert_eq!(u32_at(data, 32), adler32(&data[..32]));
+                walk.md5 = carvex::util::hex(&data[..16]);
+            }
+            "done" => {
+                assert_eq!(next, pos, "done points at itself");
+                assert_eq!(pos + 76, file.len(), "done is last");
+                break;
+            }
+            other => panic!("unexpected section {other}"),
+        }
+        assert_eq!(next, pos + size, "{name} at {pos}");
+        pos = next;
+    }
+    let chunks = u32_at(&volume, 4) as usize;
+    assert_eq!(u32_at(&volume, 8), 64, "sectors per chunk");
+    assert_eq!(u32_at(&volume, 12), 512, "bytes per sector");
+    let sectors = usize::try_from(u64_at(&volume, 16)).unwrap();
+    assert_eq!(walk.media.len(), sectors * 512);
+    assert_eq!(chunks, walk.compressed + walk.stored);
+    assert_eq!(md5_hex(&walk.media), walk.md5, "hash section");
+    walk
+}
+
+fn map_of(p: &Path) -> Value {
+    serde_json::from_slice(&fs::read(p).unwrap()).unwrap()
+}
+
+#[test]
+fn a_raw_source_becomes_an_e01_that_reads_back_with_its_hashes_and_case_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.raw");
+    // Not a whole number of sectors: the E01 pads it and says so.
+    let data = pattern(300_001, 3);
+    fs::write(&source, &data).unwrap();
+    let e01 = dir.path().join("out/evidence.E01");
+    let map = dir.path().join("evidence.map.json");
+    let o = run(&[
+        "image",
+        path(&source),
+        "-o",
+        path(&e01),
+        "--map",
+        path(&map),
+        "--chunk-size",
+        "64K",
+        "--case-number",
+        "2026-17",
+        "--evidence-number",
+        "HDD-1",
+        "--examiner",
+        "Nguyễn Văn A",
+        "--description",
+        "laptop disk",
+        "--notes",
+        "seized 14/12",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let stderr = text(&o.stderr);
+    assert!(stderr.contains("IMAGE_E01_PADDED"), "{stderr}");
+    assert!(stderr.contains("as E01 (fast compression)"), "{stderr}");
+
+    let mut padded = data.clone();
+    padded.resize(300_032, 0);
+    let walk = walk(&fs::read(&e01).unwrap());
+    assert_eq!(
+        walk.sections,
+        [
+            "header2", "header2", "header", "volume", "sectors", "table", "table2", "data", "hash",
+            "done"
+        ]
+    );
+    assert_eq!(walk.media, padded);
+    assert!(walk.compressed > 0, "zero runs are compressed");
+    assert!(walk.header2.contains("Nguyễn Văn A"), "{}", walk.header2);
+    assert!(walk.header2.contains("2026-17\tHDD-1"), "{}", walk.header2);
+    assert!(walk.header.contains("Nguy?n V?n A"), "{}", walk.header);
+    assert!(walk.header.contains("\tf\r\n"), "{}", walk.header);
+    assert!(walk.errors.is_empty());
+
+    let doc = map_of(&map);
+    assert_eq!(doc["output_format"], "e01");
+    assert_eq!(doc["size"], 300_001);
+    assert_eq!(doc["image_size"], 300_032);
+    assert_eq!(doc["sha256"], sha256_hex(&padded));
+    assert_eq!(doc["md5"], md5_hex(&padded));
+    assert_eq!(doc["complete"], true);
+
+    // carvex reads its own E01 back to the same bytes.
+    let back = dir.path().join("back.raw");
+    let o = run(&["image", path(&e01), "-o", path(&back)]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(fs::read(&back).unwrap(), padded);
+    let names: Vec<String> = fs::read_dir(dir.path().join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["evidence.E01"], "no temporary file is left");
+}
+
+#[test]
+fn every_compression_level_round_trips() {
+    let data = pattern(256 * 1024, 9);
+    let mut sizes = Vec::new();
+    for level in ["none", "fast", "best"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.raw");
+        fs::write(&source, &data).unwrap();
+        let e01 = dir.path().join("x.e01");
+        let o = run(&[
+            "image",
+            path(&source),
+            "-o",
+            path(&e01),
+            "--compression",
+            level,
+        ]);
+        assert_eq!(o.status.code(), Some(0), "{level}: {}", text(&o.stderr));
+        let file = fs::read(&e01).unwrap();
+        let walk = walk(&file);
+        assert_eq!(walk.media, data, "{level}");
+        if level == "none" {
+            assert_eq!(walk.compressed, 0);
+            assert!(walk.header.contains("\tn\r\n"));
+        }
+        sizes.push(file.len());
+    }
+    assert!(sizes[1] < sizes[0] && sizes[2] <= sizes[1], "{sizes:?}");
+}
+
+#[test]
+fn a_large_source_is_split_into_several_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("big.raw");
+    // 16 375 chunks fill one table; three more need a second group.
+    let len = (16_375 + 3) * 32 * 1024u64;
+    let file = fs::File::create(&source).unwrap();
+    file.set_len(len).unwrap();
+    drop(file);
+    let e01 = dir.path().join("big.E01");
+    let o = run(&["image", path(&source), "-o", path(&e01)]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let walk = walk(&fs::read(&e01).unwrap());
+    let tables = walk.sections.iter().filter(|s| *s == "table").count();
+    assert_eq!(tables, 2, "{:?}", walk.sections);
+    assert_eq!(walk.media.len() as u64, len);
+    assert!(walk.media.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn unreadable_source_ranges_are_listed_in_error2() {
+    // A source E01 whose chunk 2 fails its checksum: the copy zero-fills that
+    // chunk, exits 3 and the new E01 lists its sectors.
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.raw");
+    let data = pattern(6 * 32 * 1024, 5);
+    fs::write(&first, &data).unwrap();
+    let good = dir.path().join("good.E01");
+    let o = run(&[
+        "image",
+        path(&first),
+        "-o",
+        path(&good),
+        "--compression",
+        "none",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let mut file = fs::read(&good).unwrap();
+    // Chunk 2 is stored: find its bytes and damage one.
+    let needle = &data[2 * 32 * 1024..2 * 32 * 1024 + 64];
+    let at = file.windows(64).position(|w| w == needle).unwrap();
+    file[at + 100] ^= 0xFF;
+    let bad = dir.path().join("bad.E01");
+    fs::write(&bad, &file).unwrap();
+
+    let copy = dir.path().join("copy.E01");
+    let map = dir.path().join("copy.map.json");
+    let o = run(&["image", path(&bad), "-o", path(&copy), "--map", path(&map)]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
+    let walk = walk(&fs::read(&copy).unwrap());
+    assert_eq!(walk.errors, [(128, 64)], "chunk 2 is sectors 128..192");
+    let mut expected = data.clone();
+    expected[2 * 32 * 1024..3 * 32 * 1024].fill(0);
+    assert_eq!(walk.media, expected);
+    let doc = map_of(&map);
+    assert_eq!(doc["complete"], false);
+    assert_eq!(doc["md5"], md5_hex(&expected));
+}
+
+#[test]
+fn the_format_follows_the_name_and_e01_options_need_an_e01() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("s.raw");
+    let data = pattern(8192, 1);
+    fs::write(&source, &data).unwrap();
+
+    // --output-format raw keeps a raw copy even under an .E01 name.
+    let named = dir.path().join("raw.E01");
+    let o = run(&[
+        "image",
+        path(&source),
+        "-o",
+        path(&named),
+        "--output-format",
+        "raw",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(fs::read(&named).unwrap(), data);
+
+    let refused: [(&[&str], &str); 5] = [
+        (
+            &["-o", "a.raw", "--case-number", "1"],
+            "--case-number applies to an E01",
+        ),
+        (
+            &["-o", "a.raw", "--compression", "best"],
+            "--compression applies",
+        ),
+        (
+            &["-o", "a.E01", "--sparse"],
+            "--sparse applies to a raw image only",
+        ),
+        (
+            &["-o", "a.img", "--output-format", "e01"],
+            "must be named *.E01",
+        ),
+        (
+            &["-o", "a.E01", "--notes", "two\nlines"],
+            "tab or a line break",
+        ),
+    ];
+    for (extra, message) in refused {
+        let mut args = vec!["image", path(&source)];
+        let fixed: Vec<String> = extra
+            .iter()
+            .map(|a| {
+                if a.starts_with("a.") {
+                    dir.path().join(a).to_str().unwrap().to_string()
+                } else {
+                    (*a).to_string()
+                }
+            })
+            .collect();
+        args.extend(fixed.iter().map(String::as_str));
+        let o = run(&args);
+        assert_eq!(o.status.code(), Some(1), "{extra:?}: {}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains(message),
+            "{extra:?}: {}",
+            text(&o.stderr)
+        );
+    }
+    let mut left: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["raw.E01", "s.raw"], "a refused run writes nothing");
+}
+
+#[test]
+fn a_scan_of_the_e01_finds_what_the_raw_scan_finds() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("mixed.raw");
+    fs::write(&source, common::mixed_raw_image()).unwrap();
+    let e01 = dir.path().join("mixed.E01");
+    let o = run(&["image", path(&source), "-o", path(&e01)]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let mut found = Vec::new();
+    for (image, out) in [(&source, "raw_out"), (&e01, "e01_out")] {
+        let report_path = dir.path().join(format!("{out}.json"));
+        let out = dir.path().join(out);
+        let o = run(&[
+            "scan",
+            path(image),
+            "-o",
+            path(&out),
+            "--mode",
+            "raw",
+            "--no-fs",
+            "--min-size",
+            "1",
+            "--json-report",
+            path(&report_path),
+        ]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+        let mut hashes: Vec<String> = report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["sha256"].as_str().unwrap().to_string())
+            .collect();
+        hashes.sort();
+        found.push(hashes);
+    }
+    assert_eq!(found[0].len(), 3);
+    assert_eq!(found[0], found[1]);
+}

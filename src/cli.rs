@@ -164,6 +164,9 @@ struct InfoArgs {
     /// Print machine-readable JSON
     #[arg(help_heading = "Output", display_order = 300, long)]
     json: bool,
+    /// Do not print the logo, tagline and disclaimer
+    #[arg(help_heading = "Display", display_order = 450, long)]
+    no_banner: bool,
 }
 
 #[derive(Parser)]
@@ -530,7 +533,8 @@ fn parse_cli() -> Cli {
 }
 
 /// Display settings for this run: the global options plus, for `scan`, the
-/// verbosity, banner, JSON and log-file options.
+/// verbosity, banner, JSON and log-file options, and for `info` and `image`
+/// the banner option (D-138).
 fn ui_config(cli: &Cli) -> ui::Config {
     let mut config = ui::Config {
         color: cli.display.color,
@@ -545,6 +549,11 @@ fn ui_config(cli: &Cli) -> ui::Config {
         config.json = args.json;
         config.log_file = args.log_file.clone();
         config.verbosity = ui::Verbosity::from_flags(args.quiet, args.verbose, cli.display.debug);
+    }
+    match &cli.command {
+        Command::Info(args) => config.no_banner = args.no_banner,
+        Command::Image(args) => config.no_banner = args.no_banner,
+        Command::Scan(_) | Command::Signatures => {}
     }
     config
 }
@@ -623,6 +632,7 @@ fn print_info(
 }
 
 fn info(args: InfoArgs) -> Result<i32> {
+    ui::banner();
     let options = OpenOptions {
         allow_external_extents: args.allow_external_extents,
         on_read_error: args.on_read_error,
@@ -2065,10 +2075,15 @@ mod display_flag_tests {
     }
 
     #[test]
-    fn the_banner_and_json_options_only_exist_for_scan() {
-        let config = ui_config(&parse(&["carvex", "info", "disk.img"]));
-        assert!(config.no_banner, "info never shows the banner");
-        assert!(!config.json);
+    fn info_image_and_scan_show_the_banner_and_take_no_banner() {
+        let info = ui_config(&parse(&["carvex", "info", "disk.img"]));
+        assert!(!info.no_banner, "info shows the banner like scan");
+        assert!(
+            !info.json,
+            "info --json prints its own document, not NDJSON"
+        );
+        let info = ui_config(&parse(&["carvex", "info", "disk.img", "--no-banner"]));
+        assert!(info.no_banner);
         let scan = ui_config(&parse(&[
             "carvex",
             "scan",
@@ -2082,6 +2097,22 @@ mod display_flag_tests {
         ]));
         assert!(scan.json && scan.no_banner);
         assert_eq!(scan.log_file, Some(PathBuf::from("run.log")));
-        assert!(Cli::try_parse_from(["carvex", "info", "disk.img", "--no-banner"]).is_err());
+        let image = ui_config(&parse(&["carvex", "image", "disk.img", "-o", "disk.raw"]));
+        assert!(!image.no_banner, "image shows the banner like scan");
+        assert!(
+            !image.json,
+            "image --json prints the map, not NDJSON findings"
+        );
+        let image = ui_config(&parse(&[
+            "carvex",
+            "image",
+            "disk.img",
+            "-o",
+            "disk.raw",
+            "--no-banner",
+        ]));
+        assert!(image.no_banner);
+        let signatures = ui_config(&parse(&["carvex", "signatures"]));
+        assert!(signatures.no_banner, "the signature list stays plain");
     }
 }

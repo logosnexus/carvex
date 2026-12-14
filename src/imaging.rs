@@ -11,6 +11,7 @@
 //! pass and no resume of an interrupted copy; a second try is a new copy. The
 //! only retry is the reader's own per-sector retry (`--retries`).
 
+use crate::ewf_write::{self, EwfCompression, EwfMetadata, EwfSpec, EwfSummary, EwfWriter};
 use crate::image::{RegionLog, UnreadableRegion};
 use crate::io::{read_exact_at, ImageSource};
 use crate::scan::Interrupt;
@@ -18,7 +19,7 @@ use crate::util::{create_private_temp, hex};
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,30 @@ pub struct ImageSpec<'a> {
     pub progress: Option<&'a dyn Fn(u64, u64)>,
 }
 
+/// The container written by [`image_to_file_as`] (D-138).
+#[derive(Debug, Clone)]
+pub enum OutputFormat {
+    /// One raw file, byte for byte.
+    Raw,
+    /// One EWF-E01 segment file (see [`crate::ewf_write`]).
+    E01 {
+        /// Chunk compression.
+        compression: EwfCompression,
+        /// Case fields for the `header2` and `header` sections.
+        metadata: EwfMetadata,
+    },
+}
+
+impl OutputFormat {
+    /// The name used in the map and on the command line.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::E01 { .. } => "e01",
+        }
+    }
+}
+
 /// The result of one copy.
 #[derive(Debug)]
 pub struct ImageOutcome {
@@ -77,6 +102,8 @@ pub struct ImageOutcome {
     pub interrupted: bool,
     /// Wall-clock time of the copy.
     pub elapsed: Duration,
+    /// What the E01 writer reports (D-138); `None` for a raw image.
+    pub e01: Option<EwfSummary>,
 }
 
 impl ImageOutcome {
@@ -99,14 +126,22 @@ pub struct ImageMap<'a> {
     pub source: &'a str,
     /// Container format of the source.
     pub source_format: &'a str,
-    /// Length of the source and of the image.
+    /// Length of the source.
     pub size: u64,
+    /// Container written: `raw` or `e01` (D-138).
+    pub output_format: &'a str,
+    /// Bytes of media the image holds: `size`, or for an E01 `size` rounded
+    /// up to a 512-byte sector. `sha256` (and `md5`) are of these bytes.
+    pub image_size: u64,
     /// The image path.
     pub output: &'a str,
     /// The image was written with holes for all-zero blocks.
     pub sparse: bool,
     /// SHA-256 of the image.
     pub sha256: &'a str,
+    /// MD5 of the media, as stored in an E01's `hash` section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub md5: Option<&'a str>,
     /// No range was unreadable.
     pub complete: bool,
     /// Total unreadable bytes.
@@ -201,26 +236,38 @@ fn snapshot(log: &RegionLog) -> Vec<UnreadableRegion> {
         .unwrap_or_default()
 }
 
-/// Copy the source into `spec.output`.
+/// Copy the source into `spec.output` as one raw file.
 ///
 /// The image is written to a private temporary file next to the destination
 /// and published only when the copy finished, so a failed or interrupted run
 /// leaves neither a partial image nor a replaced one.
 pub fn image_to_file(spec: &ImageSpec<'_>) -> Result<ImageOutcome> {
+    image_to_file_as(spec, &OutputFormat::Raw)
+}
+
+/// Copy the source into `spec.output` in `format`, with the same temporary
+/// file and publish rules as [`image_to_file`].
+pub fn image_to_file_as(spec: &ImageSpec<'_>, format: &OutputFormat) -> Result<ImageOutcome> {
     ensure!(
         (MIN_CHUNK..=MAX_CHUNK).contains(&spec.chunk_size),
         "the read size must be between {MIN_CHUNK} and {MAX_CHUNK} bytes"
     );
+    if let OutputFormat::E01 { metadata, .. } = format {
+        ensure!(!spec.sparse, "--sparse applies to a raw image only");
+        ewf_write::check_output_name(spec.output)?;
+        metadata.validate()?;
+    }
     check_destination(spec.output, spec.force)?;
     make_parent(spec.output)?;
-    let (temp, mut file) = create_private_temp(spec.output)?;
-    let copied = copy_chunks(spec, &mut file);
-    let finished = match copied {
-        Ok(Some(done)) => finish_file(&mut file, spec, done.bytes).map(|()| Some(done)),
-        other => other,
+    let (temp, file) = create_private_temp(spec.output)?;
+    let written = match format {
+        OutputFormat::Raw => write_raw(spec, file).map(|done| done.map(|d| (d, None))),
+        OutputFormat::E01 {
+            compression,
+            metadata,
+        } => write_e01(spec, file, *compression, metadata),
     };
-    drop(file);
-    let done = match finished {
+    let (done, e01) = match written {
         Ok(Some(done)) => done,
         Ok(None) => {
             let _ = std::fs::remove_file(&temp);
@@ -230,6 +277,7 @@ pub fn image_to_file(spec: &ImageSpec<'_>) -> Result<ImageOutcome> {
                 unreadable: snapshot(spec.regions),
                 interrupted: true,
                 elapsed: Duration::ZERO,
+                e01: None,
             });
         }
         Err(error) => {
@@ -247,7 +295,54 @@ pub fn image_to_file(spec: &ImageSpec<'_>) -> Result<ImageOutcome> {
         unreadable: snapshot(spec.regions),
         interrupted: false,
         elapsed: done.elapsed,
+        e01,
     })
+}
+
+/// The raw copy: `Ok(None)` means a stop request ended it.
+fn write_raw(spec: &ImageSpec<'_>, mut file: File) -> Result<Option<Copied>> {
+    let sparse = spec.sparse;
+    let copied = copy_chunks(spec, spec.len, &mut |chunk: &[u8]| {
+        write_chunk(&mut file, chunk, sparse).map_err(anyhow::Error::from)
+    })?;
+    match copied {
+        Some(done) => {
+            finish_file(&mut file, spec, done.bytes)?;
+            Ok(Some(done))
+        }
+        None => Ok(None),
+    }
+}
+
+/// The E01 copy (D-138): the source padded to a whole sector, chunked and
+/// compressed by [`EwfWriter`].
+fn write_e01(
+    spec: &ImageSpec<'_>,
+    file: File,
+    compression: EwfCompression,
+    metadata: &EwfMetadata,
+) -> Result<Option<(Copied, Option<EwfSummary>)>> {
+    let salt = spec.output.as_os_str().as_encoded_bytes();
+    let ewf = EwfSpec {
+        len: spec.len,
+        compression,
+        metadata: metadata.clone(),
+        acquired: crate::util::unix_timestamp(),
+        set_id: ewf_write::set_identifier(salt),
+    };
+    let mut writer = EwfWriter::new(BufWriter::with_capacity(1 << 20, file), ewf)?;
+    let media = ewf_write::media_len(spec.len);
+    let copied = copy_chunks(spec, media, &mut |chunk: &[u8]| writer.write(chunk))?;
+    let Some(done) = copied else {
+        return Ok(None);
+    };
+    let (out, summary) = writer.finish(&snapshot(spec.regions))?;
+    let file = out
+        .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)
+        .context("cannot flush the E01 image")?;
+    file.sync_all().context("cannot flush the image to disk")?;
+    Ok(Some((done, Some(summary))))
 }
 
 /// Create the missing directories above `path` (mode 0755, like the scan's
@@ -277,8 +372,14 @@ struct Copied {
     elapsed: Duration,
 }
 
-/// The copy loop. `Ok(None)` means a stop request ended it.
-fn copy_chunks(spec: &ImageSpec<'_>, file: &mut File) -> Result<Option<Copied>> {
+/// The copy loop: read the source, hash it and hand every chunk to `sink`,
+/// then add zeroes up to `pad_to` (an E01 holds whole sectors). `Ok(None)`
+/// means a stop request ended it.
+fn copy_chunks(
+    spec: &ImageSpec<'_>,
+    pad_to: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<Option<Copied>> {
     let started = Instant::now();
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; spec.chunk_size];
@@ -304,12 +405,17 @@ fn copy_chunks(spec: &ImageSpec<'_>, file: &mut File) -> Result<Option<Copied>> 
             spec.max_regions
         );
         hasher.update(&*chunk);
-        write_chunk(file, chunk, spec.sparse)
-            .with_context(|| format!("cannot write the image at byte {offset}"))?;
+        sink(chunk).with_context(|| format!("cannot write the image at byte {offset}"))?;
         offset += want as u64;
         if let Some(progress) = spec.progress {
             progress(offset, tally.bytes);
         }
+    }
+    if pad_to > offset {
+        let padding = vec![0u8; usize::try_from(pad_to - offset).context("image padding")?];
+        hasher.update(&padding);
+        sink(&padding).context("cannot pad the image")?;
+        offset = pad_to;
     }
     Ok(Some(Copied {
         bytes: offset,
