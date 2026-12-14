@@ -304,7 +304,7 @@ fn copy_chunks(spec: &ImageSpec<'_>, file: &mut File) -> Result<Option<Copied>> 
             spec.max_regions
         );
         hasher.update(&*chunk);
-        write_chunk(file, chunk, offset, spec.sparse)
+        write_chunk(file, chunk, spec.sparse)
             .with_context(|| format!("cannot write the image at byte {offset}"))?;
         offset += want as u64;
         if let Some(progress) = spec.progress {
@@ -318,18 +318,10 @@ fn copy_chunks(spec: &ImageSpec<'_>, file: &mut File) -> Result<Option<Copied>> 
     }))
 }
 
-/// Write `chunk`, which belongs at `offset`; the file is written in order,
-/// so its end is always at `offset`.
-///
-/// A zero chunk under `--sparse` extends the file with `set_len` instead of
-/// seeking past its end: APFS on macOS fills a gap left by a seek with
-/// allocated zeroes, while every file system with sparse files (APFS, ext4,
-/// XFS, Btrfs, NTFS) leaves a hole for an extension by truncate.
-fn write_chunk(file: &mut File, chunk: &[u8], offset: u64, sparse: bool) -> std::io::Result<()> {
+fn write_chunk(file: &mut File, chunk: &[u8], sparse: bool) -> std::io::Result<()> {
     if sparse && chunk.iter().all(|&byte| byte == 0) {
-        let end = offset.saturating_add(chunk.len() as u64);
-        file.set_len(end)?;
-        file.seek(SeekFrom::Start(end)).map(|_| ())
+        let skip = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
+        file.seek(SeekFrom::Current(skip)).map(|_| ())
     } else {
         file.write_all(chunk)
     }

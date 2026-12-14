@@ -233,10 +233,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `--on-read-error abort` stopped at the first failing read without the
     sector retries, and recorded the whole failed read as unreadable; it now
     retries each sector and stops at the first one that still fails.
-- `carvex image --sparse` wrote a fully allocated file on macOS (D-132): APFS
-  fills a gap left by seeking past the end with allocated zeroes. A zero
-  block now extends the file by truncate, which every file system with
-  sparse files keeps as a hole. This was the one failing CI job on macOS.
 - `carvex image \\.\PhysicalDrive2` (and any Windows disk or volume) failed with
   "cannot stat image ... Incorrect function" (D-136). The device's length and
   logical sector size now come from the device, and every read is aligned to
