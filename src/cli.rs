@@ -753,8 +753,18 @@ fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
         ui::info(format_args!("CSV report : {}", path.display()));
     }
     if let Some(path) = &args.html_report {
-        let summary =
-            crate::html::write_html_report(report, path, &crate::html::HtmlOptions::default())?;
+        // D-135 (review bug 3): one preview decode is bounded like one
+        // decode validator, and never by more than `--max-memory`.
+        let validator = if args.max_validator_memory == 0 {
+            DEFAULT_MAX_VALIDATOR_MEMORY
+        } else {
+            args.max_validator_memory
+        };
+        let html = crate::html::HtmlOptions {
+            max_decode_memory: validator.min(args.max_memory),
+            ..crate::html::HtmlOptions::default()
+        };
+        let summary = crate::html::write_html_report(report, path, &html)?;
         ui::info(format_args!(
             "HTML report: {} ({} file(s), {} preview(s))",
             path.display(),
@@ -1782,6 +1792,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
         Opening::Ready(image) => image,
         Opening::Stopped(code) => return Ok(code),
     };
+    refuse_scan_outputs_over_backing_files(&args, &image)?;
     let len = image.len;
     let source = image.source.as_ref();
     let selection = select_scan_regions(&args, source, len)?;
@@ -1792,7 +1803,6 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .as_ref()
         .and_then(super::image::SourceIdentity::initial_mtime);
     let image_sha256 = if args.hash_image {
-    refuse_scan_outputs_over_backing_files(&args, &image)?;
         ui::info(format_args!("hashing source image (SHA-256)..."));
         Some(sha256_source(source)?)
     } else {

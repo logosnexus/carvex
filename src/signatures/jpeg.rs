@@ -565,6 +565,9 @@ pub(crate) struct FrameClaim {
     pub(crate) height: u32,
     pub(crate) components: u8,
     pub(crate) arithmetic: bool,
+    /// SOF2/SOF6/SOF10/SOF14: a progressive decoder keeps every DCT
+    /// coefficient of the full-resolution frame.
+    pub(crate) progressive: bool,
 }
 
 /// Read the first SOF header without decoding any image data.
@@ -609,6 +612,7 @@ pub(crate) fn frame_claim(data: &[u8]) -> Option<FrameClaim> {
                 height,
                 components,
                 arithmetic: matches!(marker, 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF),
+                progressive: matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE),
             });
         }
         pos += len;
