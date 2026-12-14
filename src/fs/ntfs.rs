@@ -305,6 +305,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         label,
         details: ntfs_details(&geom, mft_data_size, mft_records, bitmap.len()),
         fat_cache: None,
+        boot_at: None,
     })
 }
 

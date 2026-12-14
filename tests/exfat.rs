@@ -709,6 +709,71 @@ fn a_wiped_primary_boot_sector_is_replaced_by_the_backup() {
     assert_eq!(row["sha256"], carvex::util::sha256_hex(&png));
 }
 
+/// D-135 (review bug 6): sector 0 overwritten with non-zero bytes (here a
+/// boot-loader MBR whose bytes-per-sector field reads 190) is declined by
+/// detection, which uses the backup.  The metadata pass used to trust the
+/// same sector because its BPB field was non-zero, and failed.
+#[test]
+fn a_primary_boot_sector_overwritten_by_an_mbr_is_replaced_by_the_backup_in_both_passes() {
+    let (png, ..) = sample_files();
+    let mut w = Writer::new("CARDVOL");
+    let a = w.add_file(FileSpec::new("trip.png"), &png);
+    w.delete(&a, true, false);
+    let mut image = w.image();
+    let mut mbr = [0u8; BPS];
+    for (i, byte) in mbr.iter_mut().enumerate().take(0x1BE) {
+        *byte = u8::try_from((i * 7 + 0x33) % 251).unwrap() | 1;
+    }
+    mbr[0x0B..0x0D].copy_from_slice(&190u16.to_le_bytes());
+    mbr[510..512].copy_from_slice(&[0x55, 0xAA]);
+    image[..BPS].copy_from_slice(&mbr);
+
+    let source = MemSource::new(image.clone());
+    let len = image.len() as u64;
+    assert!(fs::probe(&source, 0, len, None, None).unwrap().is_none());
+    let set = fs::detect_all(&source, len).unwrap();
+    let info = set
+        .volumes
+        .first()
+        .expect("found through the backup")
+        .clone();
+    assert_eq!(info.kind, FsKind::ExFat);
+    let ctx = VolumeCtx {
+        source: &source,
+        offset: info.offset,
+        max_len: info.length,
+        partition_index: None,
+        partition_type: None,
+        reads: MetadataReads::default(),
+        fat: None,
+    };
+    for found in [
+        fs::deleted_entries(&ctx, &limits()).expect("public entry point"),
+        fs::deleted_entries_for(&ctx, &info, &limits()).expect("with the detection result"),
+    ] {
+        assert!(
+            found
+                .entries
+                .iter()
+                .any(|e| e.name.as_deref() == Some("trip.png")),
+            "{:?}",
+            found.entries
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mbr-over-boot.img");
+    stdfs::write(&path, &image).unwrap();
+    let (report, _) = scan_report(&path, dir.path(), &["--metadata"]);
+    let row = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["original_name"] == "trip.png")
+        .unwrap_or_else(|| panic!("the metadata pass failed: {}", report["warnings"]));
+    assert_eq!(row["sha256"], carvex::util::sha256_hex(&png));
+}
+
 #[test]
 fn a_volume_whose_both_boot_sectors_are_gone_stays_unsupported() {
     let mut image = Writer::new("CARDVOL").image();

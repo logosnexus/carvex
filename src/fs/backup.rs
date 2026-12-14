@@ -18,14 +18,6 @@ pub(super) struct BackupBoot {
     pub at: u64,
 }
 
-/// True when `boot` carries some boot-sector content: an NTFS or `exFAT` name or a
-/// non-zero bytes-per-sector field. A zeroed or wiped sector is not.
-pub(super) fn boot_is_recognised(boot: &[u8]) -> bool {
-    boot.get(3..7) == Some(b"NTFS")
-        || super::exfat::looks_like_exfat(boot)
-        || boot.get(0x0b..0x0d).is_some_and(|bps| bps != [0, 0])
-}
-
 fn read_sector(source: &dyn ImageSource, at: u64) -> Option<Vec<u8>> {
     if at.checked_add(512)? > source.len() {
         return None;
@@ -39,15 +31,39 @@ fn le16(buf: &[u8], off: usize) -> u16 {
         .map_or(0, u16::from_le_bytes)
 }
 
+fn le64(buf: &[u8], off: usize) -> u64 {
+    buf.get(off..off.saturating_add(8))
+        .and_then(|b| <[u8; 8]>::try_from(b).ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
+/// Where the volume that starts at `offset` may end, for the backup search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VolumeEnd {
+    /// `volume_len` bounds the volume (a partition, or the rest of the
+    /// image): nothing at or past `offset + volume_len` belongs to it.
+    Bound,
+    /// `volume_len` is the length the boot sector declared (NTFS counts one
+    /// sector fewer than the volume holds), so the NTFS copy may sit exactly
+    /// at `offset + volume_len`.
+    Declared,
+}
+
 /// Look for a usable backup boot sector of the volume that starts at `offset`
-/// and spans `volume_len` bytes (a partition length, or the rest of the image).
+/// and spans `volume_len` bytes (see [`VolumeEnd`]).
 pub(super) fn find_backup_boot(
     source: &dyn ImageSource,
     offset: u64,
     volume_len: u64,
+    end: VolumeEnd,
 ) -> Option<BackupBoot> {
+    let limit = offset.saturating_add(volume_len);
+    let inside = |at: u64| match end {
+        VolumeEnd::Bound => at.checked_add(512).is_some_and(|stop| stop <= limit),
+        VolumeEnd::Declared => true,
+    };
     // FAT32: the BPB names its own backup sector, and 6 is the universal value.
-    if let Some(at) = offset.checked_add(6 * 512) {
+    if let Some(at) = offset.checked_add(6 * 512).filter(|at| inside(*at)) {
         if let Some(boot) = read_sector(source, at) {
             if super::looks_like_fat32(&boot) && le16(&boot, 0x32) == 6 {
                 return Some(BackupBoot { boot, at });
@@ -56,7 +72,7 @@ pub(super) fn find_backup_boot(
     }
     // exFAT: sector 12 of the volume, with the sector size taken from the copy.
     for shift in 9u32..=12 {
-        let Some(at) = offset.checked_add(12u64 << shift) else {
+        let Some(at) = offset.checked_add(12u64 << shift).filter(|at| inside(*at)) else {
             continue;
         };
         if let Some(boot) = read_sector(source, at) {
@@ -67,19 +83,35 @@ pub(super) fn find_backup_boot(
             }
         }
     }
-    // NTFS: the very last sector of the volume (or the one past the counted
-    // sectors, when the caller passes the length the boot sector declared).
-    for tail in [volume_len.checked_sub(512), Some(volume_len)]
-        .into_iter()
-        .flatten()
-    {
+    // NTFS: the last sector of the volume.  D-135 (review bug 5): during
+    // detection `volume_len` is the partition length, and the sector at
+    // `offset + volume_len` is the first one of the *next* partition (with
+    // the usual empty MSR before C:, that is C:'s own boot sector).  So a
+    // copy is trusted only when it points back at itself: the sectors it
+    // declares end exactly where it was read, inside the volume.
+    let mut tails: Vec<u64> = (9u32..=12)
+        .filter_map(|shift| volume_len.checked_sub(1u64 << shift))
+        .collect();
+    if end == VolumeEnd::Declared {
+        tails.push(volume_len);
+    }
+    for tail in tails {
         let Some(at) = offset.checked_add(tail) else {
             continue;
         };
+        if end == VolumeEnd::Bound && at >= limit {
+            continue;
+        }
         if let Some(boot) = read_sector(source, at) {
+            let bps = u64::from(le16(&boot, 0x0b));
             if boot.get(3..7) == Some(b"NTFS")
                 && boot.get(510..512) == Some(&[0x55, 0xAA])
-                && le16(&boot, 0x0b) >= 512
+                && (512..=4096).contains(&bps)
+                && bps.is_power_of_two()
+                && le64(&boot, 0x28)
+                    .checked_mul(bps)
+                    .and_then(|len| offset.checked_add(len))
+                    == Some(at)
             {
                 return Some(BackupBoot { boot, at });
             }
