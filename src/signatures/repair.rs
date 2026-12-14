@@ -103,6 +103,20 @@ pub(crate) fn build_plan(
             recovered_rows: None,
             total_rows: None,
         }),
+        FileType::Docx | FileType::Xlsx => {
+            let rebuilt = super::zip::build_repair(kind, data, limits, work)??;
+            Ok(RepairPlan {
+                suffix: Vec::new(),
+                replacement: Some(rebuilt),
+                recovered_rows: None,
+                total_rows: None,
+            })
+        }
+        // D-137: a cut database is missing pages that its b-trees point at;
+        // there is nothing honest to append.
+        FileType::Sqlite => Err(RepairError::Rejected(
+            "SQLite repair is not supported: missing pages cannot be rebuilt".into(),
+        )),
     }
 }
 
@@ -173,6 +187,11 @@ pub(crate) fn validate(
     }
     let note = match kind {
         FileType::Pdf => "repair rebuilt the xref/trailer and revalidated".to_string(),
+        FileType::Docx | FileType::Xlsx => {
+            "repair rebuilt the ZIP central directory from verified entries and revalidated"
+                .to_string()
+        }
+        FileType::Sqlite => "repair revalidated".to_string(),
         FileType::Jpeg | FileType::Png => match rows {
             Some((recovered, total)) => {
                 format!("repair cropped to {recovered} of {total} rows")

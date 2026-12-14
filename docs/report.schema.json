@@ -266,7 +266,7 @@
       "additionalProperties": false,
       "properties": {
         "offset": { "type": "integer", "minimum": 0 },
-        "type": { "enum": ["jpeg", "png", "pdf"] },
+        "type": { "enum": ["jpeg", "png", "pdf", "docx", "xlsx", "sqlite"] },
         "message": { "type": "string" }
       }
     },
@@ -345,7 +345,7 @@
       "additionalProperties": false,
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
-        "type": { "enum": ["jpeg", "png", "pdf"] },
+        "type": { "enum": ["jpeg", "png", "pdf", "docx", "xlsx", "sqlite"] },
         "offset": { "type": "integer", "minimum": 0 },
         "size": { "type": "integer", "minimum": 0 },
         "carved_size": { "type": "integer", "minimum": 0 },

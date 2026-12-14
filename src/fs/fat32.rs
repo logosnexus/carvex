@@ -754,8 +754,10 @@ fn short_display_name(raw: &[u8], limit: usize) -> Option<String> {
     sanitize_name(&text, limit)
 }
 
+// Extension guess for a deleted entry: the default types only, since
+// DOCX and XLSX share the ZIP header (D-137).
 pub(super) fn signature_match(head: &[u8]) -> Option<&'static str> {
-    FileType::all()
+    FileType::defaults()
         .into_iter()
         .find(|kind| head.starts_with(kind.header()))
         .map(FileType::ext)

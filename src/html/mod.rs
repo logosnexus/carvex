@@ -185,6 +185,9 @@ fn group_key(card: &Card<'_>) -> GroupKey {
         FileType::Jpeg => (1, "JPEG without camera metadata"),
         FileType::Png => (2, "PNG images"),
         FileType::Pdf => (3, "PDF documents"),
+        FileType::Docx => (4, "Word documents"),
+        FileType::Xlsx => (5, "Excel workbooks"),
+        FileType::Sqlite => (6, "SQLite databases"),
     };
     GroupKey {
         class,

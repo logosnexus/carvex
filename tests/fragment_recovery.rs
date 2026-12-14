@@ -86,6 +86,8 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
                 b[20] = b'X';
                 b
             }
+            // D-137 types have no B-06 fragment join and no case above.
+            FileType::Docx | FileType::Xlsx | FileType::Sqlite => unreachable!(),
         };
         assert_ne!(
             file_a, file_b,

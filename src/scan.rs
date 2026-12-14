@@ -731,7 +731,7 @@ impl ScanOptions {
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
-            types: FileType::all().to_vec(),
+            types: FileType::defaults().to_vec(),
             mode: ScanMode::Auto,
             min_size: 256,
             max_size: 64 * 1024 * 1024,
@@ -3076,6 +3076,8 @@ fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
             matches!(v, [a, b, c] if a.is_ascii_digit() && *b == b'.' && c.is_ascii_digit())
         }
         FileType::Png => true,
+        FileType::Docx | FileType::Xlsx => crate::signatures::zip_plausible_header(kind, buf, rel),
+        FileType::Sqlite => crate::signatures::sqlite::plausible_header(buf, rel),
     }
 }
 
@@ -3649,7 +3651,9 @@ fn cap_carve_scratch(scratch: &mut Vec<u8>) {
 fn initial_carve_len(kind: FileType, hard_limit: u64) -> u64 {
     let preferred = match kind {
         FileType::Png => 16 * 1024,
-        FileType::Jpeg | FileType::Pdf => 64 * 1024,
+        FileType::Jpeg | FileType::Pdf | FileType::Docx | FileType::Xlsx | FileType::Sqlite => {
+            64 * 1024
+        }
     };
     hard_limit.min(preferred)
 }
@@ -4109,6 +4113,9 @@ fn footer_needle(kind: FileType) -> &'static [u8] {
             0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
         ],
         FileType::Pdf => b"%%EOF",
+        // Never searched: `supports_fragment_join` is false (D-137).
+        FileType::Docx | FileType::Xlsx => b"PK\x05\x06",
+        FileType::Sqlite => b"SQLite format 3\0",
     }
 }
 
@@ -4143,6 +4150,9 @@ fn find_footers(
             .with_context(|| format!("cannot read fragment scan chunk at {}", task.start))?;
         let searchable = buf.get(..allowed as usize).unwrap_or(&buf);
         for &kind in kinds {
+            if !kind.supports_fragment_join() {
+                continue;
+            }
             let needle = footer_needle(kind);
             let Some(hits) = found.get_mut(&kind) else {
                 continue;
@@ -5685,7 +5695,10 @@ fn classify_fragment_heads(
         let key = (file.candidate.offset, file.candidate.kind);
         let cluster_size =
             volume_at(volumes, file.candidate.offset).map_or(0, |fs| fs.cluster_size);
-        let (needs_probe, forced) = if !file.fragments.is_empty() || file.repaired {
+        let (needs_probe, forced) = if !file.fragments.is_empty()
+            || file.repaired
+            || !file.candidate.kind.supports_fragment_join()
+        {
             (false, false)
         } else if file.analysis.status(file.repaired) != Status::Complete {
             (true, true)
@@ -5874,6 +5887,9 @@ fn probe_fragment_heads<'a>(
             break;
         }
         if state.panicked.contains(&(cand.offset, cand.kind)) {
+            continue;
+        }
+        if !cand.kind.supports_fragment_join() {
             continue;
         }
         let Some(fs) = volume_at(volumes, cand.offset) else {
@@ -7315,25 +7331,35 @@ fn metadata_analysis_for_entry(
         state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
         return None;
     }
-    let kind = FileType::all()
+    let matching: Vec<FileType> = FileType::all()
         .into_iter()
-        .find(|kind| data.starts_with(kind.header()));
-    let Some(kind) = kind else {
+        .filter(|kind| data.starts_with(kind.header()))
+        .collect();
+    if matching.is_empty() {
         state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
         return None;
-    };
-    if !ctx.opts.types.contains(&kind) {
+    }
+    // DOCX and XLSX share the ZIP header (D-137): try each selected type and
+    // keep the first one its analyzer accepts. Every other header names one
+    // type, so the legacy path is a single attempt as before.
+    let selected: Vec<FileType> = matching
+        .into_iter()
+        .filter(|kind| ctx.opts.types.contains(kind))
+        .collect();
+    if selected.is_empty() {
         return None;
     }
     // A deleted-entry size is authoritative: the reconstructed buffer is exact,
     // so footer parsers must not ask for trailing bytes.
-    let need = analyze_with_limits(kind, data, true, ctx.opts.pdf_eof, ctx.vlimits);
-    let analysis = match need {
-        Need::Analyzed(analysis) => analysis,
-        Need::More | Need::Reject(_) | Need::WorkLimit => {
-            state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
-            return None;
+    let found = selected.into_iter().find_map(|kind| {
+        match analyze_with_limits(kind, data, true, ctx.opts.pdf_eof, ctx.vlimits) {
+            Need::Analyzed(analysis) => Some((kind, analysis)),
+            Need::More | Need::Reject(_) | Need::WorkLimit => None,
         }
+    });
+    let Some((kind, analysis)) = found else {
+        state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
+        return None;
     };
     let prefix = analysis.end.min(data.len());
     if !analysis.complete && prefix as u64 > ctx.opts.max_truncated_size {
