@@ -229,6 +229,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- E01 sets (D-140, from an independent review of D-139):
+  - A set of more segments than the process may keep open (about 1000 on
+    Linux, 250 on macOS) opens: segments are read through a pool of at most
+    64 open files instead of all at once ("Too many open files" before).
+  - A segment of another acquisition with the same geometry is refused
+    (EWF set identifiers differ) instead of being read silently.
+  - A segment whose header number does not match its name, a missing first,
+    middle or last segment, and a segment left over after the set's `done`
+    section are reported by file name instead of a chunk-count mismatch.
+  - An EWF file under another name (`.001`, `.bin`) opens alone with an
+    `E01_UNNAMED_SEGMENT` warning; a missing named file says so.
+  - `lazare image -o case.E01` refuses when `case.E02` already exists beside
+    it, since readers would take that file as segment 2 of the new image.
 - An E01 set of ten or more segments opens (D-139). The reader decoded the
   two characters after the first letter of `.E01` as base 36, so `.E10` stood
   for segment 36 and the set stopped at `.E09`. It now follows the EWF naming

@@ -4815,3 +4815,48 @@ decision, and the consequences.
   four fail on the previous reader. Unit tests (2) pin the names `E09`, `E10`,
   `E99`, `EAA`, `EBA`, `EZZ`, `FAA`, `ZZZ` and their round trip. The writer
   (D-138) still writes one segment.
+
+## D-140. E01 set integrity and bounded open files (2026-12-14)
+
+- **Context:** an independent review of D-139 (owner's request) found, by
+  running the reader: (1) every segment stays open, so with the usual
+  descriptor limit (1024 Linux, 256 macOS) a set of about 1000 segments fails
+  with "Too many open files" (a 2 TB disk in 1.5 GB segments is ~1400 files);
+  (2) the header segment number is only used to sort, so a segment of another
+  acquisition with the same geometry reads silently and wrong; (3) a missing
+  segment is reported as a bare chunk-count mismatch; (4) `lazare image -o
+  case.E01` writes beside an old `case.E02`, giving an image no reader opens;
+  (5) an EWF file renamed `.001` no longer opened after D-139. The owner asked
+  to fix them following best practice.
+- **Decision:**
+  1. Segments are opened, parsed and closed at open time; reads go through a
+     least-recently-used pool of at most `MAX_OPEN_SEGMENTS` (64) files, as
+     libewf/libbfio bound theirs. A reopened file must still have the length
+     it had when parsed.
+  2. Before any chunk is used, the set must be whole and one acquisition:
+     each header number equals the number its name stands for; numbers run
+     from 1 without a gap; only the last segment ends with `done` and it does
+     not end with `next`; every segment that records a set identifier (offset
+     64 of a 1052-byte `volume`/`data` section, non-zero) records the same.
+     Each failure names the file: the missing segment, the renamed one, or
+     the one left over after `done`.
+  3. A file not named like a segment (`.001`, `.E0A`, or three letters with no
+     `?01` beside it and a header that disagrees, such as `.bin`) opens alone
+     with the `E01_UNNAMED_SEGMENT` warning. A one-segment image whose header
+     number is 0 is accepted, as before. A missing named file fails as such.
+  4. The writer refuses an output whose `.E02` (either case) exists: readers
+     stop at the first missing name, so segment 2 decides.
+- **Rejected:** raising `RLIMIT_NOFILE` at start (needs a platform dependency
+  and still fails past the hard limit; the pool removes the dependence);
+  skipping a left-over segment with a warning (it may be the set's real tail
+  with a damaged `done`; refusing and naming it is safer for evidence).
+- **Evidence:** `tests/e01_segments.rs` now builds sets the way libewf lays
+  them out (`volume` then `data`, `next`/`done`, one set identifier;
+  `fuzz_support::build_e01_segment`) and has 14 tests: the D-139 four, a
+  lower-case set, missing first/middle/last segments named, a left-over
+  `.E13`, a foreign `.E05`, swapped `.E03`/`.E04`, a 259-segment set whose
+  open handles stay within the pool, a 400-segment set imaged back to raw by a
+  child under `ulimit -n 128` (fails with the pool cap raised past the set
+  size), and `.001`/`.bin`/`.E0A` opening alone with the warning. Writer:
+  `ewf_write::tests::d140_output_beside_an_old_second_segment_is_refused`.
+  Not opened with libewf, EnCase or FTK Imager (not available).

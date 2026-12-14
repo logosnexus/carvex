@@ -4441,3 +4441,23 @@ Gate: GATE GREEN (623 passed, 10 ignored; clippy Linux and Windows clean).
 Decision: D-139.
 Residual risk / next: the E01 writer still writes one segment.
 ```
+
+### E01 set integrity and bounded open files — D-140 (2026-12-14)
+
+```text
+Task: owner: fix the findings of the independent D-139 review following best
+        practice.
+Branch: fix-d140-e01-segment-review (from feat-ooxml-sqlite 7a3f1b9).
+Change: src/image/e01.rs: segment handle pool (64), set checks (header vs
+        name, gaps, next/done, set identifier) with named errors, one-segment
+        fallback for other names; src/ewf_write.rs: refuse an output beside
+        an existing .E02; fuzz_support::build_e01_segment (libewf layout).
+New tests: 11 (tests/e01_segments.rs 10, ewf_write 1).
+Evidence: a 1100-segment set imaged back to raw byte for byte under
+        `ulimit -n 1024` (the D-139 build failed with "Too many open files").
+Gate: GATE GREEN (634 passed, 10 ignored; clippy Linux and Windows clean;
+        MSRV 1.85 OK).
+Decision: D-140.
+Residual risk / next: not opened with libewf/EnCase/FTK; dist binaries not
+        rebuilt on this branch.
+```
