@@ -165,7 +165,8 @@ impl Cache {
 
 /// A read-only, multi-segment EWF-E01 image.
 pub struct E01Image {
-    files: Vec<RawFile>,
+    /// D-140: opened on demand; see [`SegmentFiles`].
+    files: SegmentFiles,
     paths: Vec<PathBuf>,
     chunks: Vec<ChunkRef>,
     chunk_size: usize,
@@ -176,6 +177,7 @@ pub struct E01Image {
     container_read_bytes: AtomicU64,
     on_read_error: OnReadError,
     unreadable: RegionLog,
+    warnings: Vec<String>,
 }
 
 impl E01Image {
@@ -204,11 +206,14 @@ impl E01Image {
         unreadable: RegionLog,
         limits: &ContainerLimits,
     ) -> Result<Self> {
-        let paths = segment_paths(path)?;
-        let mut opened = Vec::with_capacity(paths.len());
+        let mut set = segment_paths(path)?;
+        let mut opened = Vec::with_capacity(set.paths.len());
         let mut total_chunks = 0u64;
 
-        for (index, p) in paths.iter().enumerate() {
+        // D-140: each segment is opened, parsed and closed again; reads open
+        // segments on demand through `SegmentFiles`, so a set of thousands of
+        // segments never needs thousands of descriptors at once.
+        for (index, p) in set.paths.iter().enumerate() {
             if open_stopped(limits) {
                 return Err(OpenStopped.into());
             }
@@ -225,61 +230,51 @@ impl E01Image {
             {
                 bail!("'{}' has an unsupported EWF header", p.display());
             }
-            let number = le_u16(&header, 9, "EWF segment number")?;
-            let (chunks, chunk_size, media_len) = parse_sections(&file, index, limits)?;
-            total_chunks = total_chunks.saturating_add(chunks.len() as u64);
+            let number = u32::from(le_u16(&header, 9, "EWF segment number")?);
+            let info = parse_sections(&file, index, limits)?;
+            total_chunks = total_chunks.saturating_add(info.chunks.len() as u64);
             check_chunk_budget(total_chunks, limits)?;
-            opened.push((
+            opened.push(OpenedSegment {
                 number,
                 index,
-                p.clone(),
-                file,
-                chunks,
-                chunk_size,
-                media_len,
-            ));
+                path: p.clone(),
+                len: file.len(),
+                info,
+            });
         }
 
-        opened.sort_by_key(|item| item.0);
-        for pair in opened.windows(2) {
-            if let [first, second] = pair {
-                if first.0 == second.0 {
-                    bail!("duplicate EWF segment number {}", first.0);
-                }
-            }
-        }
-        let positions: HashMap<usize, usize> = opened
-            .iter()
-            .enumerate()
-            .map(|(new, item)| (item.1, new))
-            .collect();
+        check_segment_set(&mut set, &mut opened)?;
 
-        let mut files = Vec::with_capacity(opened.len());
-        let mut source_paths = Vec::with_capacity(opened.len());
+        let mut paths = Vec::with_capacity(opened.len());
+        let mut lens = Vec::with_capacity(opened.len());
         let mut chunks = Vec::new();
         let mut chunk_size = 0usize;
         let mut len = 0u64;
-        for (_, old_index, path, file, mut seg_chunks, seg_chunk_size, seg_len) in opened {
-            let segment = *positions
-                .get(&old_index)
-                .context("EWF segment index was lost")?;
+        for (segment, item) in opened.into_iter().enumerate() {
+            let OpenedSegment {
+                path,
+                len: file_len,
+                info,
+                ..
+            } = item;
+            let mut seg_chunks = info.chunks;
             for chunk in &mut seg_chunks {
                 chunk.segment = segment;
             }
-            if seg_chunk_size != 0 {
-                if chunk_size != 0 && chunk_size != seg_chunk_size {
+            if info.chunk_size != 0 {
+                if chunk_size != 0 && chunk_size != info.chunk_size {
                     bail!("EWF segments disagree on chunk size");
                 }
-                chunk_size = seg_chunk_size;
+                chunk_size = info.chunk_size;
             }
-            if seg_len != 0 {
-                if len != 0 && len != seg_len {
+            if info.media_len != 0 {
+                if len != 0 && len != info.media_len {
                     bail!("EWF segments disagree on media size");
                 }
-                len = seg_len;
+                len = info.media_len;
             }
-            source_paths.push(path);
-            files.push(file);
+            paths.push(path);
+            lens.push(file_len);
             chunks.extend(seg_chunks);
         }
 
@@ -310,9 +305,18 @@ impl E01Image {
             );
         }
 
+        let mut warnings = Vec::new();
+        if set.base.is_none() {
+            warnings.push(format!(
+                "'{}' is not named like an EWF segment (.E01, .E02 ... .EAA); it was opened \
+                 as a one-segment image",
+                path.display()
+            ));
+        }
+
         Ok(Self {
-            files,
-            paths: source_paths,
+            files: SegmentFiles::new(paths.clone(), lens),
+            paths,
             chunks,
             chunk_size,
             len,
@@ -320,7 +324,21 @@ impl E01Image {
             container_read_bytes: AtomicU64::new(0),
             on_read_error,
             unreadable,
+            warnings,
         })
+    }
+
+    /// D-140: notes about how the set was opened (a file not named like an
+    /// EWF segment, opened alone).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// D-140: segment files currently held open by the reader. At most
+    /// [`MAX_OPEN_SEGMENTS`] plus one per in-flight read.
+    #[doc(hidden)]
+    pub fn open_segment_handles(&self) -> usize {
+        self.files.open_count()
     }
 
     /// H-49: bytes the reader requested from the segment files so far.
@@ -381,17 +399,12 @@ impl E01Image {
     }
 
     fn load_chunk(&self, reference: &ChunkRef) -> Result<Vec<u8>> {
-        let file = self.files.get(reference.segment).with_context(|| {
-            format!(
-                "EWF segment {} is missing from the loaded image",
-                reference.segment
-            )
-        })?;
+        let file = self.files.get(reference.segment)?;
         let expected = self.chunk_len(reference);
         if reference.compressed {
-            self.inflate_chunk(file, reference, expected)
+            self.inflate_chunk(&file, reference, expected)
         } else {
-            self.read_stored_chunk(file, reference, expected)
+            self.read_stored_chunk(&file, reference, expected)
         }
     }
 
@@ -722,17 +735,102 @@ fn inflate_windows(
     }
 }
 
-fn parse_sections(
-    file: &RawFile,
-    segment: usize,
-    limits: &ContainerLimits,
-) -> Result<(Vec<ChunkRef>, usize, u64)> {
+/// What one segment file contributes to the set.
+struct SegmentInfo {
+    chunks: Vec<ChunkRef>,
+    chunk_size: usize,
+    media_len: u64,
+    /// D-140: the set identifier (GUID) of the `volume`/`data` section, when
+    /// the section is long enough to hold one and it is not all zeroes.
+    set_id: Option<[u8; 16]>,
+    /// D-140: how the section chain ended: `done` closes the set, `next`
+    /// says another segment follows.
+    end: SegmentEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentEnd {
+    Done,
+    Next,
+    /// The chain ran off the file or looped; no claim about the set.
+    Unknown,
+}
+
+/// D-140: offset of the set identifier inside an `EnCase` `volume`/`data`
+/// section (libewf `ewf_volume.set_identifier`).
+const SET_ID_OFFSET: usize = 64;
+
+/// Geometry declared by a segment's `volume`, `data` or `disk` sections.
+#[derive(Default)]
+struct Geometry {
+    chunk_size: usize,
+    media_len: u64,
+    /// D-140: see [`SegmentInfo::set_id`].
+    set_id: Option<[u8; 16]>,
+}
+
+impl Geometry {
+    /// Merge one `volume`/`data`/`disk` section whose payload starts at
+    /// `data_offset`; `size` is the descriptor's section size.
+    fn absorb(&mut self, file: &RawFile, data_offset: u64, size: u64) -> Result<()> {
+        let want = (size.min(1052) as usize).max(24);
+        let data = read_vec_at(file, data_offset, want)?;
+        let sectors_per_chunk = le_u32(&data, 8, "EWF sectors per chunk")?;
+        let bytes_per_sector = le_u32(&data, 12, "EWF bytes per sector")?;
+        if bytes_per_sector != 0
+            && (!bytes_per_sector.is_power_of_two() || !(128..=65_536).contains(&bytes_per_sector))
+        {
+            bail!("implausible EWF bytes per sector {bytes_per_sector}");
+        }
+        if sectors_per_chunk != 0 && bytes_per_sector != 0 {
+            let bytes = (sectors_per_chunk as u64)
+                .checked_mul(bytes_per_sector as u64)
+                .context("EWF chunk size overflow")?;
+            let bytes = usize::try_from(bytes).context("EWF chunk size exceeds address space")?;
+            if self.chunk_size != 0 && self.chunk_size != bytes {
+                bail!("EWF sections disagree on chunk size");
+            }
+            self.chunk_size = bytes;
+        }
+        let sectors = if data.len() >= 24 {
+            le_u64(&data, 16, "EWF sector count")?
+        } else {
+            u64::from(le_u32(&data, 16, "EWF sector count")?)
+        };
+        if sectors != 0 {
+            let bytes = sectors
+                .checked_mul(bytes_per_sector as u64)
+                .context("EWF media size overflow")?;
+            if self.media_len != 0 && self.media_len != bytes {
+                bail!("EWF sections disagree on media size");
+            }
+            self.media_len = bytes;
+        }
+        // Only the 1052-byte `EnCase` layout carries a set identifier;
+        // the 94-byte SMART `volume` keeps other fields there.
+        let encase_layout = size >= 1052;
+        if let Some(id) = encase_layout
+            .then(|| data.get(SET_ID_OFFSET..SET_ID_OFFSET + 16))
+            .flatten()
+            .and_then(|id| <[u8; 16]>::try_from(id).ok())
+            .filter(|id| id.iter().any(|b| *b != 0))
+        {
+            if self.set_id.is_some_and(|known| known != id) {
+                bail!("EWF sections of one segment disagree on the set identifier");
+            }
+            self.set_id = Some(id);
+        }
+        Ok(())
+    }
+}
+
+fn parse_sections(file: &RawFile, segment: usize, limits: &ContainerLimits) -> Result<SegmentInfo> {
     let file_len = file.len();
     let mut pos = 13u64;
     let mut chunks = Vec::new();
-    let mut chunk_size = 0usize;
-    let mut media_len = 0u64;
+    let mut geometry = Geometry::default();
     let mut boundaries = Vec::new();
+    let mut end = SegmentEnd::Unknown;
 
     while let Some(descriptor_end) = pos.checked_add(76) {
         if descriptor_end > file_len {
@@ -755,41 +853,7 @@ fn parse_sections(
         let data_offset = descriptor_end;
 
         if matches!(kind.as_str(), "volume" | "data" | "disk") {
-            let want = (size.min(1052) as usize).max(24);
-            let data = read_vec_at(file, data_offset, want)?;
-            let sectors_per_chunk = le_u32(&data, 8, "EWF sectors per chunk")?;
-            let bytes_per_sector = le_u32(&data, 12, "EWF bytes per sector")?;
-            if bytes_per_sector != 0
-                && (!bytes_per_sector.is_power_of_two()
-                    || !(128..=65_536).contains(&bytes_per_sector))
-            {
-                bail!("implausible EWF bytes per sector {bytes_per_sector}");
-            }
-            if sectors_per_chunk != 0 && bytes_per_sector != 0 {
-                let bytes = (sectors_per_chunk as u64)
-                    .checked_mul(bytes_per_sector as u64)
-                    .context("EWF chunk size overflow")?;
-                let bytes =
-                    usize::try_from(bytes).context("EWF chunk size exceeds address space")?;
-                if chunk_size != 0 && chunk_size != bytes {
-                    bail!("EWF sections disagree on chunk size");
-                }
-                chunk_size = bytes;
-            }
-            let sectors = if data.len() >= 24 {
-                le_u64(&data, 16, "EWF sector count")?
-            } else {
-                u64::from(le_u32(&data, 16, "EWF sector count")?)
-            };
-            if sectors != 0 {
-                let bytes = sectors
-                    .checked_mul(bytes_per_sector as u64)
-                    .context("EWF media size overflow")?;
-                if media_len != 0 && media_len != bytes {
-                    bail!("EWF sections disagree on media size");
-                }
-                media_len = bytes;
-            }
+            geometry.absorb(file, data_offset, size)?;
         }
 
         if kind == "table" {
@@ -840,7 +904,15 @@ fn parse_sections(
         let Some(next_end) = next.checked_add(76) else {
             break;
         };
-        if kind == "done" || next <= pos || next_end > file_len {
+        if kind == "done" {
+            end = SegmentEnd::Done;
+            break;
+        }
+        if kind == "next" {
+            end = SegmentEnd::Next;
+            break;
+        }
+        if next <= pos || next_end > file_len {
             break;
         }
         pos = next;
@@ -850,7 +922,13 @@ fn parse_sections(
         bail!("EWF segment contains no data table");
     }
     assign_stored_lengths(&mut chunks, &mut boundaries, file_len);
-    Ok((chunks, chunk_size, media_len))
+    Ok(SegmentInfo {
+        chunks,
+        chunk_size: geometry.chunk_size,
+        media_len: geometry.media_len,
+        set_id: geometry.set_id,
+        end,
+    })
 }
 
 /// H-49: the next chunk start (or, for the final chunk, the next section
@@ -886,54 +964,354 @@ fn section_name(raw: &[u8]) -> String {
     String::from_utf8_lossy(name).trim().to_ascii_lowercase()
 }
 
-/// D-139: find every segment of the set that `path` belongs to.
+/// One parsed segment, before the set is assembled.
+struct OpenedSegment {
+    /// Segment number from the file's own header.
+    number: u32,
+    /// Position of the file in name order.
+    index: usize,
+    path: PathBuf,
+    len: u64,
+    info: SegmentInfo,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |f| f.to_string_lossy().into_owned(),
+    )
+}
+
+/// D-140: the segments must form one complete set before any chunk is
+/// trusted. The pre-D-140 reader only compared the total chunk count, so a
+/// segment of another acquisition with the same geometry was read silently
+/// and a missing segment was reported as a bare count mismatch.
+///
+/// Checks, in order: every header number matches its file name; the numbers
+/// run from 1 without a gap; `done` ends the set and `next` does not; every
+/// segment that records a set identifier records the same one. Sorts
+/// `opened` by header number.
+fn check_segment_set(set: &mut SegmentSet, opened: &mut [OpenedSegment]) -> Result<()> {
+    // A lone file whose three letters only look like a segment name (`.bin`)
+    // and whose header disagrees is an EWF image under another name: open it
+    // alone, as the caller then warns.
+    if let [only] = &mut *opened {
+        // Some writers leave the header number of a one-segment image at
+        // zero; the pre-D-140 reader accepted it and so does this one.
+        if only.number == 0 {
+            only.number = set.numbers.first().copied().unwrap_or(1);
+        }
+        let named = set.numbers.first().copied();
+        if !set.confirmed && named.is_some_and(|n| n != only.number) {
+            set.base = None;
+            set.numbers.clear();
+        }
+    }
+    for item in opened.iter() {
+        if let Some(named) = set.numbers.get(item.index) {
+            if *named != item.number {
+                bail!(
+                    "'{}' holds EWF segment {} by its header but its name is segment {named}; \
+                     the files were renamed or mixed with another set",
+                    item.path.display(),
+                    item.number
+                );
+            }
+        }
+    }
+    opened.sort_by_key(|item| item.number);
+    for pair in opened.windows(2) {
+        if let [first, second] = pair {
+            if first.number == second.number {
+                bail!(
+                    "'{}' and '{}' both hold EWF segment {}",
+                    first.path.display(),
+                    second.path.display(),
+                    first.number
+                );
+            }
+        }
+    }
+
+    let first = opened.first().context("E01 set has no segment")?;
+    // Opened from a segment after a gap: segment 1 is there, the one just
+    // below the named range is not.
+    if first.number > 1 && set.path_of(1).is_some_and(|p| p.is_file()) {
+        bail!(
+            "E01 set is missing segment {} ('{}') before '{}'",
+            first.number - 1,
+            set.name_of(first.number - 1),
+            file_name(&first.path)
+        );
+    }
+    if first.number != 1 {
+        let missing: Vec<String> = (1..first.number.min(4)).map(|n| set.name_of(n)).collect();
+        bail!(
+            "E01 set is missing its first segment{}: {}{} (found '{}' onward)",
+            if first.number > 2 { "s" } else { "" },
+            missing.join(", "),
+            if first.number > 4 { ", ..." } else { "" },
+            file_name(&first.path)
+        );
+    }
+    for pair in opened.windows(2) {
+        if let [before, after] = pair {
+            if after.number != before.number + 1 {
+                bail!(
+                    "E01 set is missing segment {} ('{}') between '{}' and '{}'",
+                    before.number + 1,
+                    set.name_of(before.number + 1),
+                    file_name(&before.path),
+                    file_name(&after.path)
+                );
+            }
+        }
+    }
+
+    let last_index = opened.len() - 1;
+    for (position, item) in opened.iter().enumerate() {
+        let is_last = position == last_index;
+        match item.info.end {
+            SegmentEnd::Done if !is_last => {
+                let extra = opened
+                    .get(position + 1)
+                    .map_or_else(String::new, |next| file_name(&next.path));
+                bail!(
+                    "'{}' ends the E01 set (done section) but '{extra}' follows it; \
+                     move away segments left over from another acquisition",
+                    item.path.display()
+                );
+            }
+            SegmentEnd::Next if is_last => {
+                bail!(
+                    "E01 set is missing segment {} ('{}'): '{}' says another segment follows",
+                    item.number + 1,
+                    set.name_of(item.number + 1),
+                    file_name(&item.path)
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let mut known: Option<(&[u8; 16], &Path)> = None;
+    for item in opened.iter() {
+        let Some(id) = item.info.set_id.as_ref() else {
+            continue;
+        };
+        match known {
+            Some((first_id, first_path)) if first_id != id => bail!(
+                "'{}' belongs to another acquisition than '{}' (EWF set identifiers differ)",
+                item.path.display(),
+                first_path.display()
+            ),
+            Some(_) => {}
+            None => known = Some((id, &item.path)),
+        }
+    }
+    Ok(())
+}
+
+/// D-140: most segment files kept open at once. A 2 TB disk in FTK Imager's
+/// 1.5 GB segments is about 1400 files, above the usual 1024-descriptor
+/// limit on Linux and the 256 on macOS; libewf bounds its pool the same way.
+pub const MAX_OPEN_SEGMENTS: usize = 64;
+
+/// D-140: segment files opened on demand, least recently used closed first.
+struct SegmentFiles {
+    paths: Vec<PathBuf>,
+    /// Length of each file when the set was parsed; a reopened file must
+    /// still have it, or the chunk table no longer describes it.
+    lens: Vec<u64>,
+    open: Mutex<OpenFiles>,
+}
+
+#[derive(Default)]
+struct OpenFiles {
+    files: HashMap<usize, Arc<RawFile>>,
+    order: VecDeque<usize>,
+}
+
+impl OpenFiles {
+    fn touch(&mut self, segment: usize) {
+        if let Some(at) = self.order.iter().position(|s| *s == segment) {
+            self.order.remove(at);
+        }
+        self.order.push_back(segment);
+    }
+}
+
+impl SegmentFiles {
+    fn new(paths: Vec<PathBuf>, lens: Vec<u64>) -> Self {
+        Self {
+            paths,
+            lens,
+            open: Mutex::new(OpenFiles::default()),
+        }
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, OpenFiles>> {
+        self.open
+            .lock()
+            .map_err(|_| anyhow!("EWF segment handle pool is poisoned"))
+    }
+
+    fn open_count(&self) -> usize {
+        self.open.lock().map_or(0, |open| open.files.len())
+    }
+
+    /// The open file of `segment`. The returned `Arc` keeps the descriptor
+    /// alive for one read even if the pool closes it meanwhile.
+    fn get(&self, segment: usize) -> Result<Arc<RawFile>> {
+        {
+            let mut open = self.lock()?;
+            if let Some(file) = open.files.get(&segment).map(Arc::clone) {
+                open.touch(segment);
+                return Ok(file);
+            }
+        }
+        let path = self
+            .paths
+            .get(segment)
+            .with_context(|| format!("EWF segment {segment} is missing from the loaded image"))?;
+        let file = RawFile::open(path)?;
+        let parsed_len = self.lens.get(segment).copied().unwrap_or_default();
+        if file.len() != parsed_len {
+            bail!(
+                "E01 segment '{}' changed size since the image was opened ({parsed_len} -> {} bytes)",
+                path.display(),
+                file.len()
+            );
+        }
+        let file = Arc::new(file);
+        let mut open = self.lock()?;
+        if let Some(existing) = open.files.get(&segment).map(Arc::clone) {
+            open.touch(segment);
+            return Ok(existing);
+        }
+        while open.files.len() >= MAX_OPEN_SEGMENTS {
+            let Some(oldest) = open.order.pop_front() else {
+                break;
+            };
+            open.files.remove(&oldest);
+        }
+        open.files.insert(segment, Arc::clone(&file));
+        open.order.push_back(segment);
+        Ok(file)
+    }
+}
+
+/// D-139/D-140: the segment files of the set that `path` belongs to.
 ///
 /// EWF names its segments `.E01` to `.E99`, then `.EAA`, `.EAB` ... `.EZZ`,
 /// `.FAA` ... up to `.ZZZ` (libewf, `EnCase`, FTK Imager); a lower-case set
 /// (`.e01`, `.s01`) keeps its case. Before D-139 the two characters were read
 /// as a base-36 number, so `.E10` stood for segment 36 and a set of ten or
 /// more segments lost everything after `.E09`.
-fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .context("E01 image needs a three-character segment extension")?;
-    if ext.len() != 3 || !ext.is_ascii() {
+#[derive(Debug)]
+struct SegmentSet {
+    /// The segment files found, in name order.
+    paths: Vec<PathBuf>,
+    /// The number each name stands for, parallel to `paths`; empty when the
+    /// named file does not follow the EWF naming (D-140) and is opened alone.
+    numbers: Vec<u32>,
+    /// The set's first letter, when the name follows the EWF naming.
+    base: Option<u8>,
+    /// D-140: the name is certainly an EWF segment name: two digits
+    /// (`.E07`), or three letters with the set's `?01` beside it. A lone
+    /// `.bin` also parses as three letters, so it is not certain.
+    confirmed: bool,
+}
+
+impl SegmentSet {
+    /// D-140: the path segment `n` of this set would have.
+    fn path_of(&self, n: u32) -> Option<PathBuf> {
+        let ext = segment_extension(self.base?, n)?;
+        Some(self.paths.first()?.with_extension(ext))
+    }
+
+    /// D-140: the file name segment `n` of this set would have, for messages.
+    fn name_of(&self, n: u32) -> String {
+        self.path_of(n).map_or_else(
+            || format!("segment {n}"),
+            |p| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |f| f.to_string_lossy().into_owned(),
+                )
+            },
+        )
+    }
+}
+
+fn segment_paths(path: &Path) -> Result<SegmentSet> {
+    // D-140: a missing or non-regular named file is reported as such instead
+    // of an empty set that later fails on "no chunk size".
+    if !path.is_file() {
         bail!(
-            "E01 image '{}' needs an extension such as .E01",
+            "E01 segment '{}' does not exist or is not a regular file",
             path.display()
         );
     }
-    let (base, number) = segment_number(path, ext)
-        .with_context(|| format!("invalid EWF segment extension '.{ext}'"))?;
-    if number == 0 {
-        bail!("EWF segment numbers start at 01");
-    }
+    let parsed = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|ext| ext.len() == 3 && ext.is_ascii())
+        .and_then(|ext| segment_number(path, ext))
+        .filter(|(_, number, _)| *number != 0);
+    let Some((base, number, confirmed)) = parsed else {
+        // D-140: an EWF file whose name is not an EWF segment name (a copy
+        // renamed to `.001`, `.bin` ...) is opened on its own, as the
+        // pre-D-139 reader did for most such names; the caller warns.
+        return Ok(SegmentSet {
+            paths: vec![path.to_path_buf()],
+            numbers: Vec::new(),
+            base: None,
+            confirmed: false,
+        });
+    };
 
-    let mut paths = Vec::new();
+    let mut found = Vec::new();
     let mut n = number;
     loop {
         let candidate = segment_extension(base, n).map(|e| path.with_extension(e));
         let Some(candidate) = candidate.filter(|c| c.is_file()) else {
             break;
         };
-        paths.push(candidate);
+        found.push((n, candidate));
         if n == 1 {
             break;
         }
         n -= 1;
     }
-    paths.reverse();
+    found.reverse();
 
     let mut n = number + 1;
     while let Some(candidate) = segment_extension(base, n).map(|e| path.with_extension(e)) {
         if !candidate.is_file() {
             break;
         }
-        paths.push(candidate);
+        found.push((n, candidate));
         n += 1;
     }
-    Ok(paths)
+    let (numbers, paths) = found.into_iter().unzip();
+    Ok(SegmentSet {
+        paths,
+        numbers,
+        base: Some(base),
+        confirmed,
+    })
+}
+
+/// D-140: the file that segment 2 of the set starting at `first` would have,
+/// in either case, if one exists. E01 readers (lazare, libewf) take any such
+/// file as part of the set, so the writer refuses to put a new `.E01` beside
+/// it. Readers stop at the first missing name, so segment 2 is enough.
+pub(crate) fn existing_second_segment(first: &Path) -> Option<PathBuf> {
+    ["E02", "e02"]
+        .into_iter()
+        .map(|ext| first.with_extension(ext))
+        .find(|p| p.is_file())
 }
 
 /// D-139: the set's first letter and the segment number of extension `ext`.
@@ -942,7 +1320,7 @@ fn segment_paths(path: &Path) -> Result<Vec<PathBuf>> {
 /// 100 at `?AA`, where `?` is the set's first letter; `FAA` follows `EZZ`, so
 /// the first letter is found as the nearest letter at or below the
 /// extension's first letter whose `?01` segment exists beside `path`.
-fn segment_number(path: &Path, ext: &str) -> Option<(u8, u32)> {
+fn segment_number(path: &Path, ext: &str) -> Option<(u8, u32, bool)> {
     let [first, second, third] = <[u8; 3]>::try_from(ext.as_bytes()).ok()?;
     if !first.is_ascii_alphabetic() {
         return None;
@@ -951,6 +1329,7 @@ fn segment_number(path: &Path, ext: &str) -> Option<(u8, u32)> {
         return Some((
             first,
             u32::from(second - b'0') * 10 + u32::from(third - b'0'),
+            true,
         ));
     }
     let letters = [first, second, third];
@@ -962,13 +1341,13 @@ fn segment_number(path: &Path, ext: &str) -> Option<(u8, u32)> {
         return None;
     }
     let a = if upper { b'A' } else { b'a' };
-    let base = (a..=first)
+    let found = (a..=first)
         .rev()
-        .find(|b| segment_extension(*b, 1).is_some_and(|e| path.with_extension(e).is_file()))
-        .unwrap_or(first);
+        .find(|b| segment_extension(*b, 1).is_some_and(|e| path.with_extension(e).is_file()));
+    let base = found.unwrap_or(first);
     let value =
         100 + u32::from(first - base) * 26 * 26 + u32::from(second - a) * 26 + u32::from(third - a);
-    Some((base, value))
+    Some((base, value, found.is_some()))
 }
 
 /// D-139: extension of segment `n` in a set whose first letter is `base`, or
@@ -1115,16 +1494,17 @@ mod tests {
             let ext = segment_extension(b'E', n).unwrap();
             assert_eq!(
                 segment_number(&dir.path().join(format!("case.{ext}")), &ext),
-                Some((b'E', n)),
+                Some((b'E', n, true)),
                 "{ext}"
             );
         }
         assert_eq!(segment_number(&path, "E0A"), None);
         assert_eq!(segment_number(&path, "EaA"), None);
         assert_eq!(segment_number(&path, "101"), None);
-        // No `.?01` beside it: the extension's own letter starts the set.
+        // No `.?01` beside it: the extension's own letter starts the set,
+        // and the name is not certainly a segment name (D-140).
         let lone = dir.path().join("other.GAB");
-        assert_eq!(segment_number(&lone, "GAB"), Some((b'G', 101)));
+        assert_eq!(segment_number(&lone, "GAB"), Some((b'G', 101, false)));
     }
 
     #[test]

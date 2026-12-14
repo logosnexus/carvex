@@ -34,7 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::NamedTempFile;
 
-pub use e01::E01Image;
+pub(crate) use e01::existing_second_segment;
+pub use e01::{E01Image, MAX_OPEN_SEGMENTS};
 pub use free_stream::FreeStreamSource;
 pub use split::SplitRaw;
 pub use vhd::VhdImage;
@@ -693,6 +694,12 @@ fn open_image_inner(
                 Arc::clone(&regions),
                 &options.container,
             )?;
+            for message in image.warnings() {
+                notices.push(OpenWarning {
+                    code: "E01_UNNAMED_SEGMENT".to_string(),
+                    message: message.clone(),
+                });
+            }
             let len = image.len();
             let paths = image.source_paths();
             (Box::new(image), len, paths)

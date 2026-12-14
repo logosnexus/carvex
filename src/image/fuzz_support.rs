@@ -122,18 +122,55 @@ fn patch_descriptor(out: &mut [u8], pos: usize, next: u64, size: u64) {
 
 /// Build a complete EWF-E01 segment over `data` with the requested chunk size.
 pub fn build_e01_with_chunk(data: &[u8], compressed: bool, chunk_size: usize) -> Vec<u8> {
+    build_e01_segment(
+        data,
+        compressed,
+        chunk_size,
+        &E01SegmentSpec {
+            number: 1,
+            total_sectors: (data.len() / 512) as u64,
+            last: true,
+            set_id: [0; 16],
+        },
+    )
+}
+
+/// D-140: where one segment sits in a multi-segment EWF-E01 set.
+#[derive(Debug, Clone, Copy)]
+pub struct E01SegmentSpec {
+    /// Segment number written in the 13-byte header (1 for `.E01`).
+    pub number: u16,
+    /// Sectors of the whole media, declared by every segment.
+    pub total_sectors: u64,
+    /// The last segment ends with `done`, every other one with `next`.
+    pub last: bool,
+    /// Set identifier at offset 64 of the `volume`/`data` section.
+    pub set_id: [u8; 16],
+}
+
+/// D-140: one segment laid out like libewf writes a set: segment 1 carries
+/// `volume`, later segments `data` (the same 1052-byte layout); a segment
+/// that is not the last ends with a `next` section pointing to itself.
+pub fn build_e01_segment(
+    data: &[u8],
+    compressed: bool,
+    chunk_size: usize,
+    spec: &E01SegmentSpec,
+) -> Vec<u8> {
     let chunk_size = chunk_size.clamp(512, 64 * 1024);
     let mut out = Vec::new();
     out.extend_from_slice(b"EVF\x09\x0d\x0a\xff\x00");
     out.push(1);
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&spec.number.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
 
-    let volume_desc = put_descriptor(&mut out, "volume");
+    let kind = if spec.number <= 1 { "volume" } else { "data" };
+    let volume_desc = put_descriptor(&mut out, kind);
     let mut volume = vec![0u8; 1052];
     volume[8..12].copy_from_slice(&((chunk_size / 512) as u32).to_le_bytes());
     volume[12..16].copy_from_slice(&512u32.to_le_bytes());
-    volume[16..24].copy_from_slice(&((data.len() / 512) as u64).to_le_bytes());
+    volume[16..24].copy_from_slice(&spec.total_sectors.to_le_bytes());
+    volume[64..80].copy_from_slice(&spec.set_id);
     out.extend_from_slice(&volume);
     let next = out.len() as u64;
     patch_descriptor(&mut out, volume_desc, next, 1052);
@@ -179,8 +216,9 @@ pub fn build_e01_with_chunk(data: &[u8], compressed: bool, chunk_size: usize) ->
         (next as usize - table_data) as u64,
     );
 
-    let done_desc = put_descriptor(&mut out, "done");
-    patch_descriptor(&mut out, done_desc, done_desc as u64, 0);
+    let end = if spec.last { "done" } else { "next" };
+    let end_desc = put_descriptor(&mut out, end);
+    patch_descriptor(&mut out, end_desc, end_desc as u64, 0);
     out
 }
 
