@@ -160,6 +160,8 @@ pub(crate) fn record_unreadable_detail(
 }
 
 const READ_ERROR_SECTOR: u64 = 512;
+/// Largest sector size a source may report for the re-read loop.
+const MAX_READ_ERROR_SECTOR: u64 = 64 * 1024;
 
 /// Applies `--on-read-error` to sources that do not implement it themselves.
 ///
@@ -197,26 +199,35 @@ impl PolicySource {
         (0..=self.retries).any(|_| matches!(self.inner.read_at(offset, buf), Ok(n) if n == want))
     }
 
+    /// The re-read granularity: the inner source's sector size (4096 on a
+    /// 4Kn disk opened as a device), never less than 512 bytes.
+    fn retry_sector(&self) -> u64 {
+        let size = self.inner.sector_size();
+        if size.is_power_of_two() && (READ_ERROR_SECTOR..=MAX_READ_ERROR_SECTOR).contains(&size) {
+            size
+        } else {
+            READ_ERROR_SECTOR
+        }
+    }
+
     fn handle_error(&self, offset: u64, buf: &mut [u8], error: &io::Error) -> io::Result<usize> {
         // H-36: the coalescing key is stable and offset-free; the first full
         // error text is kept separately.
         let key = format!("read error ({:?})", error.kind());
         let detail = format!("read error at byte {offset}: {error}");
-        if self.policy == OnReadError::Abort {
-            record_unreadable_detail(&self.regions, offset, buf.len() as u64, &key, Some(&detail));
-            return Err(io::Error::new(
-                error.kind(),
-                format!("read aborted: {detail}"),
-            ));
-        }
-
+        // D-135 (review bug 7): every policy re-reads the failed range one
+        // sector at a time, with `--retries` extra attempts per sector, so a
+        // transient error is read away under `abort` too.  `abort` then stops
+        // at the first sector that stays unreadable and records that sector
+        // alone, instead of the whole chunk the first error came from.
         buf.fill(0);
+        let sector_size = self.retry_sector();
         let end = offset.saturating_add(buf.len() as u64);
         let mut cursor = offset;
-        let mut sector = [0u8; READ_ERROR_SECTOR as usize];
+        let mut sector = vec![0u8; usize::try_from(sector_size).unwrap_or(512)];
         while cursor < end {
-            let sector_start = cursor / READ_ERROR_SECTOR * READ_ERROR_SECTOR;
-            let sector_end = sector_start.saturating_add(READ_ERROR_SECTOR).min(end);
+            let sector_start = cursor / sector_size * sector_size;
+            let sector_end = sector_start.saturating_add(sector_size).min(end);
             let lo = cursor.max(sector_start);
             let hi = sector_end;
             let want = (hi - lo) as usize;
@@ -233,6 +244,13 @@ impl PolicySource {
                         io::Error::new(io::ErrorKind::InvalidData, "read-error destination")
                     })?
                     .copy_from_slice(tmp);
+            } else if self.policy == OnReadError::Abort {
+                let detail = format!("read error at byte {lo}: {error}");
+                record_unreadable_detail(&self.regions, lo, want as u64, &key, Some(&detail));
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("read aborted: {detail}"),
+                ));
             } else {
                 record_unreadable_detail(&self.regions, lo, want as u64, &key, Some(&detail));
             }
@@ -253,6 +271,10 @@ impl ImageSource for PolicySource {
 
     fn cache_bytes(&self) -> u64 {
         self.inner.cache_bytes()
+    }
+
+    fn sector_size(&self) -> u64 {
+        self.inner.sector_size()
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
@@ -1056,6 +1078,82 @@ mod tests {
         // ... and three failures need two retries.
         assert_eq!(read(3, 1), (false, true, 1));
         assert_eq!(read(3, 2), (true, false, 0));
+    }
+
+    /// D-135 (review bug 7): under `abort` a failed chunk is re-read one
+    /// sector at a time with `--retries` before giving up, and only the
+    /// sector that stays unreadable is recorded.
+    #[test]
+    fn abort_retries_each_sector_and_records_only_the_bad_one() {
+        let sector = READ_ERROR_SECTOR;
+        let run = |failures: u32, retries: u32| {
+            let regions: RegionLog = Arc::new(Mutex::new(Vec::new()));
+            let source = PolicySource::new(
+                Box::new(FlakySource {
+                    data: vec![0xA5; usize::try_from(sector).unwrap() * 4],
+                    fail_at: sector * 2,
+                    failures: std::sync::atomic::AtomicU32::new(failures),
+                }),
+                OnReadError::Abort,
+                Arc::clone(&regions),
+            )
+            .with_retries(retries);
+            let mut buf = vec![1u8; usize::try_from(sector).unwrap() * 4];
+            let result = source.read_at(0, &mut buf);
+            let logged = regions.lock().unwrap().clone();
+            (result.is_ok(), buf.iter().all(|b| *b == 0xA5), logged)
+        };
+        // The chunk read and the first sector re-read fail; one retry reads
+        // the sector, so nothing is aborted or recorded.
+        let (ok, intact, logged) = run(2, 1);
+        assert!(ok && intact && logged.is_empty(), "{logged:?}");
+        // Without retries the same transient error aborts ...
+        let (ok, _, logged) = run(2, 0);
+        assert!(!ok);
+        // ... and the record names the bad sector, not the whole chunk.
+        assert_eq!(logged.len(), 1);
+        assert_eq!((logged[0].offset, logged[0].len), (sector * 2, sector));
+        assert!(logged[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains(&format!("byte {}", sector * 2)));
+    }
+
+    /// D-136: a source with larger sectors (a 4Kn device) is re-read in
+    /// units of its own sector size.
+    #[test]
+    fn the_re_read_unit_follows_the_source_sector_size() {
+        struct BigSectors(FlakySource);
+        impl ImageSource for BigSectors {
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.read_at(offset, buf)
+            }
+            fn sector_size(&self) -> u64 {
+                4096
+            }
+        }
+        let regions: RegionLog = Arc::new(Mutex::new(Vec::new()));
+        let source = PolicySource::new(
+            Box::new(BigSectors(FlakySource {
+                data: vec![0xA5; 4 * 4096],
+                fail_at: 4096 + 100,
+                failures: std::sync::atomic::AtomicU32::new(u32::MAX),
+            })),
+            OnReadError::ZeroFill,
+            Arc::clone(&regions),
+        );
+        let mut buf = vec![1u8; 4 * 4096];
+        assert_eq!(source.read_at(0, &mut buf).unwrap(), buf.len());
+        let logged = regions.lock().unwrap();
+        assert_eq!(logged.len(), 1);
+        assert_eq!((logged[0].offset, logged[0].len), (4096, 4096));
+        assert!(buf[..4096].iter().all(|b| *b == 0xA5));
+        assert!(buf[4096..8192].iter().all(|b| *b == 0));
+        assert!(buf[8192..].iter().all(|b| *b == 0xA5));
     }
 
     #[test]

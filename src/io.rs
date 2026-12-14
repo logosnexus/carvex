@@ -47,6 +47,13 @@ pub trait ImageSource: Send + Sync {
     fn cache_bytes(&self) -> u64 {
         0
     }
+
+    /// D-136: the size of the unit the source can read on its own, used to
+    /// re-read around a read error.  512 unless the source is a device that
+    /// reports another logical sector size (a 4Kn disk on Windows).
+    fn sector_size(&self) -> u64 {
+        512
+    }
 }
 
 /// A regular file opened read-only.
