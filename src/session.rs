@@ -345,6 +345,20 @@ pub fn load(
             kind,
         });
     }
+    // D-135 (review bug 4): a session that did not reach its own limit is
+    // accepted for any current limit, so the current limit must be checked
+    // here.  A fresh scan with a lower limit would stop early and warn
+    // `CANDIDATE_LIMIT`; which candidates it keeps depends on the per-chunk
+    // quotas, which a saved, sorted list cannot reproduce exactly, so the
+    // resume is refused instead of cut.
+    if u64::try_from(candidates.len()).unwrap_or(u64::MAX) > current.max_candidates {
+        return Err(refuse(format!(
+            "it holds {} candidate(s) of the requested types, more than this run's candidate limit of {}; \
+             a fresh scan would stop at that limit, so run without --resume or raise --max-candidates",
+            candidates.len(),
+            current.max_candidates
+        )));
+    }
     if candidates.is_empty() && !session.candidates.is_empty() {
         bail!(
             "cannot resume from '{}': none of its candidates is of a requested type",
