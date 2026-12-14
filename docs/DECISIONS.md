@@ -4717,3 +4717,70 @@ decision, and the consequences.
   end of whole pages up to the medium's end, because filler cannot be told
   from pages without them; not tested on Office files written by Microsoft
   Office itself, or on real deleted-file images.
+
+## D-138. `lazare image` writes E01; `info` and `image` show the banner (2026-12-14)
+
+- **Context:** the owner reported that `./lazare.exe image` shows no banner and
+  asked for E01 as an output of `lazare image`, then that `lazare info` has no
+  banner either. Since D-126 only `scan` called `ui::banner()`; `ui_config`
+  forced `no_banner` for every other command, so this was by construction, not
+  a Windows console problem. `lazare image` (D-132) could read E01 but wrote
+  only raw files.
+- **Decision:**
+  1. **Banner.** `info` and `image` call `ui::banner()` like `scan` and take
+     `--no-banner` (Display group). The rules of D-134 are unchanged: terminal
+     only, never on a pipe unless `--color always`, stderr only, so `info`'s
+     stdout and `image --json` are unchanged. `signatures` stays plain.
+  2. **Output format.** `--output-format auto|raw|e01`, `auto` by default: an
+     output named `*.E01` (any case) is an E01, every other name raw.
+     `--output-format e01` requires the `.E01` name, because readers find the
+     first segment by its extension. E01-only options (`--compression` and the
+     five case fields) on a raw image, and `--sparse` on an E01, are errors
+     before anything is opened, so no option is silently ignored.
+  3. **Writer** (`src/ewf_write.rs`, no `unsafe`, indexing denied). One segment
+     file laid out as `header2`, `header2`, `header`, `volume`, then groups of
+     `sectors`/`table`/`table2`, then `data`, `error2` (only when ranges were
+     unreadable), `hash`, `done`, following the libyal EWF specification:
+     - 64 sectors of 512 bytes per chunk; zlib (`fast` = level 1, the default;
+       `best` = 9; `none` stores every chunk) and a chunk is stored with its
+       Adler-32 whenever zlib would not make it smaller. All-zero chunks reuse
+       one compressed block. Chunks of one read are compressed in parallel
+       (rayon) and written in order.
+     - A group holds at most 16 375 chunks, the limit every EWF reader accepts;
+       its `table` carries the base offset (EnCase 6 layout) and its relative
+       offsets stay far below the 31-bit limit (a group is < 513 MiB).
+     - `header2` is the EnCase 4 layout in UTF-16LE with a BOM (any script);
+       `header` is ASCII with CR LF and `r` (compression), other characters as
+       `?`. Dates are UTC (`header`) and Unix seconds (`header2`). `av` is the
+       lazare version, `ov` the OS. Fields may not contain a tab or line break
+       and are limited to 2 999 characters (EnCase's limit).
+     - `volume`/`data`: fixed media, "image file" flag, compression level,
+       error granularity 64, a version-4 set identifier from SHA-256 of the
+       time, the process id and the output path.
+     - `error2` lists the unreadable byte ranges as merged sector ranges (a
+       range past sector 2^32 - 1 is left to the map). `hash` holds the MD5
+       of the media; `done` points at itself with size 0, as EnCase and FTK
+       Imager 2.9+ write it.
+     - A source that is not whole 512-byte sectors is padded with zeroes; the
+       summary warns (`IMAGE_E01_PADDED`) and the SHA-256 and MD5 cover the
+       padding, i.e. what the E01 holds.
+  4. **Same publishing rules as D-132.** The E01 goes to a private temporary
+     file and is published by a hard link at the end; an error or interrupt
+     leaves nothing. The map gains `output_format`, `image_size` and `md5`
+     (E01 only); `size` stays the source length. New dependency `md-5` 0.10
+     (RustCrypto, MIT/Apache-2.0, same `digest` family as `sha2`).
+- **Rejected:** several segment files (needs the libyal `.E01`..`.E99`,
+  `.EAA`.. naming; lazare's own reader decodes the two suffix characters as
+  base 36, so it would not find `.E10` of such a set: a separate fix); the
+  SHA-1 `digest` section (no SHA-1 dependency for an optional section);
+  writing EWF2/Ex01; local time in `header` (no time-zone database).
+- **Evidence:** `tests/imaging_e01.rs` (6) walks every written file by the
+  specification (every descriptor, table, table2 mirror, chunk Adler-32 or
+  zlib stream, `error2` and `hash` checksum) and reads it back with lazare's
+  reader: odd-length source with UTF-16 case fields, the three compression
+  levels, a 16 378-chunk source split into two tables, a damaged source chunk
+  listed in `error2` as sectors 128..192, the format and option rules, and a
+  scan of the E01 that finds the same three files as the raw scan. Unit tests
+  (4) cover the section chain, the headers, refused fields and the sector
+  merge. An independent Python walk (zlib, hashlib) agreed on a 5.4 MiB image.
+  libewf, EnCase and FTK Imager were not available to open the files.

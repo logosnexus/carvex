@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `lazare image` writes E01 (D-138): an output named `*.E01` or
+  `--output-format e01` gives one EWF-E01 segment with zlib chunks
+  (`--compression none|fast|best`), an MD5 `hash` section, an `error2` section
+  for unreadable ranges and the case fields `--case-number`,
+  `--evidence-number`, `--description`, `--examiner`, `--notes`. The map gains
+  `output_format`, `image_size` and, for E01, `md5`. New dependency: `md-5`
+  (RustCrypto, the family of `sha2`).
 - Opt-in DOCX, XLSX and SQLite carving (D-137): `--types docx,xlsx,sqlite`
   (the default stays `jpeg,png,pdf`). DOCX and XLSX are walked as ZIP archives,
   told apart by the OOXML main part, and checked entry by entry (CRC-32) with
@@ -222,6 +229,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `lazare info` and `lazare image` now show the banner on a terminal like
+  `scan`, and take `--no-banner` (D-138).
 - Review of the D-134 branch (D-135):
   - A FAT12/FAT16 image cut short (a partial acquisition) was typed from the
     clusters left in the file, so a truncated FAT16 volume could be read as

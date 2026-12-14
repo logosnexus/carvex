@@ -98,7 +98,7 @@ backtraces:
 | `--debug` | off | like `-vv`, plus error chains and backtraces (all commands) |
 | `--color auto\|always\|never` | `auto` | `auto` colours only a terminal and honours `NO_COLOR`, `CLICOLOR=0` and `TERM=dumb`; `always` overrides `NO_COLOR` (all commands) |
 | `--no-color` | off | same as `--color never`, and wins over `--color` (all commands) |
-| `--no-banner` | off | omit the logo, tagline and disclaimer (also the way out if the automatic character-set choice is wrong for a console) |
+| `--no-banner` | off | omit the logo, tagline and disclaimer (also the way out if the automatic character-set choice is wrong for a console); also on `info` and `image` (D-138) |
 | `--json` | off | NDJSON on stdout: one object per finding, then a summary object |
 | `--log-file PATH` | off | append a plain-text copy (a `# Lazare v... log started ...` header, then configuration, log lines, findings, table, summary; no colour, banner or status line); an unwritable path is an error |
 
@@ -114,12 +114,17 @@ never gets the status line, and gets the banner and colour only with
 `--color always`. A `--log-file` inside the output directory counts as content
 for the "output directory is not empty" check.
 
+**`lazare info`** and **`lazare image`** show the same banner as `scan` on a
+terminal (D-138; before, only `scan` had one) and take `--no-banner`. `info`
+keeps its data on stdout; the banner is on stderr.
+
 **`lazare image`** (D-132) uses the same layers: an `Imaging` status line
 (bytes, rate, ETA and the unreadable sectors so far, in a terminal only),
 `[*]` log lines, a `Summary` block ending with `ending @ ...` and
 `warning[IMAGE_UNREADABLE_RANGES]` when ranges could not be read. Its `--json`
-prints the map document on stdout instead of NDJSON; it has no `-q`, `-v`,
-`--no-banner` or `--log-file`.
+prints the map document on stdout instead of NDJSON; it has no `-q`, `-v` or
+`--log-file`. Writing an E01 adds a `Format` and an `MD5` row to the summary,
+and `warning[IMAGE_E01_PADDED]` when the source is not whole sectors.
 
 **`--json`** lines are built from the final report (exactly its `files[]`,
 free-stream and metadata results included) and printed after the scan:
