@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-14
+
 ### Added
 
 - `carvex image` writes E01 (D-138): an output named `*.E01` or
@@ -474,6 +476,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Release automation: a `v*.*.*` tag now builds six archives
+  (`x86_64-unknown-linux-gnu` against glibc 2.28, static
+  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
+  `x86_64-pc-windows-msvc`, and both Apple targets), publishes them with
+  `SHA256SUMS`, build-provenance attestations, `install.sh` and an amd64
+  `.deb`. A `workflow_dispatch` run with `publish=false` builds the same
+  artifacts without creating a release. Release binaries use fat LTO and
+  stripped symbols.
+- The static Linux archives use `mimalloc` on musl only. The 0.3.1 musl build
+  failed X23 (2.452 s default vs 1.048 s single-thread, 2.34x) and R5
+  (5.020 s); with `mimalloc` the same controls pass and X23 parallel carving
+  is faster than `--threads 1`. The committed `dist/` Linux binary remains the
+  glibc-linked build documented in `dist/README.md`.
 - Default scan types (D-141): a scan with no `--types` now checks every
   supported signature (JPEG, PNG, PDF, DOCX, XLSX and SQLite) instead of only
   JPEG/PNG/PDF; `--types` still narrows the set, and the run configuration

@@ -2,7 +2,7 @@
 
 > **Canonical source:** <https://github.com/logosnexus/carvex>
 >
-> **Release:** 0.3.1
+> **Release:** 0.3.2
 >
 > **Audience:** forensic examiners, incident responders, researchers, and
 > engineers who need to recover or validate files from disk images.
@@ -15,7 +15,7 @@ first installation, use the [installation guide](INSTALL.md).
 
 | I want to… | Read |
 |---|---|
-| Install CarveX on Linux or Windows | [Installation guide](INSTALL.md) |
+| Install CarveX on Linux, macOS or Windows | [Installation guide](INSTALL.md) |
 | Recover deleted files from an image for the first time | [Quick start](QUICKSTART.md) |
 | Look up a command, flag, or exit code | [README command reference](../README.md#command-reference) |
 | Understand the report format | [README: reports](../README.md#reports-and-evidence-integrity) and [`report.schema.json`](report.schema.json) |
@@ -42,7 +42,7 @@ explanation provides context and rationale.
 
 | Document | Task |
 |---|---|
-| [Installation](INSTALL.md) | Install prebuilt binaries or build from source; verify checksums and the toolchain. |
+| [Installation](INSTALL.md) | Install release archives or the `.deb` on Linux, macOS or Windows; verify checksums, attestations and the toolchain. |
 | [CFReDS dataset](CFREDS.md) | Download, verify, and scan the NIST CFReDS Data Leakage Case images. |
 | [Performance measurement](PERFORMANCE.md) | Reproduce Part O throughput and memory measurements without changing output identity. |
 
