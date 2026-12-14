@@ -101,6 +101,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "carvex-winio",
  "clap",
  "crc32fast",
  "ctrlc",
@@ -123,6 +124,13 @@ dependencies = [
  "carvex",
  "libfuzzer-sys",
  "tempfile",
+]
+
+[[package]]
+name = "carvex-winio"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
