@@ -98,9 +98,10 @@ cargo test
 The tag triggers `.github/workflows/release.yml`, which verifies that the tag
 matches `Cargo.toml`, builds the six targets, runs each binary, packages the
 archives, writes `SHA256SUMS`, attests the assets and creates the GitHub
-Release. Run the workflow manually with `publish=false` for a dry run that
-builds and uploads workflow artifacts without creating a release. The job needs
-only `GITHUB_TOKEN`; no repository secrets are required.
+Release. After the workflow is on the default branch, run it manually with
+`publish=false` for a dry run that builds and uploads workflow artifacts
+without creating a release; do this before pushing a release tag. The job
+needs only `GITHUB_TOKEN`; no repository secrets are required.
 
 Do not move or reuse a published tag. If a release fails before publishing,
 fix the workflow on the branch, then create a new patch version.
