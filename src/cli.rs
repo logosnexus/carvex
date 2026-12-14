@@ -3,6 +3,7 @@
 mod image_cmd;
 
 use crate::fs::{self, FsInfo, PartitionSel};
+use crate::imaging;
 use crate::io::{
     open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, InputFormat,
     OnReadError, OpenOptions, OpenedImage, RegionLog, UnreadableRegion, VhdSectorBitmap,
@@ -468,6 +469,14 @@ struct ScanArgs {
 /// evidence was skipped, see `Warning::incomplete`).
 pub fn run() -> Result<i32> {
     let cli = parse_cli();
+    // D-135 (review bug 2): the log file is opened (in append mode) by
+    // `ui::init`, so the path check has to come first.  The backing files of
+    // split and container images are checked again once the image is open.
+    if let Command::Scan(args) = &cli.command {
+        if args.image != Path::new("-") {
+            refuse_scan_outputs_over(args, std::slice::from_ref(&args.image))?;
+        }
+    }
     ui::init(ui_config(&cli))?;
     match cli.command {
         Command::Info(args) => info(args),
@@ -678,6 +687,60 @@ fn announce_fs(f: &FsInfo) {
         },
         f.free_extents.len()
     ));
+}
+
+/// Every file a scan writes besides the output directory, with the option
+/// that names it, plus `--resume` (an input that no report may replace).
+fn scan_file_paths(args: &ScanArgs) -> Vec<(&'static str, &Path)> {
+    [
+        ("--save-session", args.save_session.as_deref()),
+        ("--resume", args.resume.as_deref()),
+        ("--json-report", args.json_report.as_deref()),
+        ("--csv-report", args.csv_report.as_deref()),
+        ("--html-report", args.html_report.as_deref()),
+        ("--log-file", args.log_file.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(flag, path)| path.map(|p| (flag, p)))
+    .collect()
+}
+
+/// D-135 (review bug 2): refuse a session, report or log path that is one of
+/// the image's `inputs`, or that is the same file as another of these paths.
+/// `carvex image` has had this check (`refuse_same_file`) since D-132; a scan
+/// that wrote its session or report over the evidence image destroyed it
+/// while still finishing normally through the already open handle.
+fn refuse_scan_outputs_over(args: &ScanArgs, inputs: &[PathBuf]) -> Result<()> {
+    let files = scan_file_paths(args);
+    for (flag, path) in &files {
+        if *flag == "--resume" {
+            continue;
+        }
+        imaging::refuse_same_file(inputs, path, "image")
+            .with_context(|| format!("{flag} would overwrite the input image"))?;
+    }
+    for (i, (first_flag, first)) in files.iter().enumerate() {
+        for (flag, path) in files.iter().skip(i + 1) {
+            let label = format!("{first_flag} file");
+            imaging::refuse_same_file(&[first.to_path_buf()], path, &label)
+                .with_context(|| format!("{first_flag} and {flag} name the same file"))?;
+        }
+    }
+    Ok(())
+}
+
+/// D-135 (review bug 2): the check above, against every file that backs the
+/// opened image (each split, E01, VHD or VMDK segment, not just the named one).
+fn refuse_scan_outputs_over_backing_files(
+    args: &ScanArgs,
+    image: &crate::io::OpenedImage,
+) -> Result<()> {
+    let backing: Vec<PathBuf> = image
+        .identity
+        .as_ref()
+        .map(|identity| identity.files().iter().map(|f| f.path.clone()).collect())
+        .unwrap_or_default();
+    refuse_scan_outputs_over(args, &backing)
 }
 
 fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
@@ -1729,6 +1792,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .as_ref()
         .and_then(super::image::SourceIdentity::initial_mtime);
     let image_sha256 = if args.hash_image {
+    refuse_scan_outputs_over_backing_files(&args, &image)?;
         ui::info(format_args!("hashing source image (SHA-256)..."));
         Some(sha256_source(source)?)
     } else {

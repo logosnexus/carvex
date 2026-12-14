@@ -732,3 +732,108 @@ fn verified_only_withholds_structural_results() {
     assert_eq!(report["stats"]["skipped_verified_only"], 3);
     assert_eq!(report["options"]["verified_only"], true);
 }
+
+/// D-135 (review bug 2): a session, report or log path that names the input
+/// image is refused before anything is written, so the evidence survives.
+#[test]
+fn a_scan_refuses_to_write_any_file_over_its_input_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let before = fs::read(&image).unwrap();
+    let image_arg = image.to_str().unwrap();
+    // The same file under another spelling must be caught too.
+    let dotted = dir.path().join(".").join("source.img");
+
+    for flag in [
+        "--save-session",
+        "--json-report",
+        "--csv-report",
+        "--html-report",
+        "--log-file",
+    ] {
+        for target in [image_arg, dotted.to_str().unwrap()] {
+            let out_dir = dir
+                .path()
+                .join(format!("out{}", flag.trim_start_matches('-')));
+            let out = run(&[
+                "scan",
+                image_arg,
+                "-o",
+                out_dir.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--quiet",
+                flag,
+                target,
+            ]);
+            assert_ne!(out.status.code(), Some(0), "{flag} {target} was accepted");
+            assert!(
+                stderr(&out).contains("would overwrite the input image"),
+                "{flag}: {}",
+                stderr(&out)
+            );
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                before,
+                "{flag} changed the image"
+            );
+        }
+    }
+}
+
+/// D-135 (review bug 2): two outputs that name the same file are refused,
+/// since the later writer would silently replace the earlier one.
+#[test]
+fn a_scan_refuses_two_outputs_that_name_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let shared = dir.path().join("report.out");
+    let out = run(&[
+        "scan",
+        image.to_str().unwrap(),
+        "-o",
+        dir.path().join("out").to_str().unwrap(),
+        "--mode",
+        "raw",
+        "--no-fs",
+        "--quiet",
+        "--json-report",
+        shared.to_str().unwrap(),
+        "--csv-report",
+        shared.to_str().unwrap(),
+    ]);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        stderr(&out).contains("--json-report and --csv-report name the same file"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!shared.exists(), "a report was written before the refusal");
+}
+
+/// D-135 (review bug 2): a hard link to the image is the same file even
+/// though its name differs.
+#[cfg(unix)]
+#[test]
+fn a_scan_refuses_a_report_that_is_a_hard_link_to_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let before = fs::read(&image).unwrap();
+    let link = dir.path().join("looks-harmless.json");
+    fs::hard_link(&image, &link).unwrap();
+    let out = run(&[
+        "scan",
+        image.to_str().unwrap(),
+        "-o",
+        dir.path().join("out").to_str().unwrap(),
+        "--mode",
+        "raw",
+        "--no-fs",
+        "--quiet",
+        "--json-report",
+        link.to_str().unwrap(),
+    ]);
+    assert_ne!(out.status.code(), Some(0));
+    assert_eq!(fs::read(&image).unwrap(), before);
+}
