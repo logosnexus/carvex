@@ -16,6 +16,20 @@ use std::io::{Cursor, Read, Write};
 const MAX_JPEG_PIXELS: u64 = 100_000_000;
 /// Most pixels a PNG may declare (it is inflated in full before shrinking).
 const MAX_PNG_PIXELS: u64 = 16_000_000;
+/// D-135 (review bug 3): default bound on the memory one preview decode may
+/// use; the CLI passes the smaller of `--max-validator-memory` and
+/// `--max-memory`.
+pub const DEFAULT_PREVIEW_MEMORY: u64 = crate::signatures::DEFAULT_MAX_VALIDATOR_MEMORY;
+/// A Huffman-coded 8x8 block needs at least two entropy bits, so one byte of
+/// a JPEG can justify at most 256 samples; twice that is the most a preview
+/// accepts (the same bound as `--validate decode`).
+const JPEG_SAMPLES_PER_BYTE: u64 = 512;
+/// A PNG whose inflated scanlines and RGB copy fit in this many bytes is
+/// previewed whatever its compression ratio ...
+const PNG_SMALL_DECODE: u64 = 32 * 1024 * 1024;
+/// ... a larger one only when that memory is at most this many times its
+/// compressed `IDAT` length (a deflate bomb reaches about 1,000).
+const PNG_MAX_INFLATE_RATIO: u64 = 64;
 /// A decoded RGB preview source, bytes.
 const GRAY: u8 = 0x80;
 
@@ -39,11 +53,13 @@ struct Rgb {
 
 /// Preview of `bytes` no larger than `max_side` pixels on its longest side, or
 /// `None` when the data is not a decodable JPEG/PNG or exceeds the bounds.
-pub fn thumbnail(kind: FileType, bytes: &[u8], max_side: u32) -> Option<Thumb> {
+/// `max_memory` bounds what the decoder may allocate; an image that would need
+/// more gets no preview.
+pub fn thumbnail(kind: FileType, bytes: &[u8], max_side: u32, max_memory: u64) -> Option<Thumb> {
     let max_side = max_side.clamp(16, 512);
     let image = match kind {
-        FileType::Jpeg => decode_jpeg(bytes, max_side)?,
-        FileType::Png => decode_png(bytes)?,
+        FileType::Jpeg => decode_jpeg(bytes, max_side, max_memory)?,
+        FileType::Png => decode_png(bytes, max_memory)?,
         FileType::Pdf => return None,
     };
     let small = shrink(&image, max_side)?;
@@ -55,7 +71,35 @@ pub fn thumbnail(kind: FileType, bytes: &[u8], max_side: u32) -> Option<Thumb> {
     })
 }
 
-fn decode_jpeg(bytes: &[u8], max_side: u32) -> Option<Rgb> {
+/// D-135 (review bug 3): the bytes a `jpeg-decoder` 0.3 decode of this frame
+/// may allocate, or `None` when the frame claim is not plausible for the
+/// file.  A progressive decoder keeps an `i16` coefficient for every sample
+/// of the full-resolution frame whatever `scale()` asks for; a sequential one
+/// works at the scaled size.  `scaled` is the output size `scale()` chose.
+fn jpeg_decode_cost(bytes: &[u8], scaled: (u16, u16)) -> Option<u64> {
+    let claim = crate::signatures::jpeg::frame_claim(bytes)?;
+    let samples = u64::from(claim.width)
+        .checked_mul(u64::from(claim.height))?
+        .checked_mul(u64::from(claim.components))?;
+    let plausible = u64::try_from(bytes.len())
+        .ok()?
+        .saturating_mul(JPEG_SAMPLES_PER_BYTE);
+    if !claim.arithmetic && samples > plausible {
+        return None;
+    }
+    let output = u64::from(scaled.0)
+        .checked_mul(u64::from(scaled.1))?
+        .checked_mul(u64::from(claim.components))?;
+    let working = if claim.progressive {
+        samples.checked_mul(2)?
+    } else {
+        output.checked_mul(2)?
+    };
+    // The decoded output and the RGB copy made from it.
+    working.checked_add(output.checked_mul(2)?)
+}
+
+fn decode_jpeg(bytes: &[u8], max_side: u32, max_memory: u64) -> Option<Rgb> {
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
     decoder.read_info().ok()?;
     let info = decoder.info()?;
@@ -66,6 +110,9 @@ fn decode_jpeg(bytes: &[u8], max_side: u32) -> Option<Rgb> {
     // costs about as much as a 0.4 MP one.
     let side = u16::try_from(max_side).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
+    if jpeg_decode_cost(bytes, (width, height))? > max_memory {
+        return None;
+    }
     let data = decoder.decode().ok()?;
     let count = usize::from(width) * usize::from(height);
     let pixels = match info.pixel_format {
@@ -270,7 +317,7 @@ fn pixel_rgb(header: &PngHeader, palette: &[u8], line: &[u8], x: usize) -> Optio
     }
 }
 
-fn decode_png(bytes: &[u8]) -> Option<Rgb> {
+fn decode_png(bytes: &[u8], max_memory: u64) -> Option<Rgb> {
     let (header, palette, idat) = png_chunks(bytes)?;
     let (width, height) = (
         usize::try_from(header.width).ok()?,
@@ -286,6 +333,20 @@ fn decode_png(bytes: &[u8]) -> Option<Rgb> {
     }
     let row_len = width.checked_mul(header.pixel_bits())?.div_ceil(8);
     let expected = row_len.checked_add(1)?.checked_mul(height)?;
+    // D-135 (review bug 3): the inflated scanlines and the RGB copy are both
+    // held at full size, so bound them by `max_memory` and, past a small
+    // floor, by the compressed size: a 124 KB zlib bomb declaring 4000x4000
+    // 16-bit RGBA would otherwise take 180 MB for a 128-pixel preview.
+    let cost = u64::try_from(expected)
+        .ok()?
+        .checked_add(u64::try_from(width.checked_mul(height)?.checked_mul(3)?).ok()?)?;
+    let by_ratio = u64::try_from(idat.len())
+        .ok()?
+        .saturating_mul(PNG_MAX_INFLATE_RATIO)
+        .max(PNG_SMALL_DECODE);
+    if cost > max_memory.min(by_ratio) {
+        return None;
+    }
     let mut raw = Vec::with_capacity(expected.min(1 << 20));
     // A truncated stream still yields the rows that were intact.
     let _ = flate2::read::ZlibDecoder::new(idat.as_slice())
@@ -509,7 +570,7 @@ mod tests {
     #[test]
     fn png_unfiltering_round_trips_every_filter_type() {
         let (png, plain) = png_with_all_filters(23, 17);
-        let decoded = decode_png(&png).expect("decodes");
+        let decoded = decode_png(&png, DEFAULT_PREVIEW_MEMORY).expect("decodes");
         assert_eq!((decoded.width, decoded.height), (23, 17));
         assert_eq!(decoded.pixels, plain);
     }
@@ -518,7 +579,8 @@ mod tests {
     fn a_truncated_png_still_previews_its_intact_rows() {
         let (png, plain) = png_with_all_filters(23, 17);
         let cut = png.len() - 80;
-        let decoded = decode_png(png.get(..cut).unwrap()).expect("partial decode");
+        let decoded =
+            decode_png(png.get(..cut).unwrap(), DEFAULT_PREVIEW_MEMORY).expect("partial decode");
         assert_eq!(decoded.height, 17);
         // The first rows match the original, the tail is the gray fill.
         assert_eq!(decoded.pixels.get(..23 * 3 * 4), plain.get(..23 * 3 * 4));
@@ -528,9 +590,10 @@ mod tests {
     #[test]
     fn thumbnails_respect_the_longest_side_and_stay_valid_pngs() {
         let (png, _) = png_with_all_filters(300, 150);
-        let thumb = thumbnail(FileType::Png, &png, 64).expect("thumb");
+        let thumb = thumbnail(FileType::Png, &png, 64, DEFAULT_PREVIEW_MEMORY).expect("thumb");
         assert_eq!((thumb.width, thumb.height), (64, 32));
-        let again = decode_png(&thumb.png).expect("the thumbnail is itself a PNG we can read");
+        let again = decode_png(&thumb.png, DEFAULT_PREVIEW_MEMORY)
+            .expect("the thumbnail is itself a PNG we can read");
         assert_eq!((again.width, again.height), (64, 32));
     }
 
@@ -543,21 +606,21 @@ mod tests {
         header.extend_from_slice(&100_000u32.to_be_bytes());
         header.extend_from_slice(&[8, 2, 0, 0, 0]);
         chunk(&mut png, b"IHDR", &header).unwrap();
-        assert!(thumbnail(FileType::Png, &png, 64).is_none());
-        assert!(thumbnail(FileType::Pdf, b"%PDF-1.4", 64).is_none());
-        assert!(thumbnail(FileType::Jpeg, b"not a jpeg", 64).is_none());
+        assert!(thumbnail(FileType::Png, &png, 64, DEFAULT_PREVIEW_MEMORY).is_none());
+        assert!(thumbnail(FileType::Pdf, b"%PDF-1.4", 64, DEFAULT_PREVIEW_MEMORY).is_none());
+        assert!(thumbnail(FileType::Jpeg, b"not a jpeg", 64, DEFAULT_PREVIEW_MEMORY).is_none());
     }
 
     #[test]
     fn interlaced_and_illegal_colour_depth_pairs_are_not_previewed() {
         let (png, _) = png_with_all_filters(9, 9);
-        assert!(decode_png(&png).is_some());
+        assert!(decode_png(&png, DEFAULT_PREVIEW_MEMORY).is_some());
         let mut interlaced = png.clone();
         interlaced[8 + 8 + 12] = 1;
-        assert!(decode_png(&interlaced).is_none());
+        assert!(decode_png(&interlaced, DEFAULT_PREVIEW_MEMORY).is_none());
         let mut illegal = png.clone();
         illegal[8 + 8 + 8] = 4; // 4-bit truecolour does not exist
-        assert!(decode_png(&illegal).is_none());
+        assert!(decode_png(&illegal, DEFAULT_PREVIEW_MEMORY).is_none());
     }
 
     /// A PNG with the given header fields and raw (already unfiltered, filter
@@ -594,31 +657,102 @@ mod tests {
     #[test]
     fn low_and_high_bit_depths_decode_to_the_expected_colours() {
         // 1-bit gray: alternating white/black.
-        let one = decode_png(&png_from_rows(8, 1, 1, 0, &[], &[&[0b1010_1010]])).unwrap();
+        let one = decode_png(
+            &png_from_rows(8, 1, 1, 0, &[], &[&[0b1010_1010]]),
+            DEFAULT_PREVIEW_MEMORY,
+        )
+        .unwrap();
         let grays: Vec<u8> = one.pixels.chunks(3).map(|p| p[0]).collect();
         assert_eq!(grays, [255, 0, 255, 0, 255, 0, 255, 0]);
         // 2-bit gray: four levels scaled to 0..255.
-        let two = decode_png(&png_from_rows(4, 1, 2, 0, &[], &[&[0b0001_1011]])).unwrap();
+        let two = decode_png(
+            &png_from_rows(4, 1, 2, 0, &[], &[&[0b0001_1011]]),
+            DEFAULT_PREVIEW_MEMORY,
+        )
+        .unwrap();
         let grays: Vec<u8> = two.pixels.chunks(3).map(|p| p[0]).collect();
         assert_eq!(grays, [0, 85, 170, 255]);
         // 4-bit palette, odd width so the last nibble is padding.
         let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255];
-        let four = decode_png(&png_from_rows(3, 1, 4, 3, &palette, &[&[0x01, 0x20]])).unwrap();
+        let four = decode_png(
+            &png_from_rows(3, 1, 4, 3, &palette, &[&[0x01, 0x20]]),
+            DEFAULT_PREVIEW_MEMORY,
+        )
+        .unwrap();
         assert_eq!(four.pixels, [255, 0, 0, 0, 255, 0, 0, 0, 255]);
         // 16-bit RGB keeps the high byte of every sample.
-        let sixteen = decode_png(&png_from_rows(
-            1,
-            1,
-            16,
-            2,
-            &[],
-            &[&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]],
-        ))
+        let sixteen = decode_png(
+            &png_from_rows(1, 1, 16, 2, &[], &[&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]]),
+            DEFAULT_PREVIEW_MEMORY,
+        )
         .unwrap();
         assert_eq!(sixteen.pixels, [0x12, 0x56, 0x9A]);
         // 8-bit gray + alpha ignores the alpha channel.
-        let ga = decode_png(&png_from_rows(2, 1, 8, 4, &[], &[&[10, 255, 200, 0]])).unwrap();
+        let ga = decode_png(
+            &png_from_rows(2, 1, 8, 4, &[], &[&[10, 255, 200, 0]]),
+            DEFAULT_PREVIEW_MEMORY,
+        )
+        .unwrap();
         assert_eq!(ga.pixels, [10, 10, 10, 200, 200, 200]);
+    }
+
+    /// A JPEG that is only SOI, an SOF of the given marker and size, and EOI.
+    fn jpeg_claim(marker: u8, width: u16, height: u16) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, marker, 0x00, 0x11, 8];
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.push(3);
+        for id in 1..=3u8 {
+            out.extend_from_slice(&[id, 0x11, 0]);
+        }
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    /// D-135 (review bug 3): a few hundred bytes declaring a 10000x10000
+    /// progressive frame made `jpeg-decoder` allocate about 578 MB of
+    /// coefficients for a 128-pixel preview.  The claim is refused first.
+    #[test]
+    fn a_tiny_jpeg_claiming_a_huge_progressive_frame_is_not_decoded() {
+        let mut huge = jpeg_claim(0xC2, 10_000, 10_000);
+        huge.resize(569, 0);
+        assert_eq!(jpeg_decode_cost(&huge, (128, 128)), None, "implausible");
+        assert!(thumbnail(FileType::Jpeg, &huge, 128, DEFAULT_PREVIEW_MEMORY).is_none());
+        // A plausible progressive frame is charged at full resolution, a
+        // sequential one at the scaled size.
+        let mut photo = jpeg_claim(0xC2, 4000, 3000);
+        photo.resize(4 * 1024 * 1024, 0);
+        let progressive = jpeg_decode_cost(&photo, (128, 96)).unwrap();
+        assert!(progressive >= 4000 * 3000 * 3 * 2, "{progressive}");
+        assert!(progressive > 64 * 1024 * 1024);
+        photo[3] = 0xC0;
+        let sequential = jpeg_decode_cost(&photo, (128, 96)).unwrap();
+        assert!(sequential < 1024 * 1024, "{sequential}");
+        // The memory bound applies to what is plausible.
+        photo[3] = 0xC2;
+        assert!(thumbnail(FileType::Jpeg, &photo, 128, 64 * 1024 * 1024).is_none());
+    }
+
+    /// D-135 (review bug 3): a zlib bomb declaring 2000x2000 16-bit RGBA
+    /// inflates to 32 MB of scanlines from about 32 KB; it is refused before
+    /// any of it is inflated, while a small image with the same ratio is not.
+    #[test]
+    fn a_png_zlib_bomb_is_refused_relative_to_its_compressed_size() {
+        let (width, height) = (2000u32, 2000u32);
+        let row = vec![0u8; 2000 * 8];
+        let rows: Vec<&[u8]> = (0..height).map(|_| row.as_slice()).collect();
+        let bomb = png_from_rows(width, height, 16, 6, &[], &rows);
+        assert!(bomb.len() < 256 * 1024, "{}", bomb.len());
+        assert!(decode_png(&bomb, DEFAULT_PREVIEW_MEMORY).is_none());
+        assert!(
+            decode_png(&bomb, u64::MAX).is_none(),
+            "the ratio still applies"
+        );
+        let small_row = vec![0u8; 200 * 8];
+        let small_rows: Vec<&[u8]> = (0..200).map(|_| small_row.as_slice()).collect();
+        let small = png_from_rows(200, 200, 16, 6, &[], &small_rows);
+        assert!(decode_png(&small, DEFAULT_PREVIEW_MEMORY).is_some());
+        assert!(decode_png(&small, 1024).is_none(), "and so does max_memory");
     }
 
     #[test]
@@ -627,7 +761,7 @@ mod tests {
         for at in 0..png.len() {
             let mut bad = png.clone();
             bad[at] ^= 0xFF;
-            let _ = thumbnail(FileType::Png, &bad, 32);
+            let _ = thumbnail(FileType::Png, &bad, 32, DEFAULT_PREVIEW_MEMORY);
         }
     }
 }

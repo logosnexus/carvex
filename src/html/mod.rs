@@ -35,6 +35,8 @@ pub struct HtmlOptions {
     pub max_source_bytes: u64,
     /// Most carved bytes read in total for previews.
     pub max_decoded_bytes: u64,
+    /// D-135: most memory one preview decode may use.
+    pub max_decode_memory: u64,
 }
 
 impl Default for HtmlOptions {
@@ -44,6 +46,7 @@ impl Default for HtmlOptions {
             thumb_side: 128,
             max_source_bytes: 64 * 1024 * 1024,
             max_decoded_bytes: 256 * 1024 * 1024,
+            max_decode_memory: thumb::DEFAULT_PREVIEW_MEMORY,
         }
     }
 }
@@ -236,8 +239,14 @@ fn gather<'a>(report: &'a ScanReport, opts: &HtmlOptions) -> (Vec<Card<'a>>, usi
             continue;
         }
         bytes_used = bytes_used.saturating_add(size);
-        card.thumb = read_prefix(&path, opts.max_source_bytes)
-            .and_then(|bytes| thumb::thumbnail(card.file.file_type, &bytes, opts.thumb_side));
+        card.thumb = read_prefix(&path, opts.max_source_bytes).and_then(|bytes| {
+            thumb::thumbnail(
+                card.file.file_type,
+                &bytes,
+                opts.thumb_side,
+                opts.max_decode_memory,
+            )
+        });
         made += usize::from(card.thumb.is_some());
     }
     (cards, skipped)
