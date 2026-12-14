@@ -315,13 +315,21 @@ fn a_sparse_copy_is_logically_identical_and_uses_fewer_blocks() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert_eq!(fs::read(&out).unwrap(), data);
 
-    // Control: does this file system keep holes at all?
+    // Control: does this file system keep a hole made the way `--sparse`
+    // makes one, by seeking past the end between two writes? A file extended
+    // by truncate alone is not enough: APFS (macOS) keeps that as a hole but
+    // allocated the whole 1 MiB for this copy in CI, both before and after
+    // the review fixes.
     let control = dir.path().join("control");
-    fs::File::create(&control)
-        .unwrap()
-        .set_len(1 << 20)
-        .unwrap();
-    if fs::metadata(&control).unwrap().blocks() == 0 {
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = fs::File::create(&control).unwrap();
+        file.write_all(&[1u8; 4096]).unwrap();
+        file.seek(SeekFrom::Start((1 << 20) - 4096)).unwrap();
+        file.write_all(&[1u8; 4096]).unwrap();
+        file.sync_all().unwrap();
+    }
+    if fs::metadata(&control).unwrap().blocks() * 512 < (1 << 20) / 2 {
         let meta = fs::metadata(&out).unwrap();
         assert!(
             meta.blocks() * 512 < meta.len() / 2,
@@ -330,7 +338,7 @@ fn a_sparse_copy_is_logically_identical_and_uses_fewer_blocks() {
             meta.len()
         );
     } else {
-        eprintln!("SKIP the allocation check: this file system has no sparse files");
+        eprintln!("SKIP the allocation check: this file system fills a gap left by a seek");
     }
 }
 
