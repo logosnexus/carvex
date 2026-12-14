@@ -4420,6 +4420,24 @@ Evidence: every written E01 is walked section by section from the libyal
 Gate: GATE GREEN (617 passed, 10 ignored; clippy Linux and Windows clean).
 Decision: D-138.
 Residual risk / next: not yet opened in EnCase, FTK Imager or libewf; one
-        segment only; carvex's reader decodes segment suffixes as base 36, so
-        a real set of ten or more segments (.E10) does not open.
+        segment only; carvex's reader decoded segment suffixes as base 36, so
+        a real set of ten or more segments (.E10) did not open (fixed in
+        D-139).
+```
+
+### E01 sets of ten or more segments — D-139 (2026-12-14)
+
+```text
+Task: owner: fix the D-138 limit that an E01 set of ten or more segments
+        (.E10) does not open.
+Branch: feat-ooxml-sqlite (continues D-138).
+Change: src/image/e01.rs: segment discovery follows the EWF naming
+        (.E01-.E99, .EAA-.EZZ, .FAA-.ZZZ) instead of base 36.
+New tests: 6 (lib: 2 naming tests; tests/e01_segments.rs 4).
+Evidence: 12- and 103-segment sets open from the first, a middle and the last
+        segment and read back byte for byte; three of the four integration
+        tests fail on the previous reader.
+Gate: GATE GREEN (623 passed, 10 ignored; clippy Linux and Windows clean).
+Decision: D-139.
+Residual risk / next: the E01 writer still writes one segment.
 ```

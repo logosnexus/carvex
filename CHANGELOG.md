@@ -229,6 +229,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An E01 set of ten or more segments opens (D-139). The reader decoded the
+  two characters after the first letter of `.E01` as base 36, so `.E10` stood
+  for segment 36 and the set stopped at `.E09`. It now follows the EWF naming
+  of libewf, EnCase and FTK Imager: `.E01` to `.E99`, then `.EAA`, `.EAB` ...
+  `.EZZ`, `.FAA` ... `.ZZZ` (lower-case sets such as `.e01` or `.s01` keep
+  their case); any segment of the set can be named.
 - `carvex info` and `carvex image` now show the banner on a terminal like
   `scan`, and take `--no-banner` (D-138).
 - Review of the D-134 branch (D-135):

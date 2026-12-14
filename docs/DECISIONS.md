@@ -4770,8 +4770,8 @@ decision, and the consequences.
      (E01 only); `size` stays the source length. New dependency `md-5` 0.10
      (RustCrypto, MIT/Apache-2.0, same `digest` family as `sha2`).
 - **Rejected:** several segment files (needs the libyal `.E01`..`.E99`,
-  `.EAA`.. naming; carvex's own reader decodes the two suffix characters as
-  base 36, so it would not find `.E10` of such a set: a separate fix); the
+  `.EAA`.. naming; carvex's own reader decoded the two suffix characters as
+  base 36, so it would not find `.E10` of such a set: fixed in D-139); the
   SHA-1 `digest` section (no SHA-1 dependency for an optional section);
   writing EWF2/Ex01; local time in `header` (no time-zone database).
 - **Evidence:** `tests/imaging_e01.rs` (6) walks every written file by the
@@ -4784,3 +4784,34 @@ decision, and the consequences.
   (4) cover the section chain, the headers, refused fields and the sector
   merge. An independent Python walk (zlib, hashlib) agreed on a 5.4 MiB image.
   libewf, EnCase and FTK Imager were not available to open the files.
+
+## D-139. E01 sets of ten or more segments open (2026-12-14)
+
+- **Context:** the owner asked to fix the limit recorded in D-138: an E01 set
+  of ten or more segments does not open. `segment_paths` read the two
+  characters after the first letter of the extension as a base-36 number, so
+  `.E10` was segment 36, `.E0A` segment 10, and discovery from `.E01` stopped
+  at `.E09`; the set then failed with a chunk-count error. Real sets (libewf,
+  EnCase, FTK Imager) number `.E01` to `.E99` and continue at `.EAA`.
+- **Decision:**
+  1. Segments 1 to 99 are `?01`..`?99`; from 100 on, three letters count in
+     base 26 from `?AA`, where `?` is the set's first letter and itself
+     advances (`.EZZ` is 775, `.FAA` 776, `.ZZZ` 14 971 for an `E` set). A
+     lower-case set keeps its case (`.e01`, `.s01`, `.eaa`).
+  2. Opening a three-letter segment finds the set's first letter as the
+     nearest letter at or below the extension's own whose `?01` file exists
+     beside it (so `.FAA` belongs to the `.E01` set); with none, the
+     extension's own letter starts the set.
+  3. Discovery is unchanged otherwise: from the named segment down to 1 and
+     up until the first missing file. A gap still leaves the set short and
+     fails on the chunk count instead of skipping ahead. Mixed-case or mixed
+     digit-letter extensions (`.E0A`, `.EaA`) are refused.
+- **Rejected:** keeping base 36 as a fallback (no tool writes it, and `.E10`
+  cannot mean both 10 and 36).
+- **Evidence:** `tests/e01_segments.rs` (4): a 12-segment set opens from
+  `.E01`, `.E10` and `.E12` and reads back byte for byte; a 103-segment set
+  opens from `.E01`, `.EAA` and `.EAD`; a missing `.E11` still fails; `carvex
+  image` turns the 12-segment set back into the same raw bytes. Three of the
+  four fail on the previous reader. Unit tests (2) pin the names `E09`, `E10`,
+  `E99`, `EAA`, `EBA`, `EZZ`, `FAA`, `ZZZ` and their round trip. The writer
+  (D-138) still writes one segment.
