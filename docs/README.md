@@ -109,7 +109,7 @@ python3 scripts/readme_assets.py --lazare target/release/lazare
 
 ## Reading on GitHub or GitManual
 
-[GitManual](https://gitmanual.com/logosnexus/carvex) builds an installation
+[GitManual](https://gitmanual.com/logosnexus/lazare) builds an installation
 manual from the root README and setup files, so the setup path is kept
 self-contained in the [README](../README.md), the
 [installation guide](INSTALL.md) and the [quick start](QUICKSTART.md). All

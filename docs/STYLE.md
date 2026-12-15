@@ -107,7 +107,7 @@ validation performed. Do not remove a caveat to make a result look stronger.
 - [Standard Readme](https://github.com/RichardLitt/standard-readme) — the
   conventional README sections and badge layout used at the top of this
   repository.
-- [GitManual](https://gitmanual.com/logosnexus/carvex) — the rendered
+- [GitManual](https://gitmanual.com/logosnexus/lazare) — the rendered
   installation manual built from this repository's README and setup documents.
 - [Keep a Changelog](https://keepachangelog.com/) — the release-history format
   used by [`CHANGELOG.md`](../CHANGELOG.md).
