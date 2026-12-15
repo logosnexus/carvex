@@ -5004,3 +5004,41 @@ decision, and the consequences.
 - **Known effect:** a library caller that relied on the old default must set
   `fragment_recovery: true`. A size such as `--max-memory 30000000000000000000`
   is now an error. The Windows `.exe` in `dist/` was not rebuilt here.
+
+## D-144. Review of ca288a5: report durability, gap-flag windows and dist checks (2026-12-15)
+
+- **Context:** the updated review of `ca288a5` confirmed D-143 and reported
+  four new Low findings (LZ-14…LZ-17), kept LZ-13 deferred and noted three
+  Info residuals of LZ-11 and LZ-12. Each was checked on `ca288a5` before any
+  change: LZ-14 by finding two `LAZARE_TEST_` strings in the committed
+  `.exe` and none in the Linux binary, the others by reading the code.
+- **Decision:**
+  1. **Reports follow `--sync` (LZ-15).** The JSON, CSV and HTML reports are
+     flushed before their rename under `each` and `batch`, and the report
+     directory is flushed after the renames; `none` skips both, as it does
+     for carved files. The library gains `write_json_with_sync` and
+     `write_csv_with_sync`; `write_json` and `write_csv` keep the default.
+  2. **Head windows of B-06 gap flags are cached (LZ-16).** When an extent is
+     too large to cache whole, the window starts at a span-sized block
+     boundary and covers two blocks, so every head in that block shares it.
+     The last four windows stay cached and charged to the budget; the oldest
+     is evicted first, and all of them before a new window is given up. A
+     window cut short by the deadline is not cached. The per-head window
+     held by a guard (D-143) remains the fallback.
+  3. **The CSV formula check skips leading whitespace (LZ-17).** A cell whose
+     first non-blank character is `=`, `+`, `-` or `@` is neutralised too.
+  4. **Dist binaries are checked without running them (LZ-14).** The binary
+     stores its commit as the marker `lazare-build-commit=<commit>`.
+     `check_dist.sh` rejects any dist binary that contains `LAZARE_TEST_`,
+     and an `.exe` it cannot run must carry the marker, name an ancestor of
+     `HEAD` and have no source change since. Both dist binaries were rebuilt
+     with MinGW installed on the build host.
+  5. **Residuals of LZ-11 and LZ-12.** `FailingWriter` is compiled only with
+     `test-hooks`; `release.yml` fails a release binary that contains the
+     hooks; plain `cargo test` lists `panic_containment` as an ignored
+     placeholder; the MSRV job pins `dtolnay/rust-toolchain` like the others.
+- **Not changed:** LZ-13 (`src/scan.rs` is now about 9,900 lines). It stays a
+  pure refactor for a separate change, as in D-143.
+- **Known effect:** with `--sync none` the HTML report is no longer flushed
+  before its rename. A binary built before D-144 fails the static dist check
+  until it is rebuilt.

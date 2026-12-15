@@ -44,6 +44,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The panic and write-failure injection hooks (`LAZARE_TEST_PANIC_AT_OFFSET`,
   `LAZARE_TEST_WRITE_FAIL_*`) are no longer in release builds; they need the
   `test-hooks` feature (D-143, LZ-11).
+- The JSON, CSV and HTML reports follow `--sync`: they are flushed before
+  their rename and the report directory after it, unless `--sync none`
+  (D-144, LZ-15). **Library:** new `write_json_with_sync` and
+  `write_csv_with_sync`.
+- Under a tight `--max-memory`, B-06 gap flags for nearby fragment heads are
+  computed once and shared instead of re-read for every head (D-144, LZ-16).
+- Both binaries in `dist/` were rebuilt; the Windows `.exe` now has the
+  D-142 and D-143 changes and no test hooks (D-144, LZ-14).
 
 ### Fixed
 
@@ -61,6 +69,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (D-143, LZ-05, LZ-06, LZ-07).
 - CI installs the pinned 1.100.0 toolchain, and stale "0.2.0" strings and the
   report schema `$id` were corrected (D-143, LZ-12).
+- CSV report cells whose first non-blank character is `=`, `+`, `-` or `@`
+  are neutralised too (D-144, LZ-17).
+- `scripts/check_dist.sh` no longer passes a stale `.exe` when wine is
+  missing: it reads the binary's embedded commit and rejects test hooks
+  (D-144, LZ-14).
 
 ## [0.1.0] — 2026-12-15
 
