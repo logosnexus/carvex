@@ -1,0 +1,90 @@
+# Frequently asked questions
+
+### Is it safe to run CarveX on evidence?
+
+CarveX never opens the source for writing; every output goes to the directory
+you name with `-o`. You should still work on a verified copy: hash the image
+before and after the scan and keep the hashes with the report. See
+[a defensible workflow](REPORTS.md#a-defensible-workflow).
+
+### What can CarveX recover?
+
+JPEG, PNG, PDF, Word (DOCX), Excel (XLSX) and SQLite 3 files. Run
+`carvex signatures` for the exact signatures and validators. Other formats,
+such as video, audio, PowerPoint or ZIP archives in general, are not carved.
+
+### Which disk images and filesystems does it read?
+
+Raw/dd and split raw images, EnCase E01 segment sets, VHD, VMDK, stdin and
+physical devices. It reads the allocation metadata of FAT12, FAT16, FAT32,
+exFAT and NTFS inside MBR or GPT partitions; other filesystems are scanned
+raw. The [user guide](USAGE.md#input-images-and-devices) has the details.
+
+### How is CarveX different from PhotoRec, Foremost or Scalpel?
+
+All four carve files by signature. CarveX adds two things: on FAT, exFAT and
+NTFS it scans only unallocated space, so live files are not recovered again,
+and it validates each candidate's structure before writing it. It also writes
+a JSON report with a coverage map and per-file validity. PhotoRec supports far
+more file types and filesystems; CarveX focuses on fewer formats with stronger
+evidence. See the [benchmark](BENCHMARK.md) for measured results.
+
+### Why did a scan find no files on my USB stick or SD card?
+
+In the default `auto` mode CarveX reads only free clusters. If the files you
+are looking for are still allocated (not deleted), use `--mode allocated` or
+`--mode raw --no-fs`. If the card was reformatted, the old files are usually in
+free space and `auto` finds them. Also check that `--types` and `--min-size`
+are not excluding what you want.
+
+### What does exit code 3 mean?
+
+The scan finished but did not cover everything: a region was skipped, or a
+time, memory, candidate or output limit was reached. The files and the report
+are written; `warnings[]` in the JSON report says what was left out. See
+[exit codes](USAGE.md#exit-codes).
+
+### A file is `complete`. Is it intact?
+
+`complete` means the end of the file was found and its structure is intact.
+Only `validity=verified` means the content passed deep checks. Run with
+`--validate decode` for content-level checks and `--verified-only` to keep only
+verified files. See [status and validity](REPORTS.md#status-and-validity).
+
+### Can CarveX recover the original file names?
+
+With `--metadata`, CarveX reads deleted FAT, exFAT and NTFS directory entries
+and reports their names, sizes and times in the JSON report. Output files are
+always named by sequence, type and offset, so a recovered name never decides
+where a file is written.
+
+### Can it recover fragmented files?
+
+Partly. `--fragment-recovery` joins a file split into two pieces when the gap
+between them is filler or another file's header, and only keeps the result if
+the deep validator proves it. Random gaps and JPEG multi-fragment files are not
+reassembled. See [fragment recovery](HOW_IT_WORKS.md#8-fragment-recovery-opt-in).
+
+### Does it work on a live or failing disk?
+
+CarveX can read a device directly, but analysis should be done on an image.
+`carvex image` copies a device to a raw or E01 file with a map of unreadable
+ranges. For a physically failing disk use a dedicated imager such as GNU
+ddrescue first.
+
+### How fast is it?
+
+On the published benchmark CarveX scanned 256 MiB of images in 0.44 s in
+unallocated mode. Real throughput depends on storage, cache and CPU count;
+`--threads`, `--chunk-size` and the measured scenarios are described in the
+[performance protocol](PERFORMANCE.md).
+
+### Is CarveX free for commercial use?
+
+Yes. CarveX is released under the [MIT License](../LICENSE).
+
+### How do I report a bug or a security issue?
+
+Open a GitHub issue with the CarveX version, platform, command and, if
+possible, a small fixture or the steps to build one. For security issues,
+follow [SECURITY.md](../SECURITY.md) and do not open a public issue.

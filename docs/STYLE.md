@@ -54,10 +54,14 @@ Every quantitative claim must be reproducible or cite its source.
 
 ## Generated blocks
 
-The README contains two generated blocks:
+Two blocks are generated and checked by gate G9 (`bench/render_docs.py`):
 
 - `<!-- BEGIN GENERATED SCAN FLAG TABLE -->` … `<!-- END GENERATED SCAN FLAG TABLE -->`
+  in [`USAGE.md`](USAGE.md), from `carvex scan --help`.
 - `<!-- BEGIN GENERATED TEST COUNT -->` … `<!-- END GENERATED TEST COUNT -->`
+  in [`CONTRIBUTING.md`](../CONTRIBUTING.md), from `cargo test -- --list`.
+
+The README itself has no generated blocks; it links to these pages.
 
 Never edit their contents by hand. After changing the CLI help or the test
 suite, regenerate and check them:

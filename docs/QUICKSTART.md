@@ -170,9 +170,9 @@ work limit was not fully processed. Inspect `warnings[]` and `regions[]`.
 
 ## Next steps
 
-- [Command reference](../README.md#command-reference) — every subcommand and
-  exit code.
-- [Reports and evidence integrity](../README.md#reports-and-evidence-integrity)
-  — JSON fields, manifests and partial runs.
+- [User guide](USAGE.md) — every command, option and exit code.
+- [Reports and evidence](REPORTS.md) — JSON fields, validity, manifests and
+  partial runs.
+- [FAQ](FAQ.md) — short answers to common questions.
 - [Terminal output](UI.md) — banner, status line, colours and streams.
 - [CFReDS guide](CFREDS.md) — a public dataset for a second validation run.

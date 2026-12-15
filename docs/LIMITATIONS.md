@@ -1,0 +1,102 @@
+# Limitations
+
+CarveX is precise about what it does not do. This page lists the known limits
+of the current release so that you can decide when to use another tool or
+check a result by other means. Each item links to the evidence or decision
+behind it where one exists.
+
+## Filesystems and containers
+
+- **Filesystems.** Only FAT12, FAT16, FAT32, exFAT and NTFS allocation
+  metadata is read. ext4, APFS, HFS+, XFS, Btrfs and other filesystems are not
+  parsed: such a volume (or one CarveX cannot parse) is scanned raw with the
+  warning `FS_DETECTION_FAILED`, which includes live files.
+- **Tested writers.** The FAT12/16 and exFAT readers were verified against
+  `mkfs.fat`, `fsck.exfat`, `dump.exfat` and CarveX's own fixture writers, and
+  NTFS against ntfs-3g volumes; volumes written by other implementations have
+  not been tested.
+- **Containers.** EWF2/Ex01, Lx01, LVF/L01, encrypted E01, differencing VHD,
+  ESX/COWD and compressed streamOptimized VMDK are refused with an error. There
+  is no decryption, and no claim is made that every encrypted variant is
+  detected before parsing. The dynamic VHD reader ignores the per-sector
+  presence bitmap unless `--vhd-sector-bitmap honour` is given.
+- **Container fixtures.** The E01, VHD and VMDK readers were verified with
+  generated images, not with `ewfacquire` or `ewfexport` output.
+- **E01 output.** `carvex image` writes one segment file, without the SHA-1
+  `digest` section, EWF2 or passwords. Its E01 files have not yet been opened
+  in EnCase, FTK Imager or libewf.
+- **Imaging failing disks.** `carvex image` is a single pass with sector
+  retries, not a data-recovery imager. Use a dedicated tool such as GNU
+  ddrescue for a failing drive.
+
+## Carving
+
+- **Fragmentation.** By default a fragmented file is truncated, rejected or
+  structurally wrong. `--fragment-recovery` handles two fragments separated by
+  filler or another file's header (and up to eight PNG pieces with
+  `--max-fragments`); it is not a runlist or metadata-based reassembler, does
+  not join random gaps, and is excluded from the published benchmark.
+  JPEG multi-fragment assembly is not implemented.
+- **Payload decoding.** Structural validation does not render content. JPEG
+  is checked for marker structure; PDF `--validate decode` checks the object
+  graph, xref and page tree but does not render pages; SQLite decode checks
+  the page graph, record sizes and rowid order but not row values (run
+  `PRAGMA integrity_check`). A byte-aligned baseline JPEG tail swap between
+  files with identical headers can still pass every implemented check; the
+  measured rate is in `docs/baseline/jpeg_splice_v0.2.0.txt`.
+- **Complex PDFs.** Encrypted PDFs, severely damaged PDFs or a fake `%%EOF`
+  inside a stream can lead to a wrong boundary. Try `--pdf-eof first` or
+  `--pdf-eof last`, or `--keep-nested`.
+- **Office and database formats.** Encrypted, ZIP64 and multi-disk archives,
+  PowerPoint, `.xlsb`, SQLite headers older than 3.7.0, SQLite repair and
+  `-wal` files are not supported, and fragment recovery does not apply to
+  DOCX, XLSX or SQLite.
+- **Repair.** Interlaced PNG, progressive or non-interleaved JPEG and
+  restart-interval JPEG cannot be repaired and stay `partial`.
+- **Old versions in free space.** Unallocated space can hold several old
+  copies of the same file. The benchmark images are freshly created, so this
+  is not fully represented there.
+
+## Metadata
+
+- **Directory entries.** Without `--metadata`, CarveX does not use file names,
+  sizes or paths from the directory or MFT: output files are named by sequence
+  number, type and offset. With `--metadata`, deleted entries are read and
+  reported, but never used as output paths. Orphan-MFT and orphan-directory
+  scans are not implemented, and an exFAT file that had a FAT chain is carved
+  as contiguous and marked as an assumption.
+
+## Resources
+
+- **Memory.** `--max-memory` bounds the concurrent carve, join and write
+  buffers, not total process memory: per-thread inflate buffers (at most
+  1 MiB each) and allocator overhead are outside it. The E01 chunk table
+  (about 48 bytes per chunk) is checked against `--max-memory` when the image
+  opens, so an acquisition above roughly 700 GiB at 32 KiB chunks needs a
+  larger value.
+- **Limits and determinism.** `--max-candidates`, `--max-work-per-candidate`,
+  `--max-output` and `--max-frag-candidates` are deterministic work limits.
+  `--time-budget` and `--frag-time-limit` are wall-clock safety nets, so the
+  report marks such a stop as `nondeterministic_stop: true`. All of them exit
+  with code 3 and a coded warning.
+- **Panic containment.** A panic in one candidate's analysis is contained and
+  reported (`CANDIDATE_PANIC`, exit 3). This is defence in depth, not a
+  substitute for parser tests and fuzzing.
+
+## Platforms
+
+- **Windows.** The Windows binary is built and tested in CI, and raw devices
+  were tested against a simulated device; device paths and console behaviour
+  on real Windows hardware have not been validated by the authors.
+- **macOS and Windows signing.** Release binaries are not code-signed or
+  notarized. macOS may need `xattr -d com.apple.quarantine carvex` after a
+  browser download, and Windows SmartScreen may warn.
+- **Performance** depends on storage, cache and CPU count. Published times come
+  from small images on a 4-CPU machine with a warm cache.
+
+## Responsibility
+
+CarveX does not establish that a recovery is complete or that a file is
+authentic. Work on a verified copy, keep the report and manifest with your
+notes, and describe results with the `validity` field rather than `status`.
+See [SECURITY.md](../SECURITY.md) for the scope of security reports.

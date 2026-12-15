@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """G9 documentation renderer/checker.
 
-The generated blocks are delimited by markers in README.md.  The flag table is
-derived only from `carvex scan --help`, and the test count/breakdown is derived
-from `cargo test --all-features --locked -- --list`, so stale documentation
-fails the check.
+The generated blocks are delimited by markers.  The scan flag table lives in
+docs/USAGE.md and is derived only from `carvex scan --help`; the test
+count/breakdown lives in CONTRIBUTING.md and is derived from
+`cargo test --all-features --locked -- --list`, so stale documentation fails
+the check.
 
 Usage:
     python3 bench/render_docs.py --check [--carvex PATH]
@@ -186,7 +187,7 @@ def replace_block(text: str, start_marker: str, end_marker: str, block: str) -> 
 
 
 def report_diff(what: str, actual: str, expected: str) -> None:
-    print(f"G9 FAIL: README {what} does not match generated output")
+    print(f"G9 FAIL: {what} does not match generated output")
     a_lines = actual.splitlines()
     e_lines = expected.splitlines()
     for index in range(max(len(a_lines), len(e_lines))):
@@ -195,46 +196,61 @@ def report_diff(what: str, actual: str, expected: str) -> None:
         if actual_line != expected_line:
             print(
                 f"G9 DIFF {what} line {index + 1}: "
-                f"README={actual_line!r} expected={expected_line!r}"
+                f"doc={actual_line!r} expected={expected_line!r}"
             )
             break
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true", help="fail if README is stale")
-    parser.add_argument("--write", action="store_true", help="rewrite the generated block")
+    parser.add_argument("--check", action="store_true", help="fail if a generated block is stale")
+    parser.add_argument("--write", action="store_true", help="rewrite the generated blocks")
     parser.add_argument("--carvex", type=Path, default=Path("target/release/carvex"))
-    parser.add_argument("--readme", type=Path, default=Path("README.md"))
+    parser.add_argument(
+        "--flags-doc", type=Path, default=Path("docs/USAGE.md"),
+        help="file holding the generated scan flag table",
+    )
+    parser.add_argument(
+        "--tests-doc", type=Path, default=Path("CONTRIBUTING.md"),
+        help="file holding the generated test count",
+    )
     args = parser.parse_args()
     if args.check == args.write:
         parser.error("choose exactly one of --check or --write")
 
     flags = generated_block(args.carvex.resolve())
     tests, total = generated_test_block()
-    readme = args.readme.resolve()
-    text = readme.read_text()
+    flags_doc = args.flags_doc.resolve()
+    tests_doc = args.tests_doc.resolve()
 
     if args.write:
-        text = replace_block(text, START, END, flags)
-        text = replace_block(text, TEST_START, TEST_END, tests)
-        readme.write_text(text)
-        print(f"G9 WROTE generated flag table and test count in {readme}")
+        flags_doc.write_text(replace_block(flags_doc.read_text(), START, END, flags))
+        tests_doc.write_text(replace_block(tests_doc.read_text(), TEST_START, TEST_END, tests))
+        print(
+            f"G9 WROTE generated flag table in {flags_doc} "
+            f"and test count in {tests_doc}"
+        )
         return 0
 
-    actual_flags = text[text.find(START):text.find(END) + len(END)]
+    flags_text = flags_doc.read_text()
+    if flags_text.find(START) < 0 or flags_text.find(END) < 0:
+        raise SystemExit(f"generated markers missing in {flags_doc}: {START}")
+    actual_flags = flags_text[flags_text.find(START):flags_text.find(END) + len(END)]
     if actual_flags != flags:
-        report_diff("flag table", actual_flags, flags)
+        report_diff(f"{args.flags_doc} flag table", actual_flags, flags)
         return 1
-    actual_tests = text[text.find(TEST_START):text.find(TEST_END) + len(TEST_END)]
+    tests_text = tests_doc.read_text()
+    if tests_text.find(TEST_START) < 0 or tests_text.find(TEST_END) < 0:
+        raise SystemExit(f"generated markers missing in {tests_doc}: {TEST_START}")
+    actual_tests = tests_text[tests_text.find(TEST_START):tests_text.find(TEST_END) + len(TEST_END)]
     if actual_tests != tests:
-        report_diff("test count", actual_tests, tests)
+        report_diff(f"{args.tests_doc} test count", actual_tests, tests)
         return 1
     options = len(parse_scan_help(subprocess.run(
         [str(args.carvex.resolve()), "scan", "--help"],
         check=True, capture_output=True, text=True,
     ).stdout))
-    print(f"G9 GREEN: {options} scan options and {total} tests match README")
+    print(f"G9 GREEN: {options} scan options and {total} tests match docs")
     return 0
 
 
