@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <i>Lazare, veni foras.</i><br>
   <b>Recover deleted photos, documents and databases from disk images, with proof of what was recovered.</b>
 </p>
 

@@ -11,12 +11,12 @@
 //!   can never be written over its own source, and a failed or refused run
 //!   leaves neither a partial image nor a temporary file.
 
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use lazare::image::RegionLog;
 use lazare::imaging::{image_to_file, ImageSpec, MIN_CHUNK};
 use lazare::io::ImageSource;
 use lazare::util::sha256_hex;
-use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;

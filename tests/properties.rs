@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::{pdf_min, png_1x1, scan_options, MemSource, JPEG_1X1};
 use lazare::fs;
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
@@ -12,7 +13,6 @@ use lazare::signatures::{
     jpeg, pdf, png, FileType, PdfEofMode, Status, Validation, ValidationLimits,
 };
 use lazare::util::{complement_extents, merge_extents, Extent};
-use common::{pdf_min, png_1x1, scan_options, MemSource, JPEG_1X1};
 use proptest::prelude::*;
 use std::sync::{Arc, Mutex};
 

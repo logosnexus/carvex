@@ -1096,7 +1096,7 @@ fn a_utf8_terminal_gets_the_window_banner_and_the_designed_layout() {
     );
     assert_eq!(rows[bottom].chars().count(), 58, "{text}");
     assert!(
-        rows[bottom + 1].starts_with("    carve · recover · restore"),
+        rows[bottom + 1].starts_with("    Lazare, veni foras"),
         "{text}"
     );
     assert!(rows[bottom + 1].ends_with("multi-format"), "{text}");
@@ -1243,7 +1243,7 @@ fn no_color_strips_the_colour_but_keeps_the_window_banner_glyphs() {
         rows.iter().any(|r| r.starts_with("┌── FF D8 FF ")),
         "{text}"
     );
-    assert!(text.contains("carve · recover · restore"), "{text}");
+    assert!(text.contains("Lazare, veni foras"), "{text}");
 }
 
 #[cfg(target_os = "linux")]

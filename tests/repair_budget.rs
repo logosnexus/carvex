@@ -8,10 +8,10 @@
 
 mod common;
 
+use common::{scan_options, MemSource};
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
 use lazare::signatures::FileType;
-use common::{scan_options, MemSource};
 use std::sync::{Arc, Mutex};
 
 fn run_raw(

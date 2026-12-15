@@ -20,7 +20,8 @@ fuzz_target!(|data: &[u8]| {
         InputFormat::Vhd,
         InputFormat::Vmdk,
     ] {
-        if let Ok(opened) = lazare::io::open_image_with_options(&path, format, &OpenOptions::default())
+        if let Ok(opened) =
+            lazare::io::open_image_with_options(&path, format, &OpenOptions::default())
         {
             support::exercise_source(opened.source.as_ref(), data);
         }

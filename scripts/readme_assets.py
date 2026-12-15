@@ -122,6 +122,7 @@ class Glyphs:
 INTER_XB = "Inter-ExtraBold.otf"
 INTER_SB = "Inter-SemiBold.otf"
 INTER_MD = "Inter-Medium.otf"
+INTER_MI = "Inter-MediumItalic.otf"
 MONO = "DejaVuSansMono.ttf"
 MONO_B = "DejaVuSansMono-Bold.ttf"
 
@@ -173,7 +174,7 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
 
     top = 92 if not social else 182
     left, right = 88, w - 88
-    bottom = top + 196
+    bottom = top + 218
     # Carving window: the header and footer bytes bracket the recovered file,
     # as in lazare's own terminal banner.
     lab = 17
@@ -198,20 +199,19 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
     body.append(g.text(ftr_txt, right - 34 - fw, bottom + 6, MONO_B, lab, GREEN))
     body.append(f'<path d="M{right - 34 + pad} {bottom} H{right} V{bottom - 26}" {stroke}/>')
 
-    # Wordmark and tagline.
+    # Wordmark, tagline and one-line description.
     tx = left + 52
-    body.append(g.text("Carve", tx, top + 118, INTER_XB, 104, FG, spacing=-2.5))
-    cw = g.width("Carve", INTER_XB, 104, spacing=-2.5)
-    body.append(g.text("X", tx + cw - 1, top + 118, INTER_XB, 104, GREEN))
+    body.append(g.text("Lazare", tx, top + 118, INTER_XB, 104, FG, spacing=-2.5))
+    body.append(g.text("Lazare, veni foras", tx + 4, top + 160, INTER_MI, 27, GREEN))
     body.append(g.text("Filesystem-aware file carving for digital forensics",
-                       tx + 4, top + 162, INTER_MD, 25, "#c9d1d9"))
+                       tx + 4, top + 192, INTER_MD, 19, "#c9d1d9"))
 
     # Cluster map: allocated clusters are skipped, free clusters are scanned,
     # carved files light up inside the free space.
     cols, crow = 18, 7
     cell, gap = 15, 5
     gx = right - 48 - cols * (cell + gap) + gap
-    gy = top + 34
+    gy = top + 45
     allocated = {(r, c) for r in range(crow) for c in range(cols)
                  if (r * 7 + c * 3) % 11 in (0, 1, 5) or (r in (0, 1) and c < 6)}
     carved = set()

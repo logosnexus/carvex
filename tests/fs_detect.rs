@@ -2,9 +2,9 @@
 
 mod common;
 
+use common::{fat32_volume, fat32_volume_sectors, mbr_image, MemSource};
 use lazare::fs::{self, FsKind, PartitionSel, RegionKind};
 use lazare::io::ImageSource;
-use common::{fat32_volume, fat32_volume_sectors, mbr_image, MemSource};
 
 #[test]
 fn detects_fat32_superfloppy() {

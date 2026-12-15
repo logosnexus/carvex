@@ -12,11 +12,11 @@
 
 mod common;
 
+use common::{fat32_interleaved, pdf_with_cluster_split, scan_options, MemSource};
 use lazare::fs;
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
 use lazare::signatures::{FileType, ValidationMode};
-use common::{fat32_interleaved, pdf_with_cluster_split, scan_options, MemSource};
 use std::sync::{Arc, Mutex};
 
 const CLUSTER: usize = 4096;

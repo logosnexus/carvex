@@ -5,10 +5,10 @@
 
 mod common;
 
+use common::JPEG_1X1;
 use lazare::signatures::{
     validate_deep_with_limits, Analysis, FileType, Need, Validation, ValidationLimits,
 };
-use common::JPEG_1X1;
 
 fn oversized_sof(width: u16, height: u16) -> (Vec<u8>, Analysis) {
     let mut data = JPEG_1X1.to_vec();

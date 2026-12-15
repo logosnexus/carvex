@@ -8,8 +8,8 @@
 
 mod common;
 
-use lazare::util::sha256_hex;
 use flate2::read::ZlibDecoder;
+use lazare::util::sha256_hex;
 use md5::{Digest, Md5};
 use serde_json::Value;
 use std::fs;

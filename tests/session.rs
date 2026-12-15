@@ -4,10 +4,10 @@
 
 mod common;
 
+use common::{png_1x1, scan_options, MemSource, JPEG_1X1};
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
 use lazare::session::SessionSpec;
 use lazare::signatures::FileType;
-use common::{png_1x1, scan_options, MemSource, JPEG_1X1};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

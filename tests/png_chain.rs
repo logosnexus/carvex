@@ -3,15 +3,15 @@
 
 mod common;
 
-use lazare::fs;
-use lazare::io::ImageSource;
-use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use lazare::signatures::{FileType, ValidationMode, Validity};
 use common::{
     chunk, fat32_first_free_offset_spc, fat32_volume_sectors_spc, scan_options, MemSource,
 };
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::signatures::{FileType, ValidationMode, Validity};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 

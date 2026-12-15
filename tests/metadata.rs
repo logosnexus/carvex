@@ -3,11 +3,11 @@
 
 mod common;
 
+use common::{fat32_volume_sectors_spc, png_1x1, png_with_cluster_split, scan_options, JPEG_1X1};
 use lazare::fs::{MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use lazare::io::{ImageSource, OnReadError, RegionLog};
 use lazare::scan::{MetadataPassSpec, ScanMode, ScanOptions};
 use lazare::signatures::FileType;
-use common::{fat32_volume_sectors_spc, png_1x1, png_with_cluster_split, scan_options, JPEG_1X1};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;

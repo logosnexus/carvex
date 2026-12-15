@@ -5,8 +5,8 @@
 
 mod common;
 
-use lazare::fs;
 use common::{mbr_image, MemSource};
+use lazare::fs;
 
 const BPS: usize = 512;
 

@@ -3,12 +3,12 @@
 
 mod common;
 
-use lazare::html::{self, HtmlOptions};
-use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use lazare::signatures::FileType;
 use common::{
     jpeg_with_cluster_split, png_1x1, png_with_cluster_split, scan_options, MemSource, JPEG_1X1,
 };
+use lazare::html::{self, HtmlOptions};
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::signatures::FileType;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

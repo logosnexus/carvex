@@ -2,15 +2,15 @@
 
 mod common;
 
-use lazare::fs;
-use lazare::io::ImageSource;
-use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
-use lazare::signatures::{FileType, Status, Validation, ValidationMode, Validity};
 use common::{
     fat32_first_free_offset_spc, fat32_interleaved, fat32_volume_sectors_spc,
     jpeg_with_cluster_split, pdf_with_cluster_split, png_with_cluster_split, scan_options,
     MemSource,
 };
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
+use lazare::signatures::{FileType, Status, Validation, ValidationMode, Validity};
 use std::collections::HashSet;
 use std::fs as std_fs;
 use std::process::Command;

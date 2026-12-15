@@ -8,8 +8,8 @@
 
 mod common;
 
-use lazare::fs::{self, exfat, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use common::{jpeg_with_cluster_split, pdf_with_cluster_split, png_with_cluster_split, MemSource};
+use lazare::fs::{self, exfat, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeSet;

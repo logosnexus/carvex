@@ -7,8 +7,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lazare::io::{open_image, InputFormat};
 use common::JPEG_1X1;
+use lazare::io::{open_image, InputFormat};
 
 fn tmp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lazare_{name}_{}", std::process::id()));

@@ -6,12 +6,12 @@
 
 mod common;
 
+use common::mixed_raw_image;
 use lazare::image::fuzz_support::{
     build_e01, build_vhd_dynamic, build_vhd_dynamic_with_hole, build_vhd_fixed, build_vmdk_flat,
     build_vmdk_sparse, build_vmdk_sparse_with_hole, pad_to_sector,
 };
 use lazare::io::{open_image, read_exact_at, ImageSource, InputFormat};
-use common::mixed_raw_image;
 use serde_json::Value;
 use std::fs;
 use std::io::Write;

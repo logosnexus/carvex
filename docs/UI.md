@@ -220,7 +220,7 @@ rows, yellow the disclaimer, which is wrapped to the width rather than cut:
     ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         multi-format
+    Lazare, veni foras                    multi-format
     v0.1.0                            FAT/exFAT · NTFS
 ```
 
@@ -278,7 +278,7 @@ On a UTF-8 terminal 100 columns wide:
     ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         multi-format
+    Lazare, veni foras                    multi-format
     v0.1.0                            FAT/exFAT · NTFS
 
 

@@ -2,14 +2,14 @@
 
 mod common;
 
-use lazare::fs;
-use lazare::io::ImageSource;
-use lazare::scan::{run_scan, AlignMode, ScanContext, ScanInput, ScanMode, ScanOptions};
-use lazare::signatures::{FileType, Status, Validation, ValidationMode};
 use common::{
     fat32_volume, fat32_volume_sectors_spc, mixed_raw_image, pdf_min, png_1x1, scan_options,
     MemSource, JPEG_1X1,
 };
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, AlignMode, ScanContext, ScanInput, ScanMode, ScanOptions};
+use lazare::signatures::{FileType, Status, Validation, ValidationMode};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 

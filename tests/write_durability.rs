@@ -6,10 +6,10 @@
 
 mod common;
 
+use common::{scan_options, MemSource, JPEG_1X1};
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, SyncMode};
 use lazare::signatures::FileType;
-use common::{scan_options, MemSource, JPEG_1X1};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

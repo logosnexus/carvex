@@ -35,7 +35,7 @@ const WINDOW_ROWS: Range<usize> = 2..5;
 const WINDOW_COLUMNS: Range<usize> = 7..44;
 
 /// One-line description shown under the logo.
-pub(crate) const TAGLINE: &str = "forensic file carving with structural validation";
+pub(crate) const TAGLINE: &str = "veni foras: forensic file carving with structural validation";
 
 /// The one-line notice printed with the banner.
 pub(crate) const DISCLAIMER: &str =
@@ -157,7 +157,7 @@ const WINDOW_INDENT: &str = "    ";
 const WINDOW_TEXT_WIDTH: usize = 50;
 
 /// The tagline under the frame.
-const WINDOW_TAGLINE: &str = "carve · recover · restore";
+const WINDOW_TAGLINE: &str = "Lazare, veni foras";
 
 /// What the tool carves, shown flush right on the first text row. The exact
 /// list is in the run configuration and in `lazare signatures` (D-141).
@@ -386,10 +386,7 @@ mod tests {
     fn the_text_rows_end_in_the_same_column_and_carry_the_version() {
         let rows = window(80);
         let (first, second) = (&rows[11], &rows[12]);
-        assert!(
-            first.starts_with("    carve \u{b7} recover \u{b7} restore"),
-            "{first:?}"
-        );
+        assert!(first.starts_with("    Lazare, veni foras"), "{first:?}");
         assert!(first.ends_with("multi-format"), "{first:?}");
         assert!(second.starts_with("    v9.8.7"), "{second:?}");
         assert!(second.ends_with("FAT/exFAT \u{b7} NTFS"), "{second:?}");

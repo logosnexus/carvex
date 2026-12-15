@@ -3,10 +3,10 @@
 
 mod common;
 
+use common::{jpeg_with_cluster_split, scan_options, MemSource, JPEG_1X1};
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, DEFAULT_MAX_CANDIDATES};
 use lazare::signatures::FileType;
-use common::{jpeg_with_cluster_split, scan_options, MemSource, JPEG_1X1};
 use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};

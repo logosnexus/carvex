@@ -8,6 +8,7 @@
 
 mod common;
 
+use common::{scan_options, MemSource};
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, ScanReport};
 use lazare::signatures::{
@@ -15,7 +16,6 @@ use lazare::signatures::{
     ValidationLimits, ValidationMode,
 };
 use lazare::util::sha256_hex;
-use common::{scan_options, MemSource};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;

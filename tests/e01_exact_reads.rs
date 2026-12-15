@@ -8,12 +8,12 @@
 //! reader asked for 32 KiB per compressed chunk whatever its stored length, so
 //! a 256 KiB image produced megabytes of container reads.
 
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use lazare::image::E01Image;
 use lazare::io::ImageSource;
 use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions};
 use lazare::signatures::FileType;
-use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
