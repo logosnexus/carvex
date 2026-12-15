@@ -4536,3 +4536,25 @@ Decision: D-143.
 Residual risk / next: LZ-13 (split src/scan.rs) as a pure refactor; the
         Windows .exe in dist/ was not rebuilt (no MinGW here).
 ```
+
+### Review of ca288a5 — D-144 (2026-12-15)
+
+```text
+Task: owner: verify the remaining findings of the updated review (ca288a5) and
+        fix them; owner chose to install MinGW and rebuild the .exe.
+Branch: fix/review-ca288a5 (from main ca288a5).
+Verified: LZ-14..LZ-17 confirmed on ca288a5 (LZ-14: two LAZARE_TEST_ strings
+        in dist/lazare-windows-x86_64.exe, check_dist skipped it without
+        wine; LZ-15..LZ-17 by reading). LZ-13 still true, still deferred.
+Change: src/report.rs, src/html/mod.rs, src/cli.rs, src/util.rs (report sync),
+        src/scan.rs (gap-flag windows, build-commit marker, FailingWriter
+        gate), scripts/check_dist.sh, CI and release workflows,
+        tests/test_hooks_notice.rs, dist/ (both binaries rebuilt).
+New tests: write_durability reports_follow_the_sync_policy, lib
+        d144_csv_formula_check_looks_past_leading_whitespace,
+        d144_nearby_heads_share_a_cached_window,
+        d144_build_commit_comes_from_the_marker; check_dist fails on the
+        ca288a5 dist (hooks in the .exe).
+Decision: D-144.
+Residual risk / next: LZ-13 (split src/scan.rs) as a pure refactor.
+```
