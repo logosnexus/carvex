@@ -4487,3 +4487,27 @@ Decision: D-141.
 Residual risk / next: dist binaries rebuilt from this HEAD in the follow-up
         dist commit; nothing frozen under Part O was edited.
 ```
+
+### PPTX, MP4, ZIP and RAR carving — D-142 (2026-12-15)
+
+```text
+Task: owner: add recovery for the pptx, mp4, zip and rar signatures.
+Branch: feat/pptx-mp4-zip-rar (from main 6afaaee).
+Change: src/signatures/zip.rs: OOXML and archive profiles, PPTX kind, plain
+        ZIP type that refuses Office packages; src/signatures/mp4.rs and
+        rar.rs: new analyzers and validators; src/signatures/mod.rs: four
+        FileType variants, header_offset() and matches_head(); scan, repair,
+        HTML, FAT32/NTFS metadata and CLI follow; report schema, README,
+        USAGE, UI, FAQ, LIMITATIONS, HOW_IT_WORKS, ARCHITECTURE, CHANGELOG
+        and DECISIONS (D-142); fuzz target archives_media.
+New tests: lib unit tests in zip.rs, mp4.rs and rar.rs; tests/archives_media.rs
+        (9) over eight committed fixtures built by tests/fixtures/make_d142.py.
+Evidence: fixtures and public RAR/MP4/ZIP samples carved byte for byte from
+        random filler; mutation stress against Python zipfile and ffmpeg (see
+        D-142).
+Gate: see the branch CI run (fmt, clippy, tests, doc, MSRV, fuzz smoke, dist).
+Decision: D-142.
+Residual risk / next: MP4 frames and packed RAR data are not checked; the
+        DeletedImage.raw default digest was not re-measured here; dist
+        binaries rebuilt in a follow-up commit when the dist check asks.
+```

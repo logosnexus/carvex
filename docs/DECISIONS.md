@@ -4897,3 +4897,63 @@ decision, and the consequences.
   that carves every D-137 fixture with the right type, and an explicit
   `--types` scan that still excludes them; the H-47 prefix oracle now names
   its three classic corpus types instead of following the growing default.
+
+## D-142. PPTX, MP4, ZIP and RAR carving (2026-12-15)
+
+- **Context:** the owner asked for recovery of PPTX, MP4, ZIP and RAR files.
+  PPTX and generic ZIP share the local-file header with DOCX and XLSX; MP4 has
+  no magic at offset 0 and no footer; RAR has two unrelated on-disk formats.
+  The labels must keep the meaning D-137 gave them: `verified` only when every
+  byte that carries content was checked.
+- **Decision:**
+  1. **ZIP ownership.** One ZIP walker serves two profiles. The OOXML profile
+     names the package from its main part (`ppt/presentation.xml`, slide show
+     and template variants included) and is `verified` as before. The archive
+     profile (`zip`) refuses any package an OOXML type owns, so the same bytes
+     are never carved twice and `--types zip` never yields a `.docx`. A plain
+     ZIP is `verified` only when every entry is stored or deflated, not
+     encrypted, and its CRC-32 matches; otherwise it is `structural` with a
+     note that counts the entries not checked. `FileType::all()` keeps the
+     Office types before `zip`, so the metadata pass names a package by its
+     content.
+  2. **MP4 is never `verified`.** The analyzer starts at the `ftyp` box (the
+     needle sits at +4, the new `header_offset()`), accepts video and audio
+     brands and refuses still-image brands (HEIC, AVIF, CR3 and similar). It
+     walks known top-level boxes to the end; a `moov` or `trak` whose children
+     do not tile it exactly marks the file damaged. Validation checks that
+     every sample of every track lies inside an `mdat` payload and that
+     H.264/H.265 samples split into NAL units whose lengths end exactly on the
+     sample; fragmented files (`moof`) are only walked. A pass gives
+     `structural`, a failure `suspect`. A bit-flip stress against ffmpeg
+     showed corrupted slices that pass both checks, so without a frame
+     decoder the label would overstate the evidence.
+  3. **RAR.** RAR 1.5–4.x blocks are checked with their header CRC-16 and
+     RAR 5 headers with CRC-32; the walk ends at the end-of-archive block, or
+     after the last file of an archive whose entries all predate RAR 2.9,
+     which wrote no such block. Stored, unencrypted, unsplit files are checked
+     with their data CRC-32: all checked gives `verified`, any compressed,
+     encrypted or split file gives `structural`, a mismatch `suspect`. An
+     archive whose headers are encrypted is skipped: nothing past its first
+     block can be checked.
+  4. **No MP4 or RAR repair.** A cut MP4 cannot get its sample tables back and
+     a cut RAR has no directory to rebuild; `--repair` reports them as not
+     repairable. PPTX and ZIP use the existing ZIP directory rebuild.
+  5. **Defaults.** Following D-141 the four types join the default set. A JPEG
+     or PNG found inside a complete ZIP, PPTX, RAR or MP4 is suppressed as
+     nested unless `--keep-nested` is given.
+- **Rejected:** decoding MP4 frames (needs a codec library; out of scope);
+  RAR decompression to check packed files (a RAR decoder is a large, risky
+  dependency for a forensic tool); treating every ZIP local header as a
+  separate type guess (would split Office packages); carving `.mov` files
+  that have no `ftyp` box (no anchor to find them).
+- **Evidence:** every fixture in `tests/fixtures/make_d142.py` is carved byte
+  for byte from random filler with the expected label; public RAR test
+  archives (RAR 2.x to 5, solid, volumes, comments) carve exactly and the
+  header-encrypted ones are skipped; generated MP4 variants (fast-start,
+  `moov` last, H.265, fragmented, M4A, MPEG-4 Part 2, MOV, 3GP) carve exactly.
+  Mutation stress: 200 ZIP/PPTX mutants gave no `verified` file that Python's
+  `zipfile` rejected; after the MP4 cap no MP4 mutant is `verified`.
+- **Known effect:** an MP4 longer than the default `--max-size` (64 MiB) is
+  carved `partial` at that size; raise `--max-size` for video. The pinned
+  default-scan digest of `DeletedImage.raw` (D-141) was not re-measured on
+  this branch because the image is not available here.

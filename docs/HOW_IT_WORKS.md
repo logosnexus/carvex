@@ -85,8 +85,11 @@ difference from a raw-scanning carver.
 | JPEG | Markers and segments in order; SOF, dimensions, SOS, entropy data, EOI; byte stuffing, restart markers, multi-scan progressive; a fake EOI inside an EXIF thumbnail is ignored. | 100 if complete; 60 if SOF and SOS are present but the file is truncated; lower if structure is missing. |
 | PNG | Every chunk; IHDR first, valid bit depth and colour type, PLTE for indexed images, IDAT, IEND; CRC-32 of every chunk. | 100 minus 15 per bad CRC (at most 45); 60 if IHDR and IDAT are present but truncated. |
 | PDF | Version, object headers, `/Root`, `startxref`, xref and object targets; the revision is chosen without swallowing a following `%PDF-`. | 50, plus 10 per object, 20 for a valid `startxref`, 10 for `/Root` and 10 for an xref in the chosen revision. |
-| DOCX, XLSX | ZIP local entries in order (data descriptors included), then the central directory and end record; encryption, ZIP64 and methods other than stored or deflate are rejected. Word and Excel are told apart by the main part in `[Content_Types].xml`. | 100 if complete, minus 15 per directory mismatch; 50 if truncated but classified. |
+| DOCX, XLSX, PPTX | ZIP local entries in order (data descriptors included), then the central directory and end record; encryption, ZIP64 and methods other than stored or deflate are rejected. Word, Excel and PowerPoint are told apart by the main part in `[Content_Types].xml`. | 100 if complete, minus 15 per directory mismatch; 50 if truncated but classified. |
+| ZIP | The same walk, but encrypted entries and other compression methods are accepted and left unchecked. A package that DOCX, XLSX or PPTX would take is rejected, so it is written once; EPUB, ODF and JAR archives are named in the notes. | 100 if complete, minus 15 per directory mismatch; 50 if truncated. |
 | SQLite 3 | The 100-byte header (page size, versions, payload fractions, a trustworthy page count); the length is page size × page count. | 100 if complete; 60 if truncated (whole pages only). |
+| MP4 | An `ftyp` box with an MP4-family brand (MP4, M4V/M4A, 3GP, QuickTime; HEIF/AVIF images are rejected), then top-level boxes by their sizes; `moov` with a movie header, its tracks (handler, codec, size). | 100 if complete; 50 if `moov` is present but the file is cut or damaged; 40 for media data without `moov`. |
+| RAR | The RAR 4 or RAR 5 marker, a main header, then every block with its header CRC; archives with encrypted headers are rejected. | 100 if the end-of-archive block is reached (or a RAR 2.x archive ends cleanly); 50 if cut or damaged. |
 
 Candidates below `--min-score` (50 by default) are discarded, which removes
 most accidental `FF D8 FF` or `%PDF-` sequences in free space.
@@ -94,9 +97,13 @@ most accidental `FF D8 FF` or `%PDF-` sequences in free space.
 `--validate decode` adds payload checks: PNG data is inflated through a fixed
 buffer and every CRC recomputed; the PDF xref, trailer, catalog, page tree and
 stream lengths are checked; every ZIP entry is inflated and its CRC-32 and
-size compared; every SQLite b-tree, overflow chain, freelist and pointer-map
+size compared (a plain ZIP with entries Lazare cannot decode stays
+`structural`); every SQLite b-tree, overflow chain, freelist and pointer-map
 page must be used exactly once, record sizes must match and rowids must be in
-order. The result is recorded as `validity` (see
+order; every MP4 sample must lie inside `mdat` and every H.264/H.265 sample
+must be an exact run of NAL units (frames are not decoded, so an MP4 stays
+`structural` at best); every stored RAR file's CRC-32 is recomputed
+(compressed, encrypted or split files leave the archive `structural`). The result is recorded as `validity` (see
 [status and validity](REPORTS.md#status-and-validity)).
 
 ## 5. Choosing the end of a file
@@ -106,8 +113,10 @@ order. The result is recorded as `validity` (see
 | JPEG | The real EOI after the entropy data, not the EOI of an embedded thumbnail. |
 | PNG | An `IEND` chunk with length 0 and a correct CRC. |
 | PDF | With `--pdf-eof smart` (default), the last valid revision among footers that follow one another; a `%%EOF` that comes after 64 or more bytes that are not part of a revision belongs to something else. `first` and `last` keep their literal meaning. |
-| DOCX, XLSX | The end-of-central-directory record that matches the local entries. |
+| DOCX, XLSX, PPTX, ZIP | The end-of-central-directory record that matches the local entries. |
 | SQLite | Page size × page count from the header. |
+| MP4 | The end of the last top-level box; the next eight bytes are not a box. |
+| RAR | The end-of-archive block; for RAR 2.x, which has none, the end of the last valid block. |
 
 ## 6. Repair of truncated files
 

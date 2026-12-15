@@ -2980,6 +2980,9 @@ fn count_scan_task(
                 stopped = true;
                 return false;
             }
+            let Some(rel) = candidate_start(kind, rel) else {
+                return true;
+            };
             if rel as u64 >= task.scan_len || !plausible_header(kind, scratch.as_slice(), rel) {
                 return true;
             }
@@ -3036,6 +3039,9 @@ fn scan_task(
                 stopped = true;
                 return false;
             }
+            let Some(rel) = candidate_start(kind, rel) else {
+                return true;
+            };
             if rel as u64 >= task.scan_len || !plausible_header(kind, scratch.as_slice(), rel) {
                 return true;
             }
@@ -3076,9 +3082,20 @@ fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
             matches!(v, [a, b, c] if a.is_ascii_digit() && *b == b'.' && c.is_ascii_digit())
         }
         FileType::Png => true,
-        FileType::Docx | FileType::Xlsx => crate::signatures::zip_plausible_header(kind, buf, rel),
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => {
+            crate::signatures::zip_plausible_header(kind, buf, rel)
+        }
         FileType::Sqlite => crate::signatures::sqlite::plausible_header(buf, rel),
+        FileType::Mp4 => crate::signatures::mp4::plausible_header(buf, rel),
+        FileType::Rar => crate::signatures::rar::plausible_header(buf, rel),
     }
+}
+
+/// D-142: where a candidate starts, given where its header needle matched.
+/// MP4's `ftyp` magic sits four bytes into the file; a match too close to the
+/// buffer start belongs to the previous chunk, whose overlap scans it.
+fn candidate_start(kind: FileType, needle_at: usize) -> Option<usize> {
+    needle_at.checked_sub(kind.header_offset())
 }
 
 /// The volume containing `offset`, used for alignment and metadata.
@@ -3651,9 +3668,15 @@ fn cap_carve_scratch(scratch: &mut Vec<u8>) {
 fn initial_carve_len(kind: FileType, hard_limit: u64) -> u64 {
     let preferred = match kind {
         FileType::Png => 16 * 1024,
-        FileType::Jpeg | FileType::Pdf | FileType::Docx | FileType::Xlsx | FileType::Sqlite => {
-            64 * 1024
-        }
+        FileType::Jpeg
+        | FileType::Pdf
+        | FileType::Docx
+        | FileType::Xlsx
+        | FileType::Sqlite
+        | FileType::Pptx
+        | FileType::Mp4
+        | FileType::Zip
+        | FileType::Rar => 64 * 1024,
     };
     hard_limit.min(preferred)
 }
@@ -4114,8 +4137,11 @@ fn footer_needle(kind: FileType) -> &'static [u8] {
         ],
         FileType::Pdf => b"%%EOF",
         // Never searched: `supports_fragment_join` is false (D-137).
-        FileType::Docx | FileType::Xlsx => b"PK\x05\x06",
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => b"PK\x05\x06",
         FileType::Sqlite => b"SQLite format 3\0",
+        // Never searched either (D-142): no fragment join for MP4 or RAR.
+        FileType::Mp4 => b"moov",
+        FileType::Rar => b"Rar!\x1a\x07",
     }
 }
 
@@ -7333,13 +7359,13 @@ fn metadata_analysis_for_entry(
     }
     let matching: Vec<FileType> = FileType::all()
         .into_iter()
-        .filter(|kind| data.starts_with(kind.header()))
+        .filter(|kind| kind.matches_head(data))
         .collect();
     if matching.is_empty() {
         state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
         return None;
     }
-    // DOCX and XLSX share the ZIP header (D-137): try each selected type and
+    // The OOXML types and ZIP share one header (D-137, D-142): try each selected type and
     // keep the first one its analyzer accepts. Every other header names one
     // type, so the legacy path is a single attempt as before.
     let selected: Vec<FileType> = matching

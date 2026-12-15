@@ -188,6 +188,10 @@ fn group_key(card: &Card<'_>) -> GroupKey {
         FileType::Docx => (4, "Word documents"),
         FileType::Xlsx => (5, "Excel workbooks"),
         FileType::Sqlite => (6, "SQLite databases"),
+        FileType::Pptx => (7, "PowerPoint presentations"),
+        FileType::Mp4 => (8, "MP4 videos"),
+        FileType::Zip => (9, "ZIP archives"),
+        FileType::Rar => (10, "RAR archives"),
     };
     GroupKey {
         class,

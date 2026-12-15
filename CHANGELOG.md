@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **PPTX, MP4, ZIP and RAR carving (D-142).** PowerPoint packages (`.pptx`,
+  slide shows and templates) are carved like DOCX and XLSX. Plain ZIP
+  archives that are not Office packages (including JAR and EPUB) are carved
+  as `zip`; stored and deflated entries are checked with their CRC-32 and the
+  archive is `verified`, entries packed with other methods or encrypted keep
+  it `structural`. MP4, MOV, M4V and 3GP files are carved by walking their
+  top-level boxes from the `ftyp` box; every sample in the `moov` tables must
+  fall inside an `mdat` box and H.264/H.265 samples must split into whole NAL
+  units. Frames are not decoded, so an MP4 is never better than
+  `structural`. HEIC, AVIF and other still-image `ftyp` brands are skipped.
+  RAR 1.5–4.x and RAR 5 archives are carved by walking their block chains
+  with the header CRCs; stored, unencrypted files are checked with their
+  CRC-32 and a fully checked archive is `verified`. Archives with encrypted
+  headers are skipped. New fuzz target `archives_media`.
+
+### Changed
+
+- **The default `--types` now also covers `pptx`, `mp4`, `zip` and `rar`**
+  (D-141 made every supported type the default). `--types` narrows the set
+  as before; `--types zip` never carves an Office package.
+- A JPEG or PNG inside a complete ZIP, PPTX, RAR or MP4 is now suppressed as
+  nested by default, as it already was inside DOCX and XLSX; `--keep-nested`
+  keeps it.
+- `--repair` rebuilds the directory of a cut PPTX or ZIP like DOCX and XLSX.
+  MP4 and RAR repair is not supported: their candidates stay `partial`.
+
 ## [0.1.0] — 2026-12-15
 
 First public version, *Lazare, veni foras*. The project was renumbered to
