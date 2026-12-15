@@ -30,6 +30,7 @@ use std::any::Any;
 use std::io::{self, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-hooks")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::NamedTempFile;
@@ -41,11 +42,14 @@ pub use split::SplitRaw;
 pub use vhd::VhdImage;
 pub use vmdk::VmdkImage;
 
-/// Test-only image-open panic seam. Production never sets this.
+/// Test-only image-open panic seam, present only with the `test-hooks`
+/// feature (D-143, LZ-11).
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub static TEST_PANIC_IN_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Enable or disable the hidden image-open panic seam.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn set_test_panic_in_open(enabled: bool) {
     TEST_PANIC_IN_OPEN.store(enabled, Ordering::SeqCst);
@@ -662,6 +666,7 @@ fn open_image_inner(
     options: &OpenOptions,
     read_retries: u32,
 ) -> Result<OpenedImage> {
+    #[cfg(feature = "test-hooks")]
     if TEST_PANIC_IN_OPEN.load(Ordering::SeqCst) {
         panic!("test-only panic injected in image open");
     }

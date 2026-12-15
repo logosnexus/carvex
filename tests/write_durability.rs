@@ -833,6 +833,8 @@ mod write_failure {
         names
     }
 
+    // D-143 (LZ-11): the write-failure seam exists only with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn streaming_failure_writes_a_partial_report_and_cleans_temps() {
         let dir = tempfile::tempdir().unwrap();

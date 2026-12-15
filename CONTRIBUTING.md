@@ -8,8 +8,12 @@
 
 ```bash
 cargo build --release --locked
-cargo test
+cargo test --all-features --locked
 ```
+
+`--all-features` turns on the `test-hooks` feature, which the panic
+containment and write-failure tests need. Plain `cargo test` skips those tests.
+Release and distributed builds never enable it (D-143).
 
 ## Workflow for a change
 
@@ -23,7 +27,7 @@ cargo test
    ```bash
    cargo fmt --all -- --check
    cargo clippy --all-targets --all-features --locked -- -D warnings
-   cargo test
+   cargo test --all-features --locked
    cargo doc --no-deps --locked
    bash scripts/gate.sh          # full: fmt/clippy/test/doc/repro/bench --smoke
    ```

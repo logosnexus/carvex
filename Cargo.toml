@@ -53,6 +53,17 @@ path = "src/lib.rs"
 name = "lazare"
 path = "src/main.rs"
 
+[features]
+# D-143 (LZ-11): panic and write-failure injection for the containment and
+# durability tests. Never enabled in release or distributed builds.
+test-hooks = []
+
+# Needs the injection seams above; `cargo test --all-features` runs it.
+[[test]]
+name = "panic_containment"
+path = "tests/panic_containment.rs"
+required-features = ["test-hooks"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

@@ -36,6 +36,9 @@ PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 
 # Set by main() from --fat32-image; used by the S1 scenario (R8).
 FAT32_IMAGE: Path | None = None
+# D-143 (LZ-11): a build with `--features test-hooks`; X06 needs it because
+# release builds no longer read LAZARE_TEST_PANIC_AT_OFFSET.
+HOOKS_LAZARE: Path | None = None
 
 
 def sha256(data: bytes) -> str:
@@ -1443,22 +1446,31 @@ def case_x23(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return f"default {tn:.2f}s slower than 1 thread {t1:.2f}s"
     return ""
 
-def case_x06(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
-    """H-10: one panicking candidate must not stop the rest of the scan."""
+def _x06_image(work: Path, corpus: Path) -> tuple[Path, bytes, bytes, int] | None:
     jpegs = _corpus_jpegs(corpus)
     if len(jpegs) < 2:
-        return "SKIP: corpus JPEGs missing"
+        return None
     first = jpegs[0].read_bytes()
     second = jpegs[1].read_bytes()
     gap = b"\x00" * 4096
     image = work / "x06.img"
     image.write_bytes(first + gap + second)
-    panic_offset = len(first) + len(gap)
+    return image, first, second, len(first) + len(gap)
+
+
+def case_x06(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+    """H-10: one panicking candidate must not stop the rest of the scan."""
+    if HOOKS_LAZARE is None:
+        return "SKIP: needs --lazare-hooks (a build with --features test-hooks)"
+    fixture = _x06_image(work, corpus)
+    if fixture is None:
+        return "SKIP: corpus JPEGs missing"
+    image, first, second, panic_offset = fixture
 
     env = dict(os.environ)
     env["LAZARE_TEST_PANIC_AT_OFFSET"] = str(panic_offset)
     res = run_lazare(
-        lazare,
+        HOOKS_LAZARE,
         image,
         work,
         ["--mode", "raw", "--no-fs", "--types", "jpeg", "--min-size", "1",
@@ -1481,6 +1493,34 @@ def case_x06(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return "panicking candidate affected the written outputs"
     return ""
 
+
+
+def case_x06b(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+    """D-143 (LZ-11): the tested binary ignores the panic-injection variable."""
+    fixture = _x06_image(work, corpus)
+    if fixture is None:
+        return "SKIP: corpus JPEGs missing"
+    image, first, second, panic_offset = fixture
+    env = dict(os.environ)
+    env["LAZARE_TEST_PANIC_AT_OFFSET"] = str(panic_offset)
+    res = run_lazare(
+        lazare,
+        image,
+        work,
+        ["--mode", "raw", "--no-fs", "--types", "jpeg", "--min-size", "1",
+         "--threads", "1"],
+        env=env,
+    )
+    if res.proc.returncode != 0:
+        return f"exit {res.proc.returncode}: {res.stderr[:200]}"
+    if res.report is None:
+        return "no JSON report"
+    if res.report.get("internal_errors"):
+        return "a test hook fired in the tested binary"
+    got = {sha256(p.read_bytes()) for p in res.files}
+    if sha256(first) not in got or sha256(second) not in got:
+        return "both JPEGs should be carved"
+    return ""
 
 def _fat32_free_volume(total_sectors: int = 131072, spc: int = 8) -> tuple[bytearray, dict]:
     """A minimal 64 MiB FAT32 volume with one allocated root cluster.
@@ -1981,6 +2021,7 @@ CASES = [
     ("X22", "container report logical/physical size identity [H-25]", case_x22),
     ("X23", "parallel carve should not be slower than 1 thread [H-15]", case_x23),
     ("X06", "per-candidate panic containment [H-10]", case_x06),
+    ("X06b", "tested binary has no panic-injection hook [LZ-11]", case_x06b),
     ("X15", "B-06 stitches realistic interleaved fragments [H-29]", case_x15),
     ("X16", "damaged E01 chunks produce a report [H-22]", case_x16),
     ("X17", "unallocated VMDK grain tables read as zeros [H-23]", case_x17),
@@ -1992,6 +2033,12 @@ CASES = [
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lazare", type=Path, required=True)
+    parser.add_argument(
+        "--lazare-hooks",
+        type=Path,
+        default=None,
+        help="a lazare built with --features test-hooks, for X06 (SKIP without it)",
+    )
     parser.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     parser.add_argument("--ntfs-image", type=Path, default=None)
     parser.add_argument("--fat32-image", type=Path, default=None)
@@ -2005,8 +2052,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    global FAT32_IMAGE
+    global FAT32_IMAGE, HOOKS_LAZARE
     FAT32_IMAGE = args.fat32_image.resolve() if args.fat32_image else None
+    if args.lazare_hooks:
+        HOOKS_LAZARE = args.lazare_hooks.resolve()
+        if not HOOKS_LAZARE.is_file():
+            raise SystemExit(f"hooks binary not found: {HOOKS_LAZARE}")
 
     lazare = args.lazare.resolve()
     if not lazare.is_file():
