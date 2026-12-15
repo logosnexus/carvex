@@ -36,16 +36,49 @@ trap 'rm -rf "$TMP"' EXIT
 # Tiny raw image with no carveable headers; enough for a JSON report.
 dd if=/dev/zero of="$TMP/empty.img" bs=4096 count=1 status=none
 
+# D-144 (LZ-14): the commit embedded in a binary, read without running it.
+# The binary stores it as the marker string `lazare-build-commit=<commit>`
+# (src/scan.rs, build_commit); a binary built before D-144 has no marker.
+embedded_commit() {
+  grep -aoE 'lazare-build-commit=[0-9a-z]+' "$1" | sed 's/^lazare-build-commit=//' | sort -u
+}
+
+check_commit() {
+  local base="$1" commit="$2"
+  if ! git merge-base --is-ancestor "$commit" HEAD >/dev/null 2>&1; then
+    stale "$base commit $commit is not an ancestor of HEAD"
+  fi
+  local diff_stat
+  diff_stat="$(git diff --stat "$commit" HEAD -- src Cargo.toml Cargo.lock build.rs || true)"
+  if [ -n "$diff_stat" ]; then
+    echo "$diff_stat"
+    stale "source changed since $base was built from $commit"
+  fi
+}
+
 ran_any=0
 for bin in "$DIST"/lazare-linux-x86_64 "$DIST"/lazare-windows-x86_64.exe; do
   [ -e "$bin" ] || continue
   base="$(basename "$bin")"
+  # D-144 (LZ-11/LZ-14): a distributed binary never carries the test hooks.
+  if grep -a -q 'LAZARE_TEST_' "$bin"; then
+    stale "$base contains LAZARE_TEST_ hooks (built with test-hooks)"
+  fi
   case "$base" in
     *.exe)
       if command -v wine >/dev/null 2>&1; then
         runner=(wine "$bin")
       else
-        echo "SKIP $base (wine missing)"
+        # D-144 (LZ-14): without wine, still check the embedded commit so
+        # a stale .exe cannot pass CI on Linux.
+        mapfile -t found < <(embedded_commit "$bin")
+        if [ "${#found[@]}" -ne 1 ]; then
+          stale "$base: expected one lazare-build-commit marker, found ${#found[@]} (${found[*]:-none}); rebuild it"
+        fi
+        echo "== dist binary: $base (static check, wine missing) =="
+        echo "commit=${found[0]}"
+        check_commit "$base" "${found[0]}"
+        ran_any=1
         continue
       fi
       ;;
@@ -89,15 +122,7 @@ PY
   fi
   echo "commit=$commit"
 
-  if ! git merge-base --is-ancestor "$commit" HEAD >/dev/null 2>&1; then
-    stale "$base commit $commit is not an ancestor of HEAD"
-  fi
-
-  diff_stat="$(git diff --stat "$commit" HEAD -- src Cargo.toml Cargo.lock build.rs || true)"
-  if [ -n "$diff_stat" ]; then
-    echo "$diff_stat"
-    stale "source changed since $base was built from $commit"
-  fi
+  check_commit "$base" "$commit"
 done
 
 if [ "$ran_any" -eq 0 ]; then
