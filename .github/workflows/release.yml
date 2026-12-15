@@ -113,10 +113,10 @@ jobs:
             os: windows-latest
             build: cargo
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-26
             build: cargo
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-26
             build: cargo
     runs-on: ${{ matrix.os }}
     env:
@@ -208,9 +208,14 @@ jobs:
           # verified by CI's native macOS test job, not executed here.
           if [ "${{ matrix.target }}" != "x86_64-apple-darwin" ]; then
             if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
+              # Ubuntu 26.04 dropped the qemu-user-static package; qemu-user
+              # now ships the static emulators. Older images name the binary
+              # qemu-aarch64-static, newer ones qemu-aarch64.
               sudo apt-get update
-              sudo apt-get install -y qemu-user-static
-              qemu-aarch64-static "$bin" --version
+              sudo apt-get install -y qemu-user
+              qemu="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
+              echo "QEMU_AARCH64=$qemu" >> "$GITHUB_ENV"
+              "$qemu" "$bin" --version
             else
               "$bin" --version
             fi
@@ -227,7 +232,7 @@ jobs:
           rm -rf "$out"; mkdir -p "$out"
           runner=()
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
-            runner=(qemu-aarch64-static)
+            runner=("$QEMU_AARCH64")
           fi
           "${runner[@]}" "$bin" scan "$img" -o "$out" --mode raw --no-fs \
             --quiet --json-report "$out/report.json"
