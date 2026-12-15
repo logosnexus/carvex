@@ -261,12 +261,18 @@ fn validation_text(f: &CarvedFile) -> &'static str {
     }
 }
 
-/// Quote a text cell for RFC 4180. D-143 (LZ-06): a cell that a spreadsheet
-/// would read as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a
-/// carriage return) gets a leading `'` and is quoted, the OWASP CSV-injection
-/// rule. Numeric columns are written without this function.
+/// Quote a text cell for RFC 4180. D-143/D-144 (LZ-06, LZ-17): a cell that a
+/// spreadsheet would read as a formula (it starts with `=`, `+`, `-` or `@`
+/// after any leading whitespace, or with a tab or a carriage return) gets a
+/// leading `'` and is quoted, the OWASP CSV-injection rule. Numeric columns
+/// are written without this function.
 fn csv_escape(s: &str) -> String {
-    let formula = s.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    // D-144 (LZ-17): some spreadsheets trim leading whitespace before they
+    // decide whether a cell is a formula, so look past it.
+    let formula = s
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with(['=', '+', '-', '@'])
+        || s.starts_with(['\t', '\r']);
     if formula {
         format!("\"'{}\"", s.replace('"', "\"\""))
     } else if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -293,5 +299,15 @@ mod tests {
         assert_eq!(csv_escape("00001_jpg_0.jpg"), "00001_jpg_0.jpg");
         assert_eq!(csv_escape("a,b"), "\"a,b\"");
         assert_eq!(csv_escape("RAR =x"), "RAR =x");
+    }
+
+    #[test]
+    fn d144_csv_formula_check_looks_past_leading_whitespace() {
+        for lead in [" =cmd", "\n=cmd", " \t@SUM(A1)", "\r\n+1", "  -1"] {
+            let cell = csv_escape(lead);
+            assert!(cell.starts_with("\"'"), "{lead:?} -> {cell:?}");
+        }
+        assert_eq!(csv_escape(" plain"), " plain");
+        assert_eq!(csv_escape("\nplain"), "\"\nplain\"");
     }
 }
