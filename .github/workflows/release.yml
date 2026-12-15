@@ -173,6 +173,11 @@ jobs:
             path="target/${{ matrix.zig_target }}/release/$name"
           fi
           [ -f "$path" ] || { echo "::error::binary not found"; find target -maxdepth 4 -name "$name" -print; exit 1; }
+          # D-144: a release binary must not carry the test-hooks seams.
+          if grep -a -q 'LAZARE_TEST_' "$path"; then
+            echo "::error::$path contains LAZARE_TEST_ hooks (built with test-hooks?)"
+            exit 1
+          fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
           if command -v file >/dev/null 2>&1; then
             file "$path"

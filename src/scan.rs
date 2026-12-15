@@ -980,6 +980,21 @@ pub struct ToolInfo {
     pub inflate_backend: String,
 }
 
+/// D-144 (LZ-14): the build commit stored in the binary as one marker string,
+/// `lazare-build-commit=<commit>`, so `scripts/check_dist.sh` can read it
+/// from a binary it cannot run. `black_box` keeps the optimiser from copying
+/// the short commit into instructions, which would split the marker.
+const BUILD_COMMIT_MARKER: &str = concat!("lazare-build-commit=", env!("LAZARE_GIT_COMMIT"), "\0");
+
+fn build_commit() -> &'static str {
+    let marker = std::hint::black_box(BUILD_COMMIT_MARKER);
+    marker
+        .strip_prefix("lazare-build-commit=")
+        .and_then(|rest| rest.strip_suffix('\0'))
+        .filter(|commit| !commit.is_empty())
+        .unwrap_or("unknown")
+}
+
 impl ToolInfo {
     /// H-62: the values are fixed at build time; `inflate_backend` comes from
     /// `Cargo.lock` through `build.rs`, so a report states which decoder made
@@ -988,7 +1003,7 @@ impl ToolInfo {
         Self {
             name: "Lazare".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            commit: option_env!("LAZARE_GIT_COMMIT").unwrap_or("unknown").into(),
+            commit: build_commit().into(),
             rustc: env!("LAZARE_RUSTC").into(),
             inflate_backend: format!(
                 "miniz_oxide {} (flate2 {})",
@@ -7033,16 +7048,20 @@ fn stream_file_digest(
     fail_after: Option<u64>,
 ) -> Result<(String, File)> {
     let mut hasher = sha2::Sha256::new();
-    match fail_after {
-        Some(limit) => {
-            let mut writer = FailingWriter {
-                inner: &mut file,
-                remaining: limit,
-            };
-            stream_payload(source, &mut writer, &mut hasher, data, scratch)?;
-        }
-        None => stream_payload(source, &mut file, &mut hasher, data, scratch)?,
+    // D-144: the failing writer exists only with `test-hooks`; without it
+    // `fail_after` is always `None`.
+    #[cfg(feature = "test-hooks")]
+    if let Some(limit) = fail_after {
+        let mut writer = FailingWriter {
+            inner: &mut file,
+            remaining: limit,
+        };
+        stream_payload(source, &mut writer, &mut hasher, data, scratch)?;
+        return Ok((hex(&hasher.finalize()), file));
     }
+    #[cfg(not(feature = "test-hooks"))]
+    let _: Option<u64> = fail_after;
+    stream_payload(source, &mut file, &mut hasher, data, scratch)?;
     Ok((hex(&hasher.finalize()), file))
 }
 
@@ -7102,11 +7121,13 @@ fn injected_write_limit(rel_path: &str) -> Option<u64> {
     (target == rel_path || target == name).then_some(after)
 }
 
+#[cfg(feature = "test-hooks")]
 struct FailingWriter<'a> {
     inner: &'a mut dyn Write,
     remaining: u64,
 }
 
+#[cfg(feature = "test-hooks")]
 impl Write for FailingWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.remaining == 0 {
@@ -8943,6 +8964,15 @@ mod h39_tests {
         assert_eq!(cache.bytes, first.bytes());
         assert_eq!(*budget.used.lock().unwrap(), cache.bytes);
         budget.release(cache.bytes);
+    }
+
+    /// D-144 (LZ-14): the report's commit comes from the marker string that
+    /// `scripts/check_dist.sh` reads out of a binary it cannot run.
+    #[test]
+    fn d144_build_commit_comes_from_the_marker() {
+        let marker = format!("lazare-build-commit={}\0", build_commit());
+        assert_eq!(BUILD_COMMIT_MARKER, marker);
+        assert_eq!(build_commit(), env!("LAZARE_GIT_COMMIT"));
     }
 
     /// D-144 (LZ-16): when the extent is too large to cache whole, heads in
