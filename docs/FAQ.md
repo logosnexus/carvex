@@ -9,9 +9,26 @@ before and after the scan and keep the hashes with the report. See
 
 ### What can Lazare recover?
 
-JPEG, PNG, PDF, Word (DOCX), Excel (XLSX) and SQLite 3 files. Run
-`lazare signatures` for the exact signatures and validators. Other formats,
-such as video, audio, PowerPoint or ZIP archives in general, are not carved.
+JPEG, PNG, PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), SQLite 3, MP4
+(also MOV, M4V, M4A and 3GP), ZIP and RAR files. Run `lazare signatures` for
+the exact signatures and validators. Other formats, such as MKV/AVI video,
+audio other than M4A, 7z or gzip archives, are not carved.
+
+### Why is a recovered MP4 never `verified`?
+
+Lazare checks that every sample listed in the MP4's index lies inside its
+media data and, for H.264 and H.265, that each sample is an exact run of NAL
+units. It does not decode video frames, and MP4 has no checksum, so a file
+with damaged picture data can pass every check. Such files stay `structural`;
+a failed check makes them `suspect`. Play the file to be sure.
+
+### Which RAR and ZIP files does Lazare verify?
+
+Only files whose contents it can check: ZIP entries that are stored or
+deflated, and RAR files that are stored (no compression). Lazare does not
+decompress RAR or other ZIP methods, so archives with compressed RAR files,
+bzip2/LZMA ZIP entries or encrypted entries stay `structural`. Archives whose
+headers are encrypted (RAR "encrypt file names") cannot be carved at all.
 
 ### Which disk images and filesystems does it read?
 

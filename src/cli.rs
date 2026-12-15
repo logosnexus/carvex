@@ -35,13 +35,13 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 #[command(
     name = "lazare",
     version,
-    about = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT, exFAT and NTFS awareness",
-    long_about = "Lazare recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX and\n\
-SQLite files from raw disk images. All supported signatures are scanned by\n\
-default; --types narrows the set. It combines signature carving (header/footer)\n\
-with structural validation and, for FAT12/16/32, exFAT and NTFS, restricts\n\
-scanning to unallocated clusters reported by the filesystem allocation metadata\n\
-(FAT, exFAT bitmap or $Bitmap).",
+    about = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX, PPTX, SQLite, MP4, ZIP and RAR with FAT, exFAT and NTFS awareness",
+    long_about = "Lazare recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX,\n\
+PowerPoint PPTX, SQLite, MP4, ZIP and RAR files from raw disk images. All\n\
+supported signatures are scanned by default; --types narrows the set. It\n\
+combines signature carving (header/footer) with structural validation and,\n\
+for FAT12/16/32, exFAT and NTFS, restricts scanning to unallocated clusters\n\
+reported by the filesystem allocation metadata (FAT, exFAT bitmap or $Bitmap).",
     override_usage = "lazare [OPTIONS] <COMMAND>",
     styles = HELP_STYLES,
     disable_help_flag = true,
@@ -210,14 +210,14 @@ struct ScanArgs {
     /// Directory for the stdin spool file
     #[arg(help_heading = "Input", display_order = 160, long)]
     spool_dir: Option<PathBuf>,
-    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (default: all)
+    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,pptx,sqlite,mp4,zip,rar (default: all)
     #[arg(
         help_heading = "Detection",
         display_order = 200,
         short = 't',
         long = "types",
         value_delimiter = ',',
-        default_value = "jpeg,png,pdf,docx,xlsx,sqlite"
+        default_value = "jpeg,png,pdf,docx,xlsx,sqlite,pptx,mp4,zip,rar"
     )]
     types: Vec<FileType>,
     /// Output directory for carved files (must be empty unless --force)

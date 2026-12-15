@@ -6,3 +6,9 @@
 *.docx binary
 *.xlsx binary
 *.sqlite binary
+
+# D-142 fixtures are binary containers too.
+*.pptx binary
+*.zip binary
+*.mp4 binary
+*.rar binary

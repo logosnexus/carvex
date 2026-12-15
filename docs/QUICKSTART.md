@@ -93,7 +93,7 @@ lazare scan /work/disk-copy.img -o /work/recovered-repair --repair
 ```
 
 A scan without `--types` checks every supported signature: JPEG, PNG, PDF,
-DOCX, XLSX and SQLite. Use `--types` to narrow the set; it does not change the
+DOCX, XLSX, PPTX, SQLite, MP4, ZIP and RAR. Use `--types` to narrow the set; it does not change the
 file format definitions, only which signatures are searched.
 
 ## Step 4: Read the report

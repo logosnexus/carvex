@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/logosnexus/lazare">
     <img src="docs/assets/lazare-banner.svg" width="100%"
-         alt="Lazare: filesystem-aware file carving and deleted-file recovery for digital forensics. Recovers JPEG, PNG, PDF, DOCX, XLSX and SQLite from FAT, exFAT, NTFS, E01, VHD and VMDK images.">
+         alt="Lazare: filesystem-aware file carving and deleted-file recovery for digital forensics. Recovers JPEG, PNG, PDF, DOCX, XLSX, PPTX, SQLite, MP4, ZIP and RAR from FAT, exFAT, NTFS, E01, VHD and VMDK images.">
   </a>
 </p>
 
@@ -31,8 +31,8 @@
 
 **Lazare** is a fast, read-only **file carving** and **deleted-file recovery**
 tool for **digital forensics and incident response (DFIR)**, written in Rust.
-It finds JPEG, PNG, PDF, Word (DOCX), Excel (XLSX) and SQLite files by their
-signatures, proves each candidate with a structural validator, and, on FAT,
+It finds JPEG, PNG, PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), SQLite,
+MP4, ZIP and RAR files by their signatures, proves each candidate with a structural validator, and, on FAT,
 exFAT and NTFS volumes, scans only the **unallocated space** where deleted
 files live. Every run produces a JSON or CSV report and a SHA-256 manifest that
 record what was carved, how it was validated and what was not scanned.
@@ -48,7 +48,8 @@ record what was carved, how it was validated and what was not scanned.
 
 - **Validated, not just matched.** Each candidate is parsed: JPEG markers and
   scans, PNG chunks and CRC-32, PDF xref and trailer, the ZIP directory and
-  OOXML main part of DOCX/XLSX, SQLite header and page count. Accidental
+  OOXML main part of DOCX/XLSX/PPTX, SQLite header and page count, MP4 boxes
+  and sample tables, RAR blocks and header CRCs. Accidental
   `FF D8 FF` or `%PDF-` bytes in free space are rejected.
 - **Filesystem-aware.** FAT12/16/32, exFAT and NTFS allocation maps
   (FAT, allocation bitmap, `$Bitmap`) limit the scan to free clusters, inside
@@ -170,8 +171,11 @@ Every command, option and exit code is described in the
 | JPEG | `FF D8 FF` … `FF D9` | Marker and segment walk, SOF, SOS, EOI; baseline, progressive, EXIF thumbnails | Crop to complete MCU rows (baseline, no restart interval) |
 | PNG | `89 50 4E 47 …` … `IEND` | Chunk walk, IHDR/IDAT/IEND, CRC-32 of every chunk | Crop to complete scanlines (non-interlaced) |
 | PDF | `%PDF-` … `%%EOF` | Objects, xref, `startxref`, trailer `/Root`, incremental revisions | Rebuild xref and trailer |
-| DOCX, XLSX | `PK 03 04` … end of central directory | ZIP entries, central directory, OOXML main part; CRC-32 with `--validate decode` | Rebuild the central directory |
+| DOCX, XLSX, PPTX | `PK 03 04` … end of central directory | ZIP entries, central directory, OOXML main part; CRC-32 with `--validate decode` | Rebuild the central directory |
+| ZIP (other) | `PK 03 04` … end of central directory | ZIP entries and central directory; CRC-32 of stored and deflated entries with `--validate decode` | Rebuild the central directory |
 | SQLite 3 | `SQLite format 3\0` | Header and page count; full page graph with `--validate decode` | Not supported |
+| MP4, MOV, 3GP | `ftyp` at byte 4 | Top-level box walk, `moov`; sample tables and H.264/H.265 NAL lengths with `--validate decode` (frames are not decoded) | Not supported |
+| RAR 1.5–4.x, RAR 5 | `Rar!\x1a\x07` … end-of-archive block | Block walk with header CRCs; CRC-32 of stored files with `--validate decode` | Not supported |
 
 | Input | Support |
 |---|---|

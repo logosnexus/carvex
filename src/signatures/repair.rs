@@ -103,7 +103,7 @@ pub(crate) fn build_plan(
             recovered_rows: None,
             total_rows: None,
         }),
-        FileType::Docx | FileType::Xlsx => {
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => {
             let rebuilt = super::zip::build_repair(kind, data, limits, work)??;
             Ok(RepairPlan {
                 suffix: Vec::new(),
@@ -117,6 +117,12 @@ pub(crate) fn build_plan(
         FileType::Sqlite => Err(RepairError::Rejected(
             "SQLite repair is not supported: missing pages cannot be rebuilt".into(),
         )),
+        // D-142: a cut MP4 loses the sample index or media it points at, and
+        // Lazare cannot decompress RAR data to rebuild an archive honestly.
+        FileType::Mp4 => Err(RepairError::Rejected(
+            "MP4 repair is not supported: the sample index cannot be rebuilt".into(),
+        )),
+        FileType::Rar => Err(RepairError::Rejected("RAR repair is not supported".into())),
     }
 }
 
@@ -187,11 +193,11 @@ pub(crate) fn validate(
     }
     let note = match kind {
         FileType::Pdf => "repair rebuilt the xref/trailer and revalidated".to_string(),
-        FileType::Docx | FileType::Xlsx => {
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => {
             "repair rebuilt the ZIP central directory from verified entries and revalidated"
                 .to_string()
         }
-        FileType::Sqlite => "repair revalidated".to_string(),
+        FileType::Sqlite | FileType::Mp4 | FileType::Rar => "repair revalidated".to_string(),
         FileType::Jpeg | FileType::Png => match rows {
             Some((recovered, total)) => {
                 format!("repair cropped to {recovered} of {total} rows")

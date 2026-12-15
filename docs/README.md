@@ -1,6 +1,7 @@
 # Lazare documentation
 
-Lazare recovers deleted JPEG, PNG, PDF, DOCX, XLSX and SQLite files from disk
+Lazare recovers deleted JPEG, PNG, PDF, DOCX, XLSX, PPTX, SQLite, MP4, ZIP and
+RAR files from disk
 images and devices, scanning only unallocated space on FAT, exFAT and NTFS,
 and records the evidence for every file it writes. This page is the map of the
 documentation.

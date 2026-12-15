@@ -1,4 +1,5 @@
-//! ZIP container walk shared by the OOXML formats (DOCX, XLSX) — D-137.
+//! ZIP container walk shared by the OOXML formats (DOCX, XLSX, PPTX —
+//! D-137, D-142) and by plain ZIP archives (D-142).
 //!
 //! A candidate starts at a ZIP local file header. The analyzer walks the
 //! local entries in file order, then the central directory, then the
@@ -14,8 +15,13 @@
 //! archive keeps the local entries whose data is complete and whose CRC-32
 //! verifies, and appends a rebuilt central directory and EOCD.
 //!
-//! ZIP64, encryption and compression methods other than stored/deflate are
-//! not supported: OOXML producers do not use them for ordinary documents.
+//! The OOXML types are strict: ZIP64, encryption and compression methods
+//! other than stored/deflate are rejected, because Office producers do not use
+//! them for ordinary documents. The plain `zip` type walks encrypted entries and
+//! any registered compression method (their sizes are in the headers), but it
+//! can only decode stored and deflated entries; an archive with other entries
+//! stays `structural`. A package that a selected OOXML type owns is never
+//! carved as a plain ZIP (D-142). ZIP64 is not supported by either.
 
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
@@ -46,6 +52,40 @@ const MAX_NAME: usize = 1024;
 const MAX_CONTENT_TYPES: usize = 1024 * 1024;
 /// Output buffer for streamed inflation; no entry is materialized.
 const INFLATE_BUFFER: usize = 64 * 1024;
+
+/// Compression methods a plain ZIP entry may name (APPNOTE 4.4.5). Only
+/// stored and deflate can be decoded here.
+const KNOWN_METHODS: [u16; 21] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 14, 18, 19, 20, 93, 94, 95, 96, 97, 98,
+];
+/// `WinZip` AES encryption (APPNOTE 4.4.5, AE-x).
+const METHOD_AES: u16 = 99;
+
+/// How strictly a local header is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    /// OOXML packages: stored/deflate only, no encryption.
+    Ooxml,
+    /// Plain archives: any registered method, encrypted entries walked.
+    Archive,
+}
+
+impl Profile {
+    fn of(kind: FileType) -> Self {
+        if kind == FileType::Zip {
+            Self::Archive
+        } else {
+            Self::Ooxml
+        }
+    }
+
+    fn method_allowed(self, method: u16) -> bool {
+        match self {
+            Self::Ooxml => method == METHOD_STORED || method == METHOD_DEFLATE,
+            Self::Archive => KNOWN_METHODS.contains(&method) || method == METHOD_AES,
+        }
+    }
+}
 
 const FLAG_ENCRYPTED: u16 = 0x0001;
 const FLAG_DESCRIPTOR: u16 = 0x0008;
@@ -93,6 +133,13 @@ pub(crate) struct LocalEntry {
 }
 
 impl LocalEntry {
+    /// The entry's data can be decoded and checked here: not encrypted, and
+    /// stored or deflated.
+    fn decodable(&self) -> bool {
+        self.flags & FLAG_ENCRYPTED == 0
+            && (self.method == METHOD_STORED || self.method == METHOD_DEFLATE)
+    }
+
     fn name<'a>(&self, data: &'a [u8]) -> &'a [u8] {
         data.get(self.name_start..self.name_start.saturating_add(self.name_len))
             .unwrap_or(&[])
@@ -233,6 +280,7 @@ fn parse_local(
     data: &[u8],
     pos: usize,
     first: bool,
+    profile: Profile,
     work: Option<&WorkMeter>,
 ) -> Result<Result<LocalEntry, LocalStop>, WorkExhausted> {
     let fail = |reason: String| {
@@ -263,10 +311,10 @@ fn parse_local(
             version & 0xff
         ))));
     }
-    if flags & FLAG_ENCRYPTED != 0 {
+    if flags & FLAG_ENCRYPTED != 0 && profile == Profile::Ooxml {
         return Ok(Err(fail("encrypted ZIP entry is not supported".into())));
     }
-    if method != METHOD_STORED && method != METHOD_DEFLATE {
+    if !profile.method_allowed(method) {
         return Ok(Err(fail(format!(
             "ZIP compression method {method} is not supported"
         ))));
@@ -324,13 +372,18 @@ fn parse_local(
             None => return Ok(Err(LocalStop::NeedMore)),
         }
     }
-    if method == METHOD_STORED && entry.csize != entry.usize {
+    // An encrypted stored entry carries its encryption header in `csize`.
+    if method == METHOD_STORED && flags & FLAG_ENCRYPTED == 0 && entry.csize != entry.usize {
         return Ok(Err(fail("stored ZIP entry has different sizes".into())));
     }
     Ok(Ok(entry))
 }
 
-fn walk_locals(data: &[u8], work: Option<&WorkMeter>) -> Result<LocalWalk, WorkExhausted> {
+fn walk_locals(
+    data: &[u8],
+    profile: Profile,
+    work: Option<&WorkMeter>,
+) -> Result<LocalWalk, WorkExhausted> {
     let mut entries: Vec<LocalEntry> = Vec::new();
     let mut pos = 0usize;
     let stop = loop {
@@ -350,7 +403,7 @@ fn walk_locals(data: &[u8], work: Option<&WorkMeter>) -> Result<LocalWalk, WorkE
             break LocalStop::Damaged(pos, "more ZIP entries than a classic archive holds".into());
         }
         charge(work, LOCAL_LEN)?;
-        match parse_local(data, pos, entries.is_empty(), work)? {
+        match parse_local(data, pos, entries.is_empty(), profile, work)? {
             Ok(entry) => {
                 pos = entry.next;
                 entries.push(entry);
@@ -539,8 +592,8 @@ fn cross_check(
     }
 }
 
-fn walk(data: &[u8], work: Option<&WorkMeter>) -> Result<Walk, WorkExhausted> {
-    let locals = walk_locals(data, work)?;
+fn walk(data: &[u8], profile: Profile, work: Option<&WorkMeter>) -> Result<Walk, WorkExhausted> {
+    let locals = walk_locals(data, profile, work)?;
     Ok(match locals.stop {
         LocalStop::Central(pos) => walk_central(data, pos, locals.entries, work)?,
         LocalStop::NeedMore => match locals.entries.last() {
@@ -567,7 +620,8 @@ fn walk(data: &[u8], work: Option<&WorkMeter>) -> Result<Walk, WorkExhausted> {
 pub(crate) enum PackageKind {
     Docx,
     Xlsx,
-    /// An OOXML package of another kind (PPTX, XLSB, ...).
+    Pptx,
+    /// An OOXML package of another kind (XLSB, ...).
     Other(&'static str),
 }
 
@@ -576,6 +630,7 @@ impl PackageKind {
         match self {
             Self::Docx => Some(FileType::Docx),
             Self::Xlsx => Some(FileType::Xlsx),
+            Self::Pptx => Some(FileType::Pptx),
             Self::Other(_) => None,
         }
     }
@@ -584,13 +639,16 @@ impl PackageKind {
         match self {
             Self::Docx => "DOCX",
             Self::Xlsx => "XLSX",
+            Self::Pptx => "PPTX",
             Self::Other(label) => label,
         }
     }
 }
 
 /// Main-part content types, longest-first where one is a prefix of another.
-const MAIN_TYPES: [(&str, PackageKind, &str); 10] = [
+/// Only main parts are listed: a `PowerPoint` package also overrides slide,
+/// layout and master parts whose types share the `presentationml` stem.
+const MAIN_TYPES: [(&str, PackageKind, &str); 15] = [
     (
         "wordprocessingml.document.main+xml",
         PackageKind::Docx,
@@ -636,7 +694,36 @@ const MAIN_TYPES: [(&str, PackageKind, &str); 10] = [
         PackageKind::Other("XLSB"),
         "binary workbook",
     ),
-    ("presentationml", PackageKind::Other("PPTX"), "presentation"),
+    (
+        "presentationml.presentation.main+xml",
+        PackageKind::Pptx,
+        "presentation",
+    ),
+    (
+        "presentationml.slideshow.main+xml",
+        PackageKind::Pptx,
+        "slide show (.ppsx)",
+    ),
+    (
+        "presentationml.template.main+xml",
+        PackageKind::Pptx,
+        "template (.potx)",
+    ),
+    (
+        "ms-powerpoint.presentation.macroEnabled.main+xml",
+        PackageKind::Pptx,
+        "macro-enabled (.pptm)",
+    ),
+    (
+        "ms-powerpoint.slideshow.macroEnabled.main+xml",
+        PackageKind::Pptx,
+        "macro-enabled slide show (.ppsm)",
+    ),
+    (
+        "ms-powerpoint.template.macroEnabled.main+xml",
+        PackageKind::Pptx,
+        "macro-enabled template (.potm)",
+    ),
 ];
 
 /// Extract the value of `attr="..."` (either quote) from one XML tag.
@@ -792,7 +879,7 @@ fn classify(
     };
     let Some((kind, flavour, part)) = main_part(&xml) else {
         return Ok(Err(
-            "[Content_Types].xml names no DOCX/XLSX main part".into()
+            "[Content_Types].xml names no DOCX/XLSX/PPTX main part".into()
         ));
     };
     if find(&part).is_none() {
@@ -821,11 +908,84 @@ fn kind_from_names(data: &[u8], entries: &[LocalEntry]) -> Option<FileType> {
     match (has(b"word/"), has(b"xl/"), has(b"ppt/")) {
         (true, false, false) => Some(FileType::Docx),
         (false, true, false) => Some(FileType::Xlsx),
+        (false, false, true) => Some(FileType::Pptx),
         _ => None,
     }
 }
 
-/// Structural analysis for a DOCX or XLSX candidate.
+/// D-142: the OOXML type that owns these entries, if any. A plain-ZIP
+/// candidate that an OOXML type would carve is left to that type, so one
+/// package is never written twice under two names.
+fn ooxml_owner(
+    data: &[u8],
+    entries: &[LocalEntry],
+    work: Option<&WorkMeter>,
+) -> Result<Option<FileType>, WorkExhausted> {
+    Ok(match classify(data, entries, work)? {
+        Ok(package) => package.kind.file_type(),
+        Err(_) => kind_from_names(data, entries),
+    })
+}
+
+/// What a plain ZIP holds, for the notes: an `OpenDocument` or EPUB `mimetype`
+/// entry, a Java manifest, or an OOXML package kind no type owns.
+fn archive_flavour(
+    data: &[u8],
+    entries: &[LocalEntry],
+    work: Option<&WorkMeter>,
+) -> Result<String, WorkExhausted> {
+    if let Some(first) = entries.first() {
+        if first.name(data) == b"mimetype" && first.method == METHOD_STORED && first.decodable() {
+            if let Some(text) = data.get(first.data_start..first.data_end) {
+                let text = text.get(..text.len().min(80)).unwrap_or(text);
+                if !text.is_empty() && text.iter().all(u8::is_ascii_graphic) {
+                    return Ok(format!("mimetype {}", String::from_utf8_lossy(text)));
+                }
+            }
+        }
+    }
+    if entries
+        .iter()
+        .any(|e| e.name(data) == b"META-INF/MANIFEST.MF")
+    {
+        return Ok("Java archive manifest".into());
+    }
+    if let Ok(package) = classify(data, entries, work)? {
+        return Ok(format!("OOXML {} package", package.kind.label()));
+    }
+    Ok("ZIP archive".into())
+}
+
+/// Entries whose content this build cannot check (encrypted, or a method
+/// other than stored/deflate).
+fn opaque_entries(entries: &[LocalEntry]) -> (usize, usize) {
+    let encrypted = entries
+        .iter()
+        .filter(|e| e.flags & FLAG_ENCRYPTED != 0)
+        .count();
+    let other_method = entries
+        .iter()
+        .filter(|e| e.flags & FLAG_ENCRYPTED == 0 && !e.decodable())
+        .count();
+    (encrypted, other_method)
+}
+
+fn opaque_note(entries: &[LocalEntry]) -> Option<String> {
+    let (encrypted, other) = opaque_entries(entries);
+    let mut parts = Vec::new();
+    if encrypted > 0 {
+        parts.push(format!("{encrypted} encrypted entr{}", plural(encrypted)));
+    }
+    if other > 0 {
+        parts.push(format!(
+            "{other} entr{} compressed with a method other than stored/deflate",
+            plural(other)
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("{}: content not checked", parts.join(" and ")))
+}
+
+/// Structural analysis for a DOCX, XLSX, PPTX or plain ZIP candidate.
 pub(crate) fn analyze(
     kind: FileType,
     data: &[u8],
@@ -846,13 +1006,67 @@ fn plural(n: usize) -> &'static str {
     }
 }
 
+/// A candidate's identity: its score, the detail note, and a problem to
+/// report (D-142).
+type Identity = (u8, String, Option<String>);
+
+/// What a set of entries is, for `kind`: `Ok((score, detail, problem))` or
+/// the reason the candidate is not this type. `cut` relaxes the OOXML rule that the
+/// classifying parts be present (they may be in the missing tail).
+fn identify(
+    kind: FileType,
+    data: &[u8],
+    entries: &[LocalEntry],
+    cut: bool,
+    work: Option<&WorkMeter>,
+) -> Result<Result<Identity, String>, WorkExhausted> {
+    if kind == FileType::Zip {
+        if let Some(owner) = ooxml_owner(data, entries, work)? {
+            return Ok(Err(format!(
+                "ZIP archive is a {} package; the {} type carves it",
+                owner.label(),
+                owner.ext()
+            )));
+        }
+        let mut detail = archive_flavour(data, entries, work)?;
+        if let Some(note) = opaque_note(entries) {
+            detail = format!("{detail}; {note}");
+        }
+        return Ok(Ok((if cut { 50 } else { 100 }, detail, None)));
+    }
+    Ok(match classify(data, entries, work)? {
+        Ok(package) if package.kind.file_type() == Some(kind) => {
+            Ok((if cut { 50 } else { 100 }, package.detail, None))
+        }
+        Ok(package) => Err(format!(
+            "ZIP package is {}, not {}",
+            package.kind.label(),
+            kind.label()
+        )),
+        // The parts that classify the package may be in the missing tail.
+        Err(reason) if cut && kind_from_names(data, entries) == Some(kind) => Ok((
+            20,
+            format!("kind inferred from part names only ({reason})"),
+            None,
+        )),
+        Err(reason) if kind_from_names(data, entries) == Some(kind) => Ok((
+            100,
+            format!("{} identified by part names only", kind.label()),
+            Some(reason),
+        )),
+        Err(reason) if cut => Err(format!("truncated ZIP: {reason}")),
+        Err(reason) => Err(reason),
+    })
+}
+
 fn analyze_inner(
     kind: FileType,
     data: &[u8],
     at_limit: bool,
     work: Option<&WorkMeter>,
 ) -> Result<Need, WorkExhausted> {
-    let (entries, at, reason) = match walk(data, work)? {
+    let profile = Profile::of(kind);
+    let (entries, at, reason) = match walk(data, profile, work)? {
         Walk::More => {
             return Ok(if at_limit {
                 Need::Reject("no complete ZIP entry before the size limit".into())
@@ -872,20 +1086,9 @@ fn analyze_inner(
             ..
         } => (entries, at, reason),
     };
-    let (score, detail) = match classify(data, &entries, work)? {
-        Ok(package) if package.kind.file_type() == Some(kind) => (50, package.detail),
-        Ok(package) => {
-            return Ok(Need::Reject(format!(
-                "ZIP package is {}, not {}",
-                package.kind.label(),
-                kind.label()
-            )))
-        }
-        // The parts that classify the package may be in the missing tail.
-        Err(reason) if kind_from_names(data, &entries) == Some(kind) => {
-            (20, format!("kind inferred from part names only ({reason})"))
-        }
-        Err(reason) => return Ok(Need::Reject(format!("truncated ZIP: {reason}"))),
+    let (score, detail) = match identify(kind, data, &entries, true, work)? {
+        Ok((score, detail, _)) => (score, detail),
+        Err(reason) => return Ok(Need::Reject(reason)),
     };
     Ok(Need::Analyzed(Analysis {
         end: at.min(data.len()),
@@ -915,18 +1118,10 @@ fn finish_complete(
     work: Option<&WorkMeter>,
 ) -> Result<Need, WorkExhausted> {
     let mut problems = archive.problems;
-    let detail = match classify(data, &archive.locals, work)? {
-        Ok(package) if package.kind.file_type() == Some(kind) => package.detail,
-        Ok(package) => {
-            return Ok(Need::Reject(format!(
-                "ZIP package is {}, not {}",
-                package.kind.label(),
-                kind.label()
-            )))
-        }
-        Err(reason) if kind_from_names(data, &archive.locals) == Some(kind) => {
-            problems.push(reason);
-            format!("{} identified by part names only", kind.label())
+    let detail = match identify(kind, data, &archive.locals, false, work)? {
+        Ok((_, detail, problem)) => {
+            problems.extend(problem);
+            detail
         }
         Err(reason) => return Ok(Need::Reject(reason)),
     };
@@ -970,7 +1165,7 @@ pub(crate) fn validate_meter(
     limits: ValidationLimits,
     work: Option<&WorkMeter>,
 ) -> Result<ValidationDetail, WorkExhausted> {
-    let archive = match walk(data, work)? {
+    let archive = match walk(data, Profile::of(kind), work)? {
         Walk::Complete(archive) if analysis.complete => archive,
         Walk::Cut { entries, .. } => {
             return Ok(partial(
@@ -989,13 +1184,21 @@ pub(crate) fn validate_meter(
     // size field must not skip the check, so each entry is inflated up to
     // the smaller of its declared size and the budget left.
     let mut remaining = limits.max_validator_memory;
-    let package = match classify(data, &archive.locals, work)? {
-        Ok(package) => package,
-        Err(reason) => return Ok(partial(reason, 0)),
+    let main_name = if kind == FileType::Zip {
+        None
+    } else {
+        match classify(data, &archive.locals, work)? {
+            Ok(package) => Some(package.main),
+            Err(reason) => return Ok(partial(reason, 0)),
+        }
     };
-    let main_name = Some(package.main);
     let mut main_head: Option<Vec<u8>> = None;
     for entry in &archive.locals {
+        if !entry.decodable() {
+            // Only a plain ZIP walks such entries (D-142); they are counted
+            // below and keep the archive structural.
+            continue;
+        }
         let is_main = main_name.as_deref() == Some(entry.name(data));
         let mut head = Vec::new();
         let cap = entry.usize.min(remaining);
@@ -1045,15 +1248,32 @@ pub(crate) fn validate_meter(
             main_head = Some(head);
         }
     }
-    let mut checks = vec![ValidationCheck::new(
+    let decoded = archive.locals.iter().filter(|e| e.decodable()).count();
+    let checks = vec![ValidationCheck::new(
         "zip_entry_crc",
         Some(true),
-        format!(
-            "{} entries decoded; CRC-32 and sizes match",
-            archive.locals.len()
-        ),
+        format!("{decoded} entries decoded; CRC-32 and sizes match"),
     )];
-    let xml_ok = main_head.as_deref().is_some_and(looks_like_xml);
+    if kind == FileType::Zip {
+        return Ok(finish_archive_validation(&archive, data, checks));
+    }
+    Ok(finish_package_validation(
+        &archive,
+        data,
+        main_head.as_deref(),
+        checks,
+    ))
+}
+
+/// The end of an OOXML decode pass: every entry passed; the main part must
+/// start as XML.
+fn finish_package_validation(
+    archive: &Archive,
+    data: &[u8],
+    main_head: Option<&[u8]>,
+    mut checks: Vec<ValidationCheck>,
+) -> ValidationDetail {
+    let xml_ok = main_head.is_some_and(looks_like_xml);
     checks.push(ValidationCheck::new(
         "ooxml_main_part",
         Some(xml_ok),
@@ -1064,22 +1284,22 @@ pub(crate) fn validate_meter(
         },
     ));
     if !xml_ok {
-        return Ok(ValidationDetail {
+        return ValidationDetail {
             validation: Validation::Partial,
             notes: vec!["main part does not start as XML".into()],
             checks,
             validated_bytes: 0,
-        });
+        };
     }
     if !archive.problems.is_empty() {
-        return Ok(ValidationDetail {
+        return ValidationDetail {
             validation: Validation::Partial,
             notes: archive.problems.clone(),
             checks,
             validated_bytes: 0,
-        });
+        };
     }
-    Ok(ValidationDetail {
+    ValidationDetail {
         validation: Validation::Decoded,
         notes: vec![format!(
             "{} entries decoded; CRC-32 and sizes match the central directory",
@@ -1087,7 +1307,43 @@ pub(crate) fn validate_meter(
         )],
         checks,
         validated_bytes: data.len() as u64,
-    })
+    }
+}
+
+/// The end of a plain-ZIP decode pass: every decodable entry passed. Opaque
+/// entries (encrypted, other methods) leave the archive unverified.
+fn finish_archive_validation(
+    archive: &Archive,
+    data: &[u8],
+    mut checks: Vec<ValidationCheck>,
+) -> ValidationDetail {
+    if !archive.problems.is_empty() {
+        return ValidationDetail {
+            validation: Validation::Partial,
+            notes: archive.problems.clone(),
+            checks,
+            validated_bytes: 0,
+        };
+    }
+    // The analysis notes already name the opaque entries.
+    if let Some(note) = opaque_note(&archive.locals) {
+        checks.push(ValidationCheck::new("zip_entry_content", None, note));
+        return ValidationDetail {
+            validation: Validation::Unverified,
+            notes: Vec::new(),
+            checks,
+            validated_bytes: 0,
+        };
+    }
+    ValidationDetail {
+        validation: Validation::Decoded,
+        notes: vec![format!(
+            "{} entries decoded; CRC-32 and sizes match the central directory",
+            archive.locals.len()
+        )],
+        checks,
+        validated_bytes: data.len() as u64,
+    }
 }
 
 fn partial(note: String, validated: u64) -> ValidationDetail {
@@ -1108,13 +1364,18 @@ pub(crate) fn build_repair(
     limits: ValidationLimits,
     work: Option<&WorkMeter>,
 ) -> Result<Result<Vec<u8>, String>, WorkExhausted> {
-    let locals = walk_locals(data, work)?;
+    let locals = walk_locals(data, Profile::of(kind), work)?;
     if let LocalStop::Reject(reason) = locals.stop {
         return Ok(Err(reason));
     }
     let mut kept: Vec<LocalEntry> = Vec::new();
     let mut decoded = 0u64;
     for entry in locals.entries {
+        // An entry that cannot be decoded cannot be shown intact; the salvage
+        // stops before it rather than keep unchecked bytes.
+        if !entry.decodable() {
+            break;
+        }
         decoded = decoded.saturating_add(entry.usize);
         if decoded > limits.max_validator_memory {
             break;
@@ -1131,12 +1392,21 @@ pub(crate) fn build_repair(
     if kept.is_empty() {
         return Ok(Err("no complete ZIP entry verifies".into()));
     }
-    match classify(data, &kept, work)? {
-        Ok(package) if package.kind.file_type() == Some(kind) => {}
-        Ok(package) => {
-            return Ok(Err(format!("salvaged package is {}", package.kind.label())));
+    if kind == FileType::Zip {
+        if let Some(owner) = ooxml_owner(data, &kept, work)? {
+            return Ok(Err(format!(
+                "salvaged entries are a {} package",
+                owner.label()
+            )));
         }
-        Err(reason) => return Ok(Err(format!("salvaged entries: {reason}"))),
+    } else {
+        match classify(data, &kept, work)? {
+            Ok(package) if package.kind.file_type() == Some(kind) => {}
+            Ok(package) => {
+                return Ok(Err(format!("salvaged package is {}", package.kind.label())));
+            }
+            Err(reason) => return Ok(Err(format!("salvaged entries: {reason}"))),
+        }
     }
     let prefix_end = kept.last().map_or(0, |e| e.next);
     let Some(prefix) = data.get(..prefix_end) else {
@@ -1185,8 +1455,9 @@ pub(crate) fn build_repair(
 }
 
 /// Cheap header filter: a plausible local header whose first entry name can
-/// belong to the given OOXML kind. Interior `word/` entries cannot start an
-/// XLSX and vice versa, which halves the duplicate candidates.
+/// belong to the given type. Interior `word/` entries cannot start an XLSX
+/// and vice versa, which halves the duplicate candidates. A plain ZIP accepts
+/// any plausible first name and any registered method (D-142).
 pub(crate) fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
     let (Some(version), Some(flags), Some(method), Some(name_len)) = (
         le16(buf, rel + 4),
@@ -1196,10 +1467,12 @@ pub(crate) fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
     ) else {
         return false;
     };
+    let profile = Profile::of(kind);
     if version & 0xff > 63
-        || flags & FLAG_ENCRYPTED != 0
-        || (method != METHOD_STORED && method != METHOD_DEFLATE)
+        || (flags & FLAG_ENCRYPTED != 0 && profile == Profile::Ooxml)
+        || !profile.method_allowed(method)
         || name_len == 0
+        || usize::from(name_len) > MAX_NAME
     {
         return false;
     }
@@ -1217,6 +1490,8 @@ pub(crate) fn plausible_header(kind: FileType, buf: &[u8], rel: usize) -> bool {
     let own: &[u8] = match kind {
         FileType::Docx => b"word/",
         FileType::Xlsx => b"xl/",
+        FileType::Pptx => b"ppt/",
+        FileType::Zip => return name_plausible(name),
         _ => return false,
     };
     name.starts_with(own) || shared.iter().any(|p| name.starts_with(p))
@@ -1514,6 +1789,85 @@ mod tests {
         for i in (0..noisy.len()).step_by(7) {
             noisy[i] = noisy[i].wrapping_mul(31).wrapping_add(7);
             let _ = analyze(FileType::Docx, &noisy, true, None);
+        }
+    }
+
+    const PPTX_TYPES: &[u8] = br#"<Types><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>"#;
+
+    fn decoded(kind: FileType, data: &[u8]) -> ValidationDetail {
+        let a = analysis(analyze(kind, data, true, None));
+        validate_meter(kind, data, &a, ValidationLimits::default(), None).unwrap()
+    }
+
+    #[test]
+    fn d142_pptx_is_its_own_type() {
+        let data = build_zip(&[
+            part("[Content_Types].xml", PPTX_TYPES),
+            part("ppt/presentation.xml", b"<p:presentation/>"),
+        ]);
+        let a = analysis(analyze(FileType::Pptx, &data, true, None));
+        assert!(a.complete, "{:?}", a.notes);
+        assert_eq!(a.score, 100);
+        assert_eq!(
+            decoded(FileType::Pptx, &data).validation,
+            Validation::Decoded
+        );
+        for other in [FileType::Docx, FileType::Xlsx, FileType::Zip] {
+            assert!(
+                matches!(analyze(other, &data, true, None), Need::Reject(_)),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn d142_plain_zip_is_carved_and_verified() {
+        let mut stored = part("b.bin", b"stored bytes stored bytes");
+        stored.deflate = false;
+        let data = build_zip(&[part("a.txt", b"hello hello hello"), stored]);
+        let a = analysis(analyze(FileType::Zip, &data, true, None));
+        assert!(a.complete);
+        assert!(a.notes[0].starts_with("ZIP archive"), "{:?}", a.notes);
+        assert_eq!(
+            decoded(FileType::Zip, &data).validation,
+            Validation::Decoded
+        );
+        let a = analysis(analyze(FileType::Zip, &data[..data.len() - 10], true, None));
+        assert!(!a.complete);
+    }
+
+    #[test]
+    fn d142_plain_zip_never_takes_an_office_package() {
+        assert!(matches!(
+            analyze(FileType::Zip, &docx(false), true, None),
+            Need::Reject(r) if r.contains("DOCX")
+        ));
+    }
+
+    /// Rewrite every method field (local and central) of `data` to `method`.
+    fn with_method(mut data: Vec<u8>, method: u16, flags: u16) -> Vec<u8> {
+        for sig in [LOCAL_SIG, CENTRAL_SIG] {
+            let (method_at, flags_at) = if sig == LOCAL_SIG { (8, 6) } else { (10, 8) };
+            let hits: Vec<usize> = memchr::memmem::find_iter(&data, &sig.to_le_bytes()).collect();
+            for at in hits {
+                data[at + method_at..at + method_at + 2].copy_from_slice(&method.to_le_bytes());
+                data[at + flags_at..at + flags_at + 2].copy_from_slice(&flags.to_le_bytes());
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn d142_opaque_zip_entries_stay_structural() {
+        for (method, flags, word) in [(12u16, 0u16, "method"), (0, 1, "encrypted")] {
+            let mut stored = part("a.bin", b"pretend these bytes are bzip2");
+            stored.deflate = false;
+            let data = with_method(build_zip(&[stored]), method, flags);
+            let a = analysis(analyze(FileType::Zip, &data, true, None));
+            assert!(a.complete, "{:?}", a.notes);
+            assert!(a.notes.iter().any(|n| n.contains(word)), "{:?}", a.notes);
+            let d = decoded(FileType::Zip, &data);
+            assert_eq!(d.validation, Validation::Unverified, "{:?}", d.notes);
         }
     }
 

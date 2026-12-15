@@ -60,7 +60,14 @@ pub fn thumbnail(kind: FileType, bytes: &[u8], max_side: u32, max_memory: u64) -
     let image = match kind {
         FileType::Jpeg => decode_jpeg(bytes, max_side, max_memory)?,
         FileType::Png => decode_png(bytes, max_memory)?,
-        FileType::Pdf | FileType::Docx | FileType::Xlsx | FileType::Sqlite => return None,
+        FileType::Pdf
+        | FileType::Docx
+        | FileType::Xlsx
+        | FileType::Sqlite
+        | FileType::Pptx
+        | FileType::Mp4
+        | FileType::Zip
+        | FileType::Rar => return None,
     };
     let small = shrink(&image, max_side)?;
     let png = encode_png(&small)?;

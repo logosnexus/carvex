@@ -7,11 +7,15 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 /// JPEG signature analysis and validation.
 pub mod jpeg;
+/// MP4 / ISO base media file analysis and validation (D-142).
+pub mod mp4;
 /// PDF signature analysis and validation.
 pub mod pdf;
 mod pdf_validate;
 /// PNG signature analysis and validation.
 pub mod png;
+/// RAR 1.5–4.x and RAR 5 archive analysis and validation (D-142).
+pub mod rar;
 mod repair;
 mod repair_image;
 /// SQLite 3 database analysis and validation (D-137).
@@ -90,6 +94,21 @@ pub enum FileType {
     /// SQLite 3 database file (D-137).
     #[value(alias = "sqlite3", help = "SQLite 3 database")]
     Sqlite,
+    /// `PowerPoint` presentation (OOXML ZIP package, D-142).
+    #[value(help = "PowerPoint presentation (OOXML: .pptx/.pptm/.ppsx/.potx)")]
+    Pptx,
+    /// MP4 / ISO base media video or audio (D-142).
+    #[value(
+        alias = "m4v",
+        help = "MP4 video/audio (ISO base media: .mp4/.m4v/.m4a/.mov)"
+    )]
+    Mp4,
+    /// ZIP archive that no OOXML type owns (D-142).
+    #[value(help = "ZIP archive (not DOCX/XLSX/PPTX)")]
+    Zip,
+    /// RAR archive, versions 1.5 to 4.x and 5 (D-142).
+    #[value(help = "RAR archive (RAR 1.5-4.x and RAR 5)")]
+    Rar,
 }
 
 impl FileType {
@@ -108,6 +127,19 @@ impl FileType {
         self.spec().header
     }
 
+    /// Byte offset of [`FileType::header`] inside the file: 0 for every
+    /// format except MP4, whose `ftyp` box type follows a 4-byte size (D-142).
+    pub fn header_offset(self) -> usize {
+        self.spec().header_offset
+    }
+
+    /// Whether `head` (the first bytes of a file) carries this type's
+    /// signature at its offset.
+    pub fn matches_head(self, head: &[u8]) -> bool {
+        head.get(self.header_offset()..)
+            .is_some_and(|rest| rest.starts_with(self.header()))
+    }
+
     /// Method.
     pub fn spec(self) -> &'static FormatSpec {
         FORMATS
@@ -117,8 +149,9 @@ impl FileType {
     }
 
     /// Every supported format, in registry order. This is also the default
-    /// set for `--types` (D-141).
-    pub fn all() -> [FileType; 6] {
+    /// set for `--types` (D-141). The plain `zip` type comes after the OOXML
+    /// types so a deleted entry's analysis tries them first (D-142).
+    pub fn all() -> [FileType; 10] {
         [
             FileType::Jpeg,
             FileType::Png,
@@ -126,25 +159,40 @@ impl FileType {
             FileType::Docx,
             FileType::Xlsx,
             FileType::Sqlite,
+            FileType::Pptx,
+            FileType::Mp4,
+            FileType::Zip,
+            FileType::Rar,
         ]
     }
 
     /// The types scanned when `--types` is not given: every supported
     /// signature (D-141, superseding the D-137 opt-in default).
-    pub fn defaults() -> [FileType; 6] {
+    pub fn defaults() -> [FileType; 10] {
         Self::all()
     }
 
-    /// The types whose header alone names the format. DOCX and XLSX share
-    /// the ZIP local-file header (D-137), so a deleted entry's first bytes
-    /// cannot tell them apart; `SQLite` has its own 16-byte magic.
-    pub fn header_named() -> [FileType; 4] {
+    /// The types whose header alone names the format. DOCX, XLSX, PPTX and
+    /// plain ZIP share the ZIP local-file header (D-137, D-142), so a deleted
+    /// entry's first bytes cannot tell them apart; `SQLite`, MP4 (`ftyp`) and
+    /// RAR have their own magic.
+    pub fn header_named() -> [FileType; 6] {
         [
             FileType::Jpeg,
             FileType::Png,
             FileType::Pdf,
             FileType::Sqlite,
+            FileType::Mp4,
+            FileType::Rar,
         ]
+    }
+
+    /// The types that share the ZIP local-file header (D-137, D-142).
+    pub fn is_zip_container(self) -> bool {
+        matches!(
+            self,
+            FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip
+        )
     }
 
     /// Whether B-06 fragment joining (head + gap + footer) supports this
@@ -171,6 +219,8 @@ pub struct FormatSpec {
     pub label: &'static str,
     /// Header signature bytes.
     pub header: &'static [u8],
+    /// Offset of `header` inside the file (4 for MP4's `ftyp`, else 0).
+    pub header_offset: usize,
     /// Footer signature bytes, if any.
     pub footer: &'static str,
     /// Validation depth supported by this format.
@@ -178,12 +228,13 @@ pub struct FormatSpec {
 }
 
 /// The `FORMATS` constant.
-pub const FORMATS: [FormatSpec; 6] = [
+pub const FORMATS: [FormatSpec; 10] = [
     FormatSpec {
         file_type: FileType::Jpeg,
         ext: "jpg",
         label: "JPEG",
         header: &[0xFF, 0xD8, 0xFF],
+        header_offset: 0,
         footer: "FF D9",
         validation: "marker/segment walk, SOF, SOS, EOI",
     },
@@ -192,6 +243,7 @@ pub const FORMATS: [FormatSpec; 6] = [
         ext: "png",
         label: "PNG",
         header: &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+        header_offset: 0,
         footer: "49 45 4E 44 AE 42 60 82",
         validation: "chunk walk, IHDR/IDAT/IEND, CRC-32",
     },
@@ -200,6 +252,7 @@ pub const FORMATS: [FormatSpec; 6] = [
         ext: "pdf",
         label: "PDF",
         header: b"%PDF-",
+        header_offset: 0,
         footer: "%%EOF",
         validation: "xref/startxref, trailer /Root, revisions",
     },
@@ -208,6 +261,7 @@ pub const FORMATS: [FormatSpec; 6] = [
         ext: "docx",
         label: "DOCX",
         header: &[0x50, 0x4B, 0x03, 0x04],
+        header_offset: 0,
         footer: "50 4B 05 06 (EOCD)",
         validation: "ZIP entries/central dir, OOXML main part",
     },
@@ -216,6 +270,7 @@ pub const FORMATS: [FormatSpec; 6] = [
         ext: "xlsx",
         label: "XLSX",
         header: &[0x50, 0x4B, 0x03, 0x04],
+        header_offset: 0,
         footer: "50 4B 05 06 (EOCD)",
         validation: "ZIP entries/central dir, OOXML main part",
     },
@@ -224,8 +279,45 @@ pub const FORMATS: [FormatSpec; 6] = [
         ext: "sqlite",
         label: "SQLite",
         header: sqlite::MAGIC,
+        header_offset: 0,
         footer: "none (header page count)",
         validation: "header, page count; decode: page walk",
+    },
+    FormatSpec {
+        file_type: FileType::Pptx,
+        ext: "pptx",
+        label: "PPTX",
+        header: &[0x50, 0x4B, 0x03, 0x04],
+        header_offset: 0,
+        footer: "50 4B 05 06 (EOCD)",
+        validation: "ZIP entries/central dir, OOXML main part",
+    },
+    FormatSpec {
+        file_type: FileType::Mp4,
+        ext: "mp4",
+        label: "MP4",
+        header: b"ftyp",
+        header_offset: 4,
+        footer: "none (box sizes)",
+        validation: "box walk, moov/mdat; decode: sample table, NAL lengths",
+    },
+    FormatSpec {
+        file_type: FileType::Zip,
+        ext: "zip",
+        label: "ZIP",
+        header: &[0x50, 0x4B, 0x03, 0x04],
+        header_offset: 0,
+        footer: "50 4B 05 06 (EOCD)",
+        validation: "ZIP entries/central dir; decode: CRC-32",
+    },
+    FormatSpec {
+        file_type: FileType::Rar,
+        ext: "rar",
+        label: "RAR",
+        header: b"Rar!\x1a\x07",
+        header_offset: 0,
+        footer: "end-of-archive block",
+        validation: "block walk, header CRCs; decode: stored-file CRC",
     },
 ];
 
@@ -437,8 +529,14 @@ pub fn base_validity_checks(
             Some(true),
             match kind {
                 FileType::Pdf => "PDF structure checks passed; page content was not rendered",
-                FileType::Docx | FileType::Xlsx => {
+                FileType::Docx | FileType::Xlsx | FileType::Pptx => {
                     "every ZIP entry decoded with matching CRC-32; document content was not rendered"
+                }
+                FileType::Zip => "every ZIP entry decoded with matching CRC-32",
+                // Unreachable today: MP4 validation stops at Unverified (D-142).
+                FileType::Mp4 => "sample tables checked; frames were not decoded",
+                FileType::Rar => {
+                    "every file is stored and its data matches its CRC-32"
                 }
                 FileType::Sqlite => {
                     "every page accounted for by the b-tree walk; row contents were not checked"
@@ -648,8 +746,12 @@ pub(crate) fn analyze_with_limits_meter(
         FileType::Jpeg => jpeg::analyze(data, at_limit),
         FileType::Png => png::analyze_with_limits(data, at_limit, limits),
         FileType::Pdf => pdf::analyze_with_meter(data, at_limit, pdf_mode, limits, work),
-        FileType::Docx | FileType::Xlsx => zip::analyze(kind, data, at_limit, work),
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => {
+            zip::analyze(kind, data, at_limit, work)
+        }
         FileType::Sqlite => sqlite::analyze(data, at_limit),
+        FileType::Mp4 => mp4::analyze(data, at_limit, work),
+        FileType::Rar => rar::analyze(data, at_limit, work),
     }
 }
 
@@ -851,8 +953,12 @@ pub(crate) fn validate_deep_detail_meter(
         FileType::Jpeg => Ok(validate_jpeg_detail(data, analysis, limits)),
         FileType::Png => Ok(validate_png_detail(data, analysis, limits)),
         FileType::Pdf => pdf_validate::validate_meter(data, analysis, limits, work),
-        FileType::Docx | FileType::Xlsx => zip::validate_meter(kind, data, analysis, limits, work),
+        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => {
+            zip::validate_meter(kind, data, analysis, limits, work)
+        }
         FileType::Sqlite => sqlite::validate_meter(data, analysis, limits, work),
+        FileType::Mp4 => mp4::validate_meter(data, analysis, limits, work),
+        FileType::Rar => rar::validate_meter(data, analysis, limits, work),
     }
 }
 
@@ -1625,12 +1731,15 @@ pub fn print_signatures() {
         "", "", "", "", ""
     ));
     for spec in &FORMATS {
-        let header = spec
+        let mut header = spec
             .header
             .iter()
             .map(|b| format!("{b:02X}"))
             .collect::<Vec<_>>()
             .join(" ");
+        if spec.header_offset > 0 {
+            header = format!("@{} {header}", spec.header_offset);
+        }
         crate::ui::out_line(format_args!(
             "{:<6} .{:<4} {:<28} {:<22} {}",
             spec.label, spec.ext, header, spec.footer, spec.validation
@@ -1672,6 +1781,10 @@ mod tests {
         assert!(named.contains(&FileType::Sqlite));
         assert!(!named.contains(&FileType::Docx));
         assert!(!named.contains(&FileType::Xlsx));
+        assert!(!named.contains(&FileType::Pptx));
+        assert!(!named.contains(&FileType::Zip));
+        assert!(named.contains(&FileType::Mp4));
+        assert!(named.contains(&FileType::Rar));
     }
 
     #[test]

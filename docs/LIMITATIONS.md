@@ -47,10 +47,29 @@ behind it where one exists.
 - **Complex PDFs.** Encrypted PDFs, severely damaged PDFs or a fake `%%EOF`
   inside a stream can lead to a wrong boundary. Try `--pdf-eof first` or
   `--pdf-eof last`, or `--keep-nested`.
-- **Office and database formats.** Encrypted, ZIP64 and multi-disk archives,
-  PowerPoint, `.xlsb`, SQLite headers older than 3.7.0, SQLite repair and
-  `-wal` files are not supported, and fragment recovery does not apply to
-  DOCX, XLSX or SQLite.
+- **Office and database formats.** ZIP64 and multi-disk ZIP archives,
+  encrypted OOXML packages, `.xlsb` as a type of its own (it is carved as
+  ZIP), SQLite headers older than 3.7.0, SQLite repair and `-wal` files are
+  not supported, and fragment recovery does not apply to DOCX, XLSX, PPTX,
+  ZIP, SQLite, MP4 or RAR.
+- **Archives (D-142).** Lazare does not decompress RAR data or ZIP methods
+  other than stored and deflate. Only stored RAR files and stored/deflated
+  ZIP entries are checked by CRC; others leave the archive `structural`.
+  RAR archives with encrypted headers, RAR 1.4 (`RE~^`) archives and
+  self-extracting stubs are not carved (the archive inside an SFX is). Each
+  volume of a multi-volume RAR set is carved on its own; split files are not
+  checked. A RAR 2.x archive has no end-of-archive block, so it ends where its
+  blocks stop. A plain ZIP that is a DOCX, XLSX or PPTX package is carved
+  only as that type, so `--types zip` alone skips Office files.
+- **MP4 (D-142).** Frames are not decoded and MP4 has no checksum, so an MP4
+  is never `verified`; fragmented MP4 (`moof`) gets no sample check. A file
+  whose last box has size 0 ("to end of file") is carved to the read limit
+  and reported truncated. MKV, AVI and other video containers are not
+  carved, and neither are HEIF/AVIF images, which share the MP4 box
+  structure.
+- **Nested files.** JPEG and PNG pictures stored inside a complete carved
+  ZIP, PPTX, RAR or MP4 (cover art, thumbnails) are not carved again on their
+  own unless `--keep-nested` is given.
 - **Repair.** Interlaced PNG, progressive or non-interleaved JPEG and
   restart-interval JPEG cannot be repaired and stay `partial`.
 - **Old versions in free space.** Unallocated space can hold several old

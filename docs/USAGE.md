@@ -163,23 +163,27 @@ raw; its regions carry `may_contain_allocated: true`.
 
 ### File types
 
-Without `--types`, every signature is searched: JPEG, PNG, PDF, DOCX, XLSX and
-SQLite. `--types` takes a comma-separated subset (`jpg` is accepted for
-`jpeg`):
+Without `--types`, every signature is searched: JPEG, PNG, PDF, DOCX, XLSX,
+PPTX, SQLite, MP4, ZIP and RAR. `--types` takes a comma-separated subset (`jpg`
+is accepted for `jpeg`, `m4v` for `mp4`). A ZIP that is a DOCX, XLSX or PPTX
+package is carved only under that type, so `--types zip` alone skips Office
+files:
 
 ```bash
 lazare scan disk.img -o photos --types jpeg,png
 ```
 
 `--min-size` (default 256 bytes) drops tiny carves and `--max-size` (default
-64 MiB) bounds how far past a header Lazare looks for the end of a file.
+64 MiB) bounds how far past a header Lazare looks for the end of a file. Raise
+`--max-size` when looking for videos or large archives; a longer file is
+reported truncated at the limit.
 
 ### Validation, filtering and repair
 
 | Option | Effect |
 |---|---|
-| `--validate structure` | Default. Walks the file structure (markers, chunks, xref, ZIP directory, SQLite header). |
-| `--validate decode` | Also checks the payload where supported: PNG inflation and CRCs, the PDF object graph and page tree, ZIP entry CRC-32 and sizes, the SQLite page graph. PDF page content is not rendered. |
+| `--validate structure` | Default. Walks the file structure (markers, chunks, xref, ZIP directory, SQLite header, MP4 boxes, RAR blocks). |
+| `--validate decode` | Also checks the payload where supported: PNG inflation and CRCs, the PDF object graph and page tree, ZIP entry CRC-32 and sizes, the SQLite page graph, MP4 sample tables and NAL lengths, the CRC-32 of stored RAR files. PDF page content is not rendered and MP4 frames are not decoded. |
 | `--min-score N` | Minimum structural score from 0 to 100 (default 50). |
 | `--complete-only` | Write only files whose footer was found. |
 | `--verified-only` | Write only files whose `validity` is `verified`. |
@@ -299,6 +303,10 @@ PDF    .pdf  25 50 44 46 2D               %%EOF                  xref/startxref,
 DOCX   .docx 50 4B 03 04                  50 4B 05 06 (EOCD)     ZIP entries/central dir, OOXML main part
 XLSX   .xlsx 50 4B 03 04                  50 4B 05 06 (EOCD)     ZIP entries/central dir, OOXML main part
 SQLite .sqlite 53 51 4C 69 74 65 20 66 6F 72 6D 61 74 20 33 00 none (header page count) header, page count; decode: page walk
+PPTX   .pptx 50 4B 03 04                  50 4B 05 06 (EOCD)     ZIP entries/central dir, OOXML main part
+MP4    .mp4  @4 66 74 79 70               none (box sizes)       box walk, moov/mdat; decode: sample table, NAL lengths
+ZIP    .zip  50 4B 03 04                  50 4B 05 06 (EOCD)     ZIP entries/central dir; decode: CRC-32
+RAR    .rar  52 61 72 21 1A 07            end-of-archive block   block walk, header CRCs; decode: stored-file CRC
 ```
 
 ## Terminal output and scripting
@@ -408,7 +416,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
 | `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
 | `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
-| `--types <TYPES>` | `jpeg,png,pdf,docx,xlsx,sqlite` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,sqlite (default: all) |
+| `--types <TYPES>` | `jpeg,png,pdf,docx,xlsx,sqlite,pptx,mp4,zip,rar` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,pptx,sqlite,mp4,zip,rar (default: all) |
 | `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
 | `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
 | `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |

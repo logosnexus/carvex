@@ -131,4 +131,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "archives_media"
+path = "fuzz_targets/archives_media.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

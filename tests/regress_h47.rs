@@ -82,9 +82,15 @@ fn files_for(kind: FileType) -> &'static [(String, Vec<u8>)] {
         FileType::Jpeg => &corpus().jpeg,
         FileType::Png => &corpus().png,
         FileType::Pdf => &corpus().pdf,
-        // D-137 formats have no H-47 corpus; tests/office_sqlite.rs checks
-        // their prefix verdicts.
-        FileType::Docx | FileType::Xlsx | FileType::Sqlite => &[],
+        // D-137 and D-142 formats have no H-47 corpus; tests/office_sqlite.rs
+        // and tests/archives_media.rs check their prefix verdicts.
+        FileType::Docx
+        | FileType::Xlsx
+        | FileType::Sqlite
+        | FileType::Pptx
+        | FileType::Mp4
+        | FileType::Zip
+        | FileType::Rar => &[],
     }
 }
 

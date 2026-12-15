@@ -885,7 +885,7 @@ fn filetime_iso(raw: u64) -> Option<String> {
 fn ntfs_signature_match(head: &[u8]) -> Option<&'static str> {
     FileType::header_named()
         .into_iter()
-        .find(|kind| head.starts_with(kind.header()))
+        .find(|kind| kind.matches_head(head))
         .map(FileType::ext)
 }
 

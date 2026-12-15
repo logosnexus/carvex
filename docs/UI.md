@@ -289,7 +289,7 @@ For authorized forensic and educational use only. Always work on a copy.
   Size       : 4.00 MiB (4194304 bytes)
   Format     : raw
   Filesystem : not detected (--no-fs)
-  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite
+  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite, PPTX, MP4, ZIP, RAR
   Mode       : raw
   Output     : rec
   Threads    : 4, chunk 4.00 MiB
@@ -339,7 +339,7 @@ receives the same lines after a `# Lazare v... log started ...` header:
   Size       : 4.00 MiB (4194304 bytes)
   Format     : raw
   Filesystem : not detected (--no-fs)
-  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite
+  Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite, PPTX, MP4, ZIP, RAR
   Mode       : raw
   Output     : rec2
   Threads    : 4, chunk 4.00 MiB
