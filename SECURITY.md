@@ -1,11 +1,11 @@
-# Security (SECURITY.md)
+# Security policy
 
 ## Support
 
 | Version | Status |
 |---|---|
-| 0.0.x | Supported (current branch) |
-| 0.0.1 | Critical fixes only; upgrade recommended |
+| 0.0.x | Supported (current release) |
+| 0.0.x and earlier | Critical fixes only; upgrade recommended |
 
 ## Reporting vulnerabilities
 

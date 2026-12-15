@@ -1,0 +1,213 @@
+# Reports and evidence integrity
+
+Lazare is built so that an examiner can show what was recovered, from where,
+and how much confidence each file deserves. This page explains the files a
+scan writes, the fields that carry that evidence, and how to read a run that
+did not finish.
+
+- [What a scan writes](#what-a-scan-writes)
+- [Output file names](#output-file-names)
+- [Status and validity](#status-and-validity)
+- [The JSON report](#the-json-report)
+- [The CSV report](#the-csv-report)
+- [The output manifest](#the-output-manifest)
+- [The HTML review page](#the-html-review-page)
+- [Repaired files](#repaired-files)
+- [Incomplete and interrupted runs](#incomplete-and-interrupted-runs)
+- [A defensible workflow](#a-defensible-workflow)
+
+## What a scan writes
+
+| Output | Option | Purpose |
+|---|---|---|
+| Carved files | `-o OUT` (required) | The recovered bytes, one file per carve. |
+| `OUT/SHA256SUMS` | `--manifest` | Hash and validity of every carved file. |
+| JSON report | `--json-report FILE` | The primary record: options, coverage, warnings and per-file validation. |
+| CSV report | `--csv-report FILE` | One row per file for spreadsheets and case tools. |
+| HTML page | `--html-report FILE` | A self-contained visual review of the carved images. |
+| NDJSON stream | `--json` | One JSON object per finding on stdout, as it is found. |
+| Log file | `--log-file PATH` | A plain-text copy of the terminal output. |
+
+Every carved output is streamed from the read-only source, hashed, compared
+with a second read of the source, and only then renamed into place. Output
+directories are created with mode `0755` and the source is never opened for
+writing.
+
+## Output file names
+
+```text
+00001_jpg_0000000000025000.jpg
+└─┬─┘ └┬┘ └──────┬───────┘ └┬┘
+  │    │         │          └─ extension
+  │    │         └──────────── absolute byte offset in the image (hex)
+  │    └────────────────────── file type
+  └─────────────────────────── sequence number
+```
+
+Sequence numbers can have gaps after nested files are removed; that is
+expected. Names recovered with `--metadata` are reported in the JSON report but
+are never used as output paths.
+
+## Status and validity
+
+Two fields describe every file, and they answer different questions.
+
+`status` says how the carve ended:
+
+| `status` | Meaning |
+|---|---|
+| `complete` | The expected footer or end of structure was found. |
+| `truncated` | The data ended before the file did (the extent ended or a limit was reached). |
+| `repaired` | A truncated file was rebuilt with `--repair` and the rebuild passed deep validation. |
+
+`validity` is the authoritative statement of how far the content was checked:
+
+| `validity` | Meaning |
+|---|---|
+| `verified` | Deep checks passed (`--validate decode`, or a fragment join proven by the deep validator). |
+| `structural` | The structure is intact; the payload was not decoded. |
+| `suspect` | An integrity check failed, for example a PNG chunk CRC. The file is still written; `checks[]` names the failing check and its offset. |
+| `partial` | Only a prefix could be salvaged. |
+| `repaired` | The file was rebuilt with `--repair` and the rebuild passed deep validation. |
+
+A `complete` file is not the same claim as a `verified` file. Use
+`--validate decode` when you need content-level evidence, and
+`--verified-only` to write only verified files. For PDFs, `verified` means the
+object graph, xref and page tree decode (`validity_reason:
+decoded_object_graph`); page content is not rendered. For SQLite, the page
+graph and record sizes are checked but not row values, so run
+`PRAGMA integrity_check` on a recovered database before relying on it.
+
+## The JSON report
+
+The JSON report (schema 2, the default) is described by the published
+[JSON Schema](report.schema.json). Its main fields are:
+
+| Field | Contents |
+|---|---|
+| `schema_version`, `tool`, `tool_info` | Schema version, tool name, version, commit, compiler and inflate back-end. |
+| `argv`, `options` | The exact command line and every effective option. |
+| `case_id`, `examiner`, `started_at` | Case details and start time. |
+| `image`, `image_size`, `input` | The source, its logical and physical size before and after the scan, the resolved container format and the backing files. `input.unchanged` is true when the source did not change during the scan. |
+| `filesystem`, `volumes[]` | Every detected volume or partition, with geometry and whether it was scanned. |
+| `regions[]` | A sorted, disjoint coverage map of the whole image: `free`, `allocated`, `gap`, `unsupported` or `mixed`, each with `scanned` and `may_contain_allocated`. Scanned rows add up to `bytes_scanned`. |
+| `stats` | Candidates found, files carved, rejection reasons, extents and bytes scanned. |
+| `warnings[]` | Coded `{code, message}` entries for anything not fully processed. |
+| `unreadable_regions[]` | `{offset, len, reason}` for every source range that could not be read. |
+| `internal_errors[]` | A contained panic in one candidate's analysis, with its offset and type. |
+| `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |
+| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. |
+
+`--report-schema 1` writes the legacy 0.0.1 shape and omits every schema-2
+field. Published fields are never renamed or retyped; new information is only
+added.
+
+A few `jq` queries that are useful in practice:
+
+```bash
+# Summary and anything that was not fully processed
+jq '.stats, .warnings' report.json
+
+# Files with their validation state
+jq -r '.files[] | [.seq, .type, .offset, .validity, .path] | @tsv' report.json
+
+# What was and was not read
+jq '.regions[] | {kind, offset, len, scanned, may_contain_allocated}' report.json
+
+# Files that failed an integrity check
+jq '.files[] | select(.validity == "suspect") | {path, checks}' report.json
+```
+
+## The CSV report
+
+`--csv-report` writes one row per carved file with the columns `seq`, `type`,
+`offset`, `size`, `carved_size`, `sha256`, `status`, `score`, `width`,
+`height`, `repaired`, `path`, `notes`, `validation`, `validated_bytes`, `lba`,
+`cluster`, `partition_index`, `extent_id`, `allocated`, `source`, `fragments`,
+`validity`, `sha256_original` and `alternatives`. Columns are only ever added
+at the end.
+
+## The output manifest
+
+With `--manifest`, `OUT/SHA256SUMS` lists each carved file with its SHA-256
+in the standard `sha256sum` format, plus a comment line carrying its validity.
+Verify the outputs from inside the output directory:
+
+```bash
+(cd recovered && sha256sum -c SHA256SUMS)
+```
+
+On macOS use `shasum -a 256 -c SHA256SUMS`.
+
+## The HTML review page
+
+`--html-report FILE` writes one self-contained page after the other reports:
+no script, no network access, previews embedded, and all text taken from the
+image escaped. Photos are grouped by EXIF camera and capture day. JPEG and PNG
+files get previews; PDFs, CMYK JPEGs and interlaced PNGs get a placeholder.
+The page is a viewer for triage, not a selection tool, and it is not a
+substitute for the JSON report.
+
+## Repaired files
+
+`--repair` rebuilds a truncated file only when a deep validator accepts the
+result:
+
+- **PDF:** a new xref table and trailer from the surviving objects, with a
+  resolvable catalog and at least one readable page.
+- **PNG** (non-interlaced): the complete scanlines are re-encoded and the
+  height is corrected.
+- **JPEG** (baseline, interleaved, no restart interval): the complete MCU rows
+  are kept and the frame height is corrected.
+- **DOCX and XLSX:** the central directory is rebuilt from the verified
+  entries.
+
+No pixel is invented: an image crop contains only rows recovered from the
+carved bytes. A repaired file records `sha256_original` (the bytes read from
+the image), `sha256_output` and `repair_validated`, and image crops add
+`recovered_rows`, `total_rows` and `recovered_fraction`. A crop never counts
+as a byte-exact recovery. If no repair validates, the carved bytes are written
+unchanged with `status=truncated`, `validity=partial` and the note
+`repair attempted, not validated`.
+
+## Incomplete and interrupted runs
+
+A run that exits with **code 3** finished but is incomplete: a region was not
+scanned or a limit was reached. The carved files and the report remain, and
+`warnings[]` names each region or limit. Read `warnings[]`, `regions[]` and
+`stats` before relying on such a run.
+
+Common warning codes:
+
+| Code | Meaning |
+|---|---|
+| `VOLUME_NOT_SCANNED`, `GAP_NOT_SCANNED` | A volume or gap was excluded by `--partition` or `--no-gaps`. |
+| `VOLUME_UNSUPPORTED`, `FS_DETECTION_FAILED` | No supported filesystem was found; the region was scanned raw. |
+| `VOLUME_PARSE_FAILED` | A recognised partition could not be parsed; it was scanned raw. |
+| `FS_BOOT_BACKUP_USED` | Sector 0 was unusable and the backup boot sector was used. |
+| `IMAGE_MODIFIED` | The source changed while it was being scanned. |
+| `FRAGMENT_CANDIDATE_LIMIT`, `FRAGMENT_TIME_LIMIT` | Fragment recovery stopped at its budget. |
+| `CANDIDATE_PANIC` | One candidate's analysis panicked and was contained; the others continued. |
+| `SESSION_RESUMED`, `SESSION_NOT_SAVED` | A saved discovery session was used, or could not be saved. |
+| `INTERRUPTED` | Ctrl-C stopped the run (exit 4 or 130). |
+| `READ_ABORTED` | A read error stopped the run with `--on-read-error abort` (exit 1). |
+
+The first Ctrl-C asks the scan to stop cooperatively: the report is written
+with `interrupted: true` and the files already published remain (exit 4). The
+[exit code table](USAGE.md#exit-codes) lists every case.
+
+## A defensible workflow
+
+1. Hash the source image before analysis and keep the value with your notes.
+2. Run `lazare info` and keep its output (or `--json`).
+3. Scan with `--manifest --json-report` and, if useful, `--case-id` and
+   `--examiner`.
+4. Check the exit code and `warnings[]`; treat exit 3 as incomplete.
+5. Use `validity`, not `status`, when you describe how a file was checked.
+6. Verify `SHA256SUMS`, hash the source again and confirm that both hashes
+   match.
+7. Record the exact command line and the `tool_info` block from the report.
+
+Lazare helps you recover and document files. It does not establish that a
+recovery is complete, or that a file is authentic; those conclusions remain
+the examiner's.

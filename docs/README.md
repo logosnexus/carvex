@@ -1,125 +1,118 @@
 # Lazare documentation
 
-> **Canonical source:** <https://github.com/logosnexus/lazare>
->
-> **Release:** 0.0.5
->
-> **Audience:** forensic examiners, incident responders, researchers, and
-> engineers who need to recover or validate files from disk images.
+Lazare recovers deleted JPEG, PNG, PDF, DOCX, XLSX and SQLite files from disk
+images and devices, scanning only unallocated space on FAT, exFAT and NTFS,
+and records the evidence for every file it writes. This page is the map of the
+documentation.
 
-This page is the documentation map. If you are new to Lazare, start with the
-[README](../README.md) and the [quick start](QUICKSTART.md). If this is your
-first installation, use the [installation guide](INSTALL.md).
+> **Version:** 0.0.5 · **Source:** <https://github.com/logosnexus/lazare> ·
+> **Audience:** forensic examiners, incident responders, researchers and
+> engineers who recover or validate files from disk images.
 
 ## Start here
 
 | I want to… | Read |
 |---|---|
-| Install Lazare on Linux, macOS or Windows | [Installation guide](INSTALL.md) |
-| Recover deleted files from an image for the first time | [Quick start](QUICKSTART.md) |
-| Look up a command, flag, or exit code | [README command reference](../README.md#command-reference) |
-| Understand the report format | [README: reports](../README.md#reports-and-evidence-integrity) and [`report.schema.json`](report.schema.json) |
-| Reproduce the published benchmark | [Benchmark protocol](BENCHMARK_PROTOCOL.md) and [`bench/results/final/BENCHMARK.md`](../bench/results/final/BENCHMARK.md) |
-| Test against the NIST CFReDS dataset | [CFReDS guide](CFREDS.md) |
-| Understand the architecture | [Architecture](ARCHITECTURE.md) |
-| Review the evidence behind a claim | [Technical report](REPORT.md) and [validation evidence](VALIDATION.md) |
-| Contribute code, tests, or documentation | [`CONTRIBUTING.md`](../CONTRIBUTING.md) and [documentation style](STYLE.md) |
+| Install Lazare on Linux, macOS or Windows | [Installation](INSTALL.md) |
+| Recover deleted files for the first time | [Quick start](QUICKSTART.md) |
+| Look up a command, option or exit code | [User guide](USAGE.md) |
+| Understand a report, `validity` or exit code 3 | [Reports and evidence](REPORTS.md) |
+| Know what Lazare cannot do | [Limitations](LIMITATIONS.md) |
+| Get a quick answer | [FAQ](FAQ.md) |
+| Compare Lazare with PhotoRec, Foremost and Scalpel | [Benchmark](BENCHMARK.md) |
+| Understand how carving and validation work | [How it works](HOW_IT_WORKS.md) |
+| Contribute code, tests or documentation | [Contributing](../CONTRIBUTING.md) and [documentation style](STYLE.md) |
 
 ## Documentation map
 
-Lazare follows the [Diátaxis](https://diataxis.fr/) documentation model:
-tutorials teach, how-to guides solve a task, reference describes the system, and
-explanation provides context and rationale.
+The documentation follows the [Diátaxis](https://diataxis.fr/) model:
+tutorials teach, how-to guides solve a task, reference describes the system,
+and explanation gives context.
 
 ### Tutorials
 
 | Document | What it teaches |
 |---|---|
-| [Quick start](QUICKSTART.md) | A safe first recovery: verify the image, inspect it, scan it, review the report, and verify the output. |
-| [README quick start](../README.md#quick-start) | The shortest copy-paste path for an experienced user. |
+| [Quick start](QUICKSTART.md) | A safe first recovery: verify the image, inspect it, scan it, read the report and verify the output. |
 
 ### How-to guides
 
 | Document | Task |
 |---|---|
-| [Installation](INSTALL.md) | Install release archives or the `.deb` on Linux, macOS or Windows; verify checksums, attestations and the toolchain. |
-| [CFReDS dataset](CFREDS.md) | Download, verify, and scan the NIST CFReDS Data Leakage Case images. |
-| [Performance measurement](PERFORMANCE.md) | Reproduce Part O throughput and memory measurements without changing output identity. |
+| [Installation](INSTALL.md) | Install release archives or the `.deb`; verify checksums and attestations; build from source. |
+| [CFReDS dataset](CFREDS.md) | Download, verify and scan the NIST CFReDS Data Leakage Case images. |
+| [Performance measurement](PERFORMANCE.md) | Reproduce throughput and memory measurements without changing output. |
 
 ### Reference
 
 | Document | Contents |
 |---|---|
-| [README command reference](../README.md#command-reference) | Subcommands, key options, examples, and exit codes. |
-| [README appendix](../README.md#appendix-all-lazare-scan-options) | The complete `lazare scan` option table, generated from `lazare scan --help`. |
-| [Architecture](ARCHITECTURE.md) | Modules, invariants, parallelism, error handling, and extension points. |
-| [Dependencies](DEPENDENCIES.md) | Runtime and development crates, licences, and supply-chain controls. |
-| [`report.schema.json`](report.schema.json) | Published JSON report schema. |
-| [UI reference](UI.md) | Exact terminal layout, colours, streams, and `--json` shape. |
-
-Run `lazare --help` or `lazare <command> --help` for the authoritative CLI text
-of the installed version.
+| [User guide](USAGE.md) | Commands, input formats, scan modes, exit codes, recipes and the generated table of every `lazare scan` option. |
+| [Reports and evidence](REPORTS.md) | Output names, status and validity, JSON and CSV fields, the manifest, the HTML page and warning codes. |
+| [`report.schema.json`](report.schema.json) | The published JSON Schema of the scan report. |
+| [Terminal output](UI.md) | The exact terminal layout, colours, log levels, streams and `--json` shape. |
+| [Limitations](LIMITATIONS.md) | Known limits of the current release. |
+| [Architecture](ARCHITECTURE.md) | Modules, invariants, parallelism, error handling and extension points. |
+| [Dependencies](DEPENDENCIES.md) | Runtime and development crates, licences and supply-chain controls. |
 
 ### Explanation
 
 | Document | Question it answers |
 |---|---|
-| [Technical report](REPORT.md) | Why Lazare is designed this way, what was measured, and what the limits are. |
-| [Decisions](DECISIONS.md) | Why a particular default, format, or trade-off was chosen. |
+| [How it works](HOW_IT_WORKS.md) | How filesystem awareness, validation, footer selection, repair and fragment recovery fit together. |
+| [Benchmark](BENCHMARK.md) | How Lazare compares with other carvers, and how to reproduce the numbers. |
+| [FAQ](FAQ.md) | Short answers to common questions. |
+| [Technical report](REPORT.md) | The design, the experiments and the limits in depth. |
+| [Decisions](DECISIONS.md) | Why each default, format or trade-off was chosen. |
 | [Benchmark protocol](BENCHMARK_PROTOCOL.md) | How the published benchmark was frozen and executed. |
-| [Validation evidence](VALIDATION.md) | Which commands were run and which artefacts support the claims. |
+| [Validation evidence](VALIDATION.md) | Which commands were run and which artefacts support each claim. |
 
-### Project records and internal material
+## Project records
 
-These files are maintained for contributors, reviewers, and audit trails. They
-are not the best starting point for users.
+These files are kept for contributors, reviewers and audit trails. They are not
+the best starting point for users.
 
-| Document | Status |
+| Document | Purpose |
 |---|---|
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release history and behaviour changes. |
-| [`docs/PROGRESS.md`](PROGRESS.md) | Engineering progress log with dated evidence. |
-| [`docs/REVIEW_RESPONSE.md`](REVIEW_RESPONSE.md) | Response to external review findings. |
-| [`docs/guide.md`](guide.md) | Internal agent/engineering harness; not user documentation. |
-| `docs/harness-*.md` and `docs/addition-harness-*.md` | Archived review harnesses; historical context. |
-| [`bench/results/EVIDENCE.md`](../bench/results/EVIDENCE.md) | SHA-256 manifest for validation artefacts. |
+| [`PROGRESS.md`](PROGRESS.md) | Engineering log with dated evidence. |
+| [`REVIEW_RESPONSE.md`](REVIEW_RESPONSE.md) | Responses to external review findings. |
+| [`guide.md`](guide.md) | Internal engineering harness; not user documentation. |
+| `harness-*.md`, `addition-harness-*.md` | Archived review harnesses, kept for history. |
+| [`bench/results/EVIDENCE.md`](../bench/results/EVIDENCE.md) | SHA-256 manifest of validation artefacts. |
 
-Some documents are **frozen evidence**. Their published figures are not updated
-when the tool changes; newer results are added as dated sections instead. The
-[technical report](REPORT.md), [benchmark protocol](BENCHMARK_PROTOCOL.md), and
+Some documents are **frozen evidence**: their published figures are not edited
+when the tool changes, and newer results are added as dated sections. The
+[technical report](REPORT.md), [benchmark protocol](BENCHMARK_PROTOCOL.md) and
 [validation evidence](VALIDATION.md) state their own version and date.
+
+## Images in the documentation
+
+The README banner, the terminal recording and the GitHub social preview in
+[`assets/`](assets/) are generated by
+[`scripts/readme_assets.py`](../scripts/readme_assets.py) from the release
+binary and a synthetic FAT32 image, so the recording always shows real output:
+
+```bash
+cargo build --release --locked
+python3 -m pip install fonttools cairosvg
+python3 scripts/readme_assets.py --lazare target/release/lazare
+```
 
 ## Reading on GitHub or GitManual
 
-[GitManual](https://gitmanual.com/logosnexus/lazare) reads a repository's root
-README and setup files to produce an installation manual. Lazare therefore
-keeps the setup path in three self-contained places:
-
-1. [README](../README.md) — project overview, install summary, and command reference.
-2. [Installation guide](INSTALL.md) — platform-specific prerequisites and verification.
-3. [Quick start](QUICKSTART.md) — the first end-to-end recovery.
-
-All commands are written to be copied exactly. They do not depend on a
-particular hosting site. The canonical, versioned source remains
-<https://github.com/logosnexus/lazare>; relative links resolve from the page's
-own directory, and the root README resolves from the repository root.
-
-## Documentation standards
-
-The rules for writing and reviewing documentation are in
-[`docs/STYLE.md`](STYLE.md). In short:
-
-- Lead with the task; keep the first screen useful.
-- Every number must be reproducible or cite its source.
-- Use relative links for repository files and absolute links for external sites.
-- Keep generated blocks generated: run `python3 bench/render_docs.py --write`
-  after changing CLI help, and never edit the README flag table by hand.
-- Preserve frozen evidence. Add a dated section instead of rewriting history.
+[GitManual](https://gitmanual.com/logosnexus/lazare) builds an installation
+manual from the root README and setup files, so the setup path is kept
+self-contained in the [README](../README.md), the
+[installation guide](INSTALL.md) and the [quick start](QUICKSTART.md). All
+commands can be copied as written, and relative links resolve from each
+page's own directory.
 
 ## Getting help
 
-- **Bug or unexpected result:** open an issue with the Lazare version, platform,
-  command, and a minimal fixture or reproduction steps.
+- **Bug or unexpected result:** open a GitHub issue with the Lazare version,
+  platform, command and a minimal fixture or the steps to build one.
 - **Security issue:** follow [`SECURITY.md`](../SECURITY.md); do not open a
   public issue for an unpatched vulnerability.
 - **Contribution:** read [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-  [`docs/STYLE.md`](STYLE.md).
+  [`STYLE.md`](STYLE.md).

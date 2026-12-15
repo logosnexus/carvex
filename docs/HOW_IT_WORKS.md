@@ -1,0 +1,192 @@
+# How Lazare works
+
+File carving recovers files from raw bytes, without relying on the directory
+structure that once pointed to them. A classic carver searches the whole disk
+for a header such as `FF D8 FF` and cuts until the matching footer. That finds
+deleted files, but it also re-extracts every live file, stops at the first
+fake footer and accepts any random bytes that happen to look like a header.
+
+Lazare keeps the speed of signature carving and adds three things:
+
+1. **Filesystem awareness.** It reads the allocation metadata of FAT, exFAT
+   and NTFS volumes and searches only the free clusters, bounding each
+   candidate by the free extent it starts in.
+2. **Structural validation.** Each candidate is parsed by a format-specific
+   validator and scored; most accidental matches are rejected.
+3. **Evidence by default.** Every decision is recorded in the report, and an
+   output is published only after its SHA-256 has been verified against the
+   source.
+
+This page walks through the pipeline. The [architecture](ARCHITECTURE.md)
+page maps each stage to the source code, and the
+[decision records](DECISIONS.md) explain why each default was chosen.
+
+```text
+┌──────────┐   ┌─────────────┐   ┌───────────────┐   ┌────────────────┐
+│  image   │──►│ container   │──►│ partitions &  │──►│  free extents  │
+│ / device │   │ reader      │   │ filesystems   │   │ (coverage map) │
+└──────────┘   └─────────────┘   └───────────────┘   └───────┬────────┘
+                                                             ▼
+┌──────────────────┐   ┌──────────────────┐   ┌──────────────────────────┐
+│ SHA-256-verified │◄──│ footer selection │◄──│ parallel signature search │
+│ output + reports │   │ & optional repair│   │ + validation & scoring    │
+└──────────────────┘   └──────────────────┘   └──────────────────────────┘
+```
+
+## 1. Reading the source
+
+The container layer turns raw, split raw, E01, VHD, VMDK, stdin or a device
+into one logical byte range. Each reader validates its own metadata before
+serving data: an E01 set must be whole and from one acquisition, VMDK extents
+must stay inside the descriptor's directory, and every allocation derived from
+image metadata is checked against `--max-memory` and
+`--max-container-sections`. Ordinary raw images use a direct file reader, so
+the published benchmark behaviour is unchanged.
+
+## 2. Partitions, filesystems and free space
+
+Lazare first tries a superfloppy volume at offset 0, then an MBR, then a GPT
+behind a protective MBR. For each supported volume it builds the list of free
+extents:
+
+| Filesystem | Allocation source |
+|---|---|
+| FAT12, FAT16, FAT32 | The first FAT copy: clusters with entry `0` are free; bad clusters are skipped. |
+| exFAT | The allocation bitmap. |
+| NTFS | `$MFT` record 6 (`$Bitmap`), found through the `$MFT` runlist with update-sequence fixups, including runs stored in `$ATTRIBUTE_LIST` extension records. |
+
+When sector 0 of a volume is wiped, the backup boot sector is used (FAT32
+sector 6, exFAT sector 12, NTFS the last sector). A FAT12/16 boot sector is
+accepted only when the first FAT entry holds a media descriptor; otherwise the
+volume is scanned raw.
+
+Free clusters are merged into physical extents. Gaps between partitions and
+partitions without a supported filesystem are raw-scanned by default. The
+result is the `regions[]` coverage map: sorted, disjoint rows that cover the
+whole image, each marked `scanned` or not, so the report always shows what was
+read and what was skipped.
+
+## 3. Parallel signature search
+
+The planned extents are split into tasks of `--chunk-size` (4 MiB by default),
+each reading a few extra boundary bytes so that a header straddling two tasks
+is not missed. Each task searches for the header of every enabled signature
+with `memchr::memmem`; results are merged, sorted by offset and deduplicated.
+With `--align`, only headers on a cluster or sector boundary are kept.
+
+Each candidate is bounded by the **end of the extent** that contains it, so
+carving unallocated space never reads into allocated data. This is the main
+difference from a raw-scanning carver.
+
+## 4. Structural validation and scoring
+
+| Format | What is checked | Score |
+|---|---|---|
+| JPEG | Markers and segments in order; SOF, dimensions, SOS, entropy data, EOI; byte stuffing, restart markers, multi-scan progressive; a fake EOI inside an EXIF thumbnail is ignored. | 100 if complete; 60 if SOF and SOS are present but the file is truncated; lower if structure is missing. |
+| PNG | Every chunk; IHDR first, valid bit depth and colour type, PLTE for indexed images, IDAT, IEND; CRC-32 of every chunk. | 100 minus 15 per bad CRC (at most 45); 60 if IHDR and IDAT are present but truncated. |
+| PDF | Version, object headers, `/Root`, `startxref`, xref and object targets; the revision is chosen without swallowing a following `%PDF-`. | 50, plus 10 per object, 20 for a valid `startxref`, 10 for `/Root` and 10 for an xref in the chosen revision. |
+| DOCX, XLSX | ZIP local entries in order (data descriptors included), then the central directory and end record; encryption, ZIP64 and methods other than stored or deflate are rejected. Word and Excel are told apart by the main part in `[Content_Types].xml`. | 100 if complete, minus 15 per directory mismatch; 50 if truncated but classified. |
+| SQLite 3 | The 100-byte header (page size, versions, payload fractions, a trustworthy page count); the length is page size × page count. | 100 if complete; 60 if truncated (whole pages only). |
+
+Candidates below `--min-score` (50 by default) are discarded, which removes
+most accidental `FF D8 FF` or `%PDF-` sequences in free space.
+
+`--validate decode` adds payload checks: PNG data is inflated through a fixed
+buffer and every CRC recomputed; the PDF xref, trailer, catalog, page tree and
+stream lengths are checked; every ZIP entry is inflated and its CRC-32 and
+size compared; every SQLite b-tree, overflow chain, freelist and pointer-map
+page must be used exactly once, record sizes must match and rowids must be in
+order. The result is recorded as `validity` (see
+[status and validity](REPORTS.md#status-and-validity)).
+
+## 5. Choosing the end of a file
+
+| Format | Footer rule |
+|---|---|
+| JPEG | The real EOI after the entropy data, not the EOI of an embedded thumbnail. |
+| PNG | An `IEND` chunk with length 0 and a correct CRC. |
+| PDF | With `--pdf-eof smart` (default), the last valid revision among footers that follow one another; a `%%EOF` that comes after 64 or more bytes that are not part of a revision belongs to something else. `first` and `last` keep their literal meaning. |
+| DOCX, XLSX | The end-of-central-directory record that matches the local entries. |
+| SQLite | Page size × page count from the header. |
+
+## 6. Repair of truncated files
+
+With `--repair`, a truncated file is rebuilt only if the deep validator
+accepts the result, in both `--validate structure` and `--validate decode`
+mode:
+
+- **PDF:** rebuild a classic xref table and trailer from the surviving
+  objects, with a resolvable catalog, and append `%%EOF`. If the page tree
+  declares pages, at least one must remain readable.
+- **PNG** (non-interlaced): inflate the readable IDAT prefix, keep the complete
+  scanlines, rewrite the IHDR height, re-deflate and append a real `IEND`.
+- **JPEG** (baseline sequential, interleaved, no restart interval): decode the
+  entropy data MCU by MCU, keep the complete MCU rows, patch the frame height
+  and append EOI.
+- **DOCX, XLSX:** rebuild the central directory from the entries that verify.
+
+No pixel is invented. Interlaced PNG, progressive or non-interleaved JPEG and
+restart-interval JPEG stay `partial`. By default a validated repair is scored
+on the repaired bytes, so a small truncated PNG that scores 40 before repair
+can still pass `--min-score`; `--no-repair-rescore` keeps the older
+carved-prefix score. A repair whose rebuilt file would exceed `--max-memory`
+is not attempted. The published benchmark does not use `--repair`.
+
+## 7. Nested files
+
+A complete PDF often contains embedded JPEG or PNG images. Left alone, a carver writes these again as separate files. Lazare
+removes candidates that lie entirely inside a larger **complete** carved
+container; `--keep-nested` keeps them.
+
+## 8. Fragment recovery (opt-in)
+
+By default a fragmented file is truncated or rejected, because a carver cannot
+know where the next fragment is. `--fragment-recovery` adds a bounded stage
+for the common two-fragment case inside a FAT or NTFS volume:
+
+- A truncated carve, a carve with filler inside it, or a PDF with more than one
+  footer is probed for a later, cluster-aligned tail fragment.
+- Supported gaps are **filler** (zeroes, at most eight distinct byte values, or
+  a repeated pattern with a period of at most 32 bytes) and a gap that starts
+  with **another file's header**. Random, high-entropy gaps are deliberately
+  not joined.
+- A stitch is written only when its `validity` is `verified`. This favours
+  precision over recall: a random gap can leave a file unrecovered, but no
+  stitch is accepted without a deep proof.
+- With `--validate decode`, a PNG split inside a chunk can also be joined when
+  the chunk CRC-32 matches a candidate tail. `--max-fragments N` (2 to 8)
+  chains up to eight PNG pieces this way. An ambiguous join is written once as
+  `suspect` with its alternatives.
+
+`--max-frag-candidates` is a deterministic work budget and
+`--frag-time-limit` a wall-clock safety net; either writes a partial report
+and exits 3. Measured results are in the [benchmark page](BENCHMARK.md#fragment-recovery).
+
+`--free-stream` is a complementary pass that reads one volume's free extents
+as a single stream, to recover files fragmented in ascending order across
+allocated clusters, without reading those clusters.
+
+## 9. Deleted metadata (opt-in)
+
+`--metadata` reads deleted directory entries: the deleted entry sets of exFAT,
+the root directory and subdirectories of FAT12/16/32, and `$MFT` records on
+NTFS. The recovered names, sizes and times annotate the carved files and can
+add files that the carver did not find. They are reported, never used as
+output paths, and never on their own make a file `verified`. Orphan-MFT and
+orphan-directory scans are not implemented.
+
+## 10. Writing outputs
+
+Each carved file is streamed from the read-only source into a temporary file
+in the output directory, hashed, compared against a second read of the
+source, flushed according to `--sync`, and only then renamed to its final
+name. `--max-output` caps the bytes one scan may write. A panic in one
+candidate's analysis is contained, recorded in `internal_errors[]` and
+reported with `CANDIDATE_PANIC`; the other candidates continue.
+
+## Further reading
+
+- [Technical report](REPORT.md): design, experiments and limits in depth.
+- [Validation evidence](VALIDATION.md): the commands and artefacts behind each
+  claim.
+- [Decision records](DECISIONS.md): every consequential default and trade-off.

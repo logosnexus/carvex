@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation
+
+- Rewrote the README as a short landing page with a banner, a real terminal
+  recording and links to new pages: `docs/USAGE.md`, `docs/REPORTS.md`,
+  `docs/HOW_IT_WORKS.md`, `docs/BENCHMARK.md`, `docs/LIMITATIONS.md` and
+  `docs/FAQ.md`. The generated scan flag table moved to `docs/USAGE.md` and
+  the generated test count to `CONTRIBUTING.md`; `bench/render_docs.py`
+  (G9) checks them there. `scripts/readme_assets.py` regenerates the images.
+
 ## [0.0.5] — 2026-12-14
 
 ### Added

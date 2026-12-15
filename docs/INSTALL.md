@@ -254,13 +254,12 @@ bash scripts/gate.sh
 | SmartScreen warning on Windows | The executable is unsigned. Verify `SHA256SUMS` and the source before running it. |
 | Checksum mismatch | Delete the download and retry from the release URL. Do not run a mismatched archive. |
 | `cannot open image` | Check the path and read permissions. Lazare opens images read-only; it never repairs a missing permission by writing. |
-| Raw device access fails on Windows | Use an elevated shell and the `\\.\PhysicalDriveN` or `\\.\E:` path. Real-device validation is still limited; see the README limitations. |
+| Raw device access fails on Windows | Use an elevated shell and the `\\.\PhysicalDriveN` or `\\.\E:` path. Real-device validation is still limited; see [limitations](LIMITATIONS.md#platforms). |
 | Output directory not empty | Choose an empty directory or pass `--force` only when you intend to add files to an existing output set. |
 
 ## 7. Next steps
 
 - [Quick start](QUICKSTART.md) — a safe first recovery.
-- [README command reference](../README.md#command-reference) — subcommands,
-  options and exit codes.
+- [User guide](USAGE.md) — commands, options and exit codes.
 - [Documentation hub](README.md) — the full documentation map.
 - [CFReDS guide](CFREDS.md) — download and scan the NIST test images.
