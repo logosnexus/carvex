@@ -193,6 +193,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// Parse a size with optional binary suffix (`K`, `KiB`, `M`, `MiB`, …).
 pub fn parse_size(text: &str) -> Result<u64, String> {
+    // D-143 (LZ-10): exact decimal arithmetic. The old `f64` path accepted
+    // any number of digits and saturated to `u64::MAX` on the cast, so an
+    // impossible `--max-memory` was taken as "no limit" without a word.
     let t = text.trim();
     if t.is_empty() {
         return Err("empty size".to_string());
@@ -202,22 +205,41 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         .unwrap_or(t.len());
     let num = t[..digits_end].replace('_', "");
     let suffix = t[digits_end..].trim().to_ascii_lowercase();
-    let value: f64 = num
-        .parse()
-        .map_err(|_| format!("invalid number in size: {text}"))?;
-    let mult = match suffix.as_str() {
-        "" | "b" => 1.0,
-        "k" | "kb" | "kib" => 1024.0,
-        "m" | "mb" | "mib" => 1024.0 * 1024.0,
-        "g" | "gb" | "gib" => 1024.0 * 1024.0 * 1024.0,
-        "t" | "tb" | "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+    let mult: u128 = match suffix.as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        "t" | "tb" | "tib" => 1 << 40,
         _ => return Err(format!("unknown size suffix '{suffix}'")),
     };
-    let out = value * mult;
-    if !out.is_finite() || out < 0.0 {
-        return Err(format!("invalid size: {text}"));
+    let invalid = || format!("invalid number in size: {text}");
+    let (whole, fraction) = num.split_once('.').unwrap_or((num.as_str(), ""));
+    if (whole.is_empty() && fraction.is_empty()) || fraction.contains('.') {
+        return Err(invalid());
     }
-    Ok(out.round() as u64)
+    let too_large = || format!("size is too large: {text} (largest is {} bytes)", u64::MAX);
+    let mut bytes: u128 = 0;
+    for digit in whole.bytes() {
+        bytes = bytes
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u128::from(digit - b'0')))
+            .filter(|v| *v <= u128::from(u64::MAX))
+            .ok_or_else(too_large)?;
+    }
+    bytes = bytes.checked_mul(mult).ok_or_else(too_large)?;
+    // Up to 18 fractional digits keep `numerator * mult` far inside u128;
+    // further digits cannot change a whole-byte result for these multipliers.
+    let fraction = fraction.get(..fraction.len().min(18)).unwrap_or(fraction);
+    if !fraction.is_empty() {
+        let scale = 10u128.pow(u32::try_from(fraction.len()).unwrap_or(18));
+        let numerator: u128 = fraction.parse().map_err(|_| invalid())?;
+        // Round half up, as `f64::round` did for these non-negative values.
+        bytes = bytes
+            .checked_add((numerator * mult * 2 + scale) / (scale * 2))
+            .ok_or_else(too_large)?;
+    }
+    u64::try_from(bytes).map_err(|_| too_large())
 }
 
 /// Return file size and mtime (Unix seconds) without opening the file.
@@ -321,6 +343,30 @@ mod tests {
         assert_eq!(parse_size("4K").unwrap(), 4096);
         assert_eq!(parse_size("1.5 MiB").unwrap(), 1_572_864);
         assert!(parse_size("nope").is_err());
+    }
+
+    #[test]
+    fn d143_parse_size_is_exact_and_rejects_overflow() {
+        assert_eq!(parse_size("0.5k").unwrap(), 512);
+        assert_eq!(parse_size(".25K").unwrap(), 256);
+        assert_eq!(parse_size("1_000").unwrap(), 1000);
+        assert_eq!(parse_size("0.0001").unwrap(), 0);
+        assert_eq!(parse_size("1.5").unwrap(), 2);
+        assert_eq!(parse_size("18446744073709551615").unwrap(), u64::MAX);
+        assert_eq!(
+            parse_size("16777215.999999 TiB").unwrap(),
+            18_446_744_073_708_452_104
+        );
+        for bad in [
+            "18446744073709551616",
+            "999999999999999999999999999999",
+            "16777216T",
+            "1.2.3",
+            ".",
+            "1e3",
+        ] {
+            assert!(parse_size(bad).is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]
