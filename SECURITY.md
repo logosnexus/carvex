@@ -4,8 +4,7 @@
 
 | Version | Status |
 |---|---|
-| 0.0.x | Supported (current release) |
-| 0.0.x and earlier | Critical fixes only; upgrade recommended |
+| 0.1.x | Supported (current release) |
 
 ## Reporting vulnerabilities
 

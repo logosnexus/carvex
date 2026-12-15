@@ -42,6 +42,18 @@ figure was changed. The CI workflow was later fixed separately to replace the
 non-existent `rhysd/actionlint-action` reference with a pinned direct
 actionlint install.
 
+### Protocol tags
+
+The protocol freeze was recorded with the annotated tags `protocol-v1` and
+`protocol-v1.1`, which are not kept on GitHub. The commits they named and
+their tagger dates are recorded here so the freeze can still be checked
+against the commit dates:
+
+| Tag | Commit | Tagger date |
+|---|---|---|
+| `protocol-v1` | `caa5e568438b20fb84d0faddda6a237f23fca6a0` | 2026-11-19T09:34:51-05:00 |
+| `protocol-v1.1` | `19b8bc0f9a654461d9f97889ef752f0ce6849222` | 2026-11-19T09:43:26-05:00 |
+
 ## 2. Local gate
 
 Command: `scripts/gate.sh`

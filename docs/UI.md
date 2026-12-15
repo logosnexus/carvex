@@ -221,7 +221,7 @@ rows, yellow the disclaimer, which is wrapped to the width rather than cut:
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
     carve · recover · restore         multi-format
-    v0.0.4                            FAT/exFAT · NTFS
+    v0.1.0                            FAT/exFAT · NTFS
 ```
 
 The design's last row said `FAT32 · NTFS`; since D-133 the filesystem
@@ -279,7 +279,7 @@ On a UTF-8 terminal 100 columns wide:
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
     carve · recover · restore         multi-format
-    v0.0.4                            FAT/exFAT · NTFS
+    v0.1.0                            FAT/exFAT · NTFS
 
 
 For authorized forensic and educational use only. Always work on a copy.
@@ -334,7 +334,7 @@ receives the same lines after a `# Lazare v... log started ...` header:
 
 ```text
 -- Run configuration ---------------------------------------
-  Version    : 0.0.4
+  Version    : 0.1.0
   Input      : demo.img
   Size       : 4.00 MiB (4194304 bytes)
   Format     : raw

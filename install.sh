@@ -3,7 +3,7 @@
 #
 # Usage:
 #   ./install.sh
-#   LAZARE_VERSION=0.0.5 ./install.sh
+#   LAZARE_VERSION=0.1.0 ./install.sh
 #   LAZARE_LIBC=gnu ./install.sh          # Linux x86_64 only; glibc 2.28+
 #   LAZARE_INSTALL_DIR="$HOME/bin" ./install.sh
 #

@@ -8,7 +8,7 @@ use std::path::Path;
 /// Write the JSON report atomically.
 ///
 /// `schema` 1 removes the additive v2 fields (including all repair fields) so
-/// existing consumers keep the exact v0.1 shape; `schema` 2 is the default.
+/// existing consumers keep the exact schema-1 shape; `schema` 2 is the default.
 pub fn write_json(report: &ScanReport, path: &Path, schema: u8) -> Result<()> {
     ensure_parent(path)?;
     let mut value = serde_json::to_value(report)
@@ -132,7 +132,7 @@ pub fn ndjson_lines(report: &ScanReport) -> Vec<String> {
 }
 
 /// Write the CSV report.  Existing columns keep their order; new columns are
-/// appended so spreadsheets written for v0.1 can still read the prefix.
+/// appended so spreadsheets written for schema 1 can still read the prefix.
 pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
     ensure_parent(path)?;
     let f = File::create(path)

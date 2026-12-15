@@ -1,7 +1,7 @@
 # Quick start: a safe first recovery
 
 This tutorial recovers deleted files from a disk image and verifies the result.
-It is written for Lazare 0.0.5 on Linux. On Windows, use the executable path in
+It is written for Lazare 0.1.0 on Linux. On Windows, use the executable path in
 place of `lazare` and PowerShell equivalents for `sha256sum` and `jq`.
 
 > **Work on a copy.** Lazare opens images read-only, but the safest workflow is
@@ -23,7 +23,7 @@ Confirm the version:
 
 ```bash
 lazare --version
-# lazare 0.0.5
+# lazare 0.1.0
 ```
 
 ## Step 1: Record and verify the source

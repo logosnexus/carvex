@@ -1,6 +1,6 @@
-# Architecture (docs/ARCHITECTURE.md)
+# Architecture
 
-This document describes the **current structure of the source code** (0.0.2).
+This document describes the **current structure of the source code** (0.1.0).
 The decisions *why* are in [`DECISIONS.md`](DECISIONS.md); business requirements
 are in `guide.md`.
 
@@ -47,13 +47,19 @@ according to the degree of completeness of the evidence.
 | `src/fs/exfat.rs`, `src/fs/backup.rs` | exFAT boot sector, allocation bitmap and deleted entry sets (D-128); backup boot sectors (FAT32 sector 6, exFAT sector 12, NTFS last sector), tried only when the primary sector identifies nothing. Both are part of ordinary detection since D-133 (probe order: NTFS, FAT32, exFAT, FAT12/16). |
 | `src/signatures/mod.rs` | Format registry (`FileType`), `ValidationMode` modes (`structure`/`decode`), `PdfEofMode`, scoring and `Validation`/`Status` structures. |
 | `src/signatures/{jpeg,png,pdf}.rs` | Per-format analyzers: walk the structure sequentially, select the correct footer, write `notes`/`score`; `quick_reject` for cheap candidates. |
+| `src/signatures/pdf_validate.rs` | Bounded structural PDF validation for `--validate decode`: cross-reference graph, trailer, object headers and catalog chain. |
+| `src/signatures/repair.rs`, `src/signatures/repair_image.rs` | `--repair`: repair planning and revalidation (PDF xref/trailer rebuild, ZIP directory) and validated PNG/JPEG crops; a file is labelled `repaired` only after the rebuilt bytes pass the deep validator. |
 | `src/signatures/{zip,sqlite}.rs` | DOCX/XLSX and SQLite (D-137; default set since D-141): ZIP local entries, central directory and OOXML main part (with a repair that rebuilds the directory from verified entries); the SQLite header, page count and a decode walk that accounts for every page. |
 | `src/scan.rs` | Pipeline: extent → find header (memmem, with boundary overlap) → structure validation → filter (min-score/size/dedupe/nested) → write files → `ScanReport`; parallel scanning; `Warning`, `VolumeSummary`, `print_summary`. |
+| `src/scan/interrupt.rs` | Cooperative Ctrl-C state for one scan: the first interrupt stops after the current work and writes a partial report. |
 | `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |
 | `src/session.rs` | `--save-session` / `--resume` (D-130): the discovery result as an untrusted JSON file with an image fingerprint. |
 | `src/html/*` | `--html-report` (D-129): self-contained page, bounded EXIF reader, thumbnails. |
+| `src/image/free_stream.rs` | `--free-stream`: a read-only logical stream over one volume's free extents that never reads an allocated byte. |
+| `src/cli/image_cmd.rs` | Option parsing and reporting for `lazare image`; the copy itself lives in `src/imaging.rs`. |
 | `src/imaging.rs` | `lazare image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
 | `src/ewf_write.rs` | EWF-E01 writer (D-138): one segment, `header2`/`header`, `volume`, `sectors`/`table`/`table2` groups of up to 16 375 chunks compressed in parallel, `data`, `error2`, MD5 `hash`, `done`. |
+| `src/ui/*` | Terminal presentation: banner, log lines, progress, findings, tables and footer on stderr through one renderer thread; the engine never prints (see [`UI.md`](UI.md)). |
 | `src/report.rs` | Serde model of `ScanReport`; atomic JSON write (temp + rename); schema 1 = schema 2 without the v2 fields; CSV. |
 
 ## 3. Invariants
@@ -127,6 +133,7 @@ according to the degree of completeness of the evidence.
 - **New data source:** implement `ImageSource`; the filesystem and scan pipeline
   are unchanged. `src/image/` holds the B-04 read-only sources (split raw,
   classic E01, fixed/dynamic VHD, flat/sparse VMDK and a stdin spool), selected
-  by `open_image()` and `--input-format`. The default raw path still opens a
-  single `RawFile` directly, preserving 0.0.2 benchmark behavior. Block devices
-  and unreadable-region reporting (A-08) remain unimplemented.
+  by `open_image()` and `--input-format`. The default raw path opens a single
+  `RawFile` directly, which also serves raw disk and volume devices opened
+  read-only (D-136); unreadable ranges are listed in the report's
+  `unreadable_regions[]` (A-08).
