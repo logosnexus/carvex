@@ -65,6 +65,33 @@ pub fn publish_file(tmp: &Path, final_path: &Path) -> Result<()> {
     })
 }
 
+/// H-38: flush one directory entry table after the renames in a batch.
+#[cfg(unix)]
+pub fn sync_directory(dir: &Path) -> Result<()> {
+    let handle = File::open(dir)
+        .with_context(|| format!("cannot open output directory '{}'", dir.display()))?;
+    handle
+        .sync_all()
+        .with_context(|| format!("cannot flush output directory '{}'", dir.display()))
+}
+
+/// Directory entries cannot be flushed through `std` on this platform; the
+/// file data itself is still flushed before the rename.
+#[cfg(not(unix))]
+pub fn sync_directory(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// D-144 (LZ-15): flush the directory that holds `path` after it was renamed
+/// into place, so the new name survives a power loss.
+pub fn sync_parent(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    sync_directory(parent)
+}
+
 fn open_create_new(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

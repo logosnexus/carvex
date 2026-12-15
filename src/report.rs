@@ -1,5 +1,5 @@
-use crate::scan::{CarvedFile, ScanReport};
-use crate::util::{create_private_temp, publish_file};
+use crate::scan::{CarvedFile, ScanReport, SyncMode};
+use crate::util::{create_private_temp, publish_file, sync_parent};
 use anyhow::{Context, Result};
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -9,13 +9,25 @@ use std::path::Path;
 /// `schema` 1 removes the additive v2 fields (including all repair fields) so
 /// existing consumers keep the exact schema-1 shape; `schema` 2 is the default.
 pub fn write_json(report: &ScanReport, path: &Path, schema: u8) -> Result<()> {
+    write_json_with_sync(report, path, schema, SyncMode::default())
+}
+
+/// Write the JSON report under the `--sync` durability policy (D-144, LZ-15):
+/// unless `sync` is [`SyncMode::None`], the file is flushed before the rename
+/// and its directory after it.
+pub fn write_json_with_sync(
+    report: &ScanReport,
+    path: &Path,
+    schema: u8,
+    sync: SyncMode,
+) -> Result<()> {
     ensure_parent(path)?;
     let mut value = serde_json::to_value(report)
         .with_context(|| format!("cannot serialize JSON report '{}'", path.display()))?;
     if schema == 1 {
         strip_v2_fields(&mut value);
     }
-    write_json_atomic(path, &value)
+    write_json_atomic(path, &value, sync)
 }
 
 fn strip_v2_fields(value: &mut serde_json::Value) {
@@ -137,20 +149,43 @@ pub fn ndjson_lines(report: &ScanReport) -> Vec<String> {
 /// renamed into place, like the JSON report, so an existing symlink at the
 /// report path is replaced rather than followed.
 pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
+    write_csv_with_sync(report, path, SyncMode::default())
+}
+
+/// Write the CSV report under the `--sync` durability policy (D-144, LZ-15).
+pub fn write_csv_with_sync(report: &ScanReport, path: &Path, sync: SyncMode) -> Result<()> {
     ensure_parent(path)?;
     let (tmp, file) = create_private_temp(path)?;
     let mut w = BufWriter::new(file);
     let written = write_csv_rows(report, &mut w)
         .and_then(|()| w.flush().map_err(anyhow::Error::from))
+        .and_then(|()| flush_report(w.get_ref(), sync))
         .with_context(|| format!("cannot write CSV report '{}'", tmp.display()));
     drop(w);
     if let Err(error) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    if let Err(error) = publish_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
+    publish_report(&tmp, path, sync)
+}
+
+/// D-144 (LZ-15): flush a finished report before it is renamed into place.
+fn flush_report(file: &std::fs::File, sync: SyncMode) -> Result<()> {
+    if sync != SyncMode::None {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Rename a finished report into place and, under `--sync`, flush its
+/// directory so the new name survives a power loss (D-143, D-144).
+pub(crate) fn publish_report(tmp: &Path, path: &Path, sync: SyncMode) -> Result<()> {
+    if let Err(error) = publish_file(tmp, path) {
+        let _ = std::fs::remove_file(tmp);
         return Err(error);
+    }
+    if sync != SyncMode::None {
+        sync_parent(path)?;
     }
     Ok(())
 }
@@ -207,7 +242,7 @@ fn write_csv_rows(report: &ScanReport, w: &mut impl Write) -> Result<()> {
 /// `serde_json::to_writer_pretty` writes through a small `BufWriter`; the
 /// previous `to_vec_pretty` kept a second full copy of a potentially very
 /// large report in memory until the write finished (H-42/P16).
-fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
+fn write_json_atomic(path: &Path, value: &serde_json::Value, sync: SyncMode) -> Result<()> {
     // H-58: the report shares the private temporary-file rule; a planted
     // symlink at a guessed report temp name is never followed.
     let (tmp, file) = create_private_temp(path)?;
@@ -216,6 +251,8 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
         .with_context(|| format!("cannot serialize JSON report '{}'", path.display()));
     let flushed = writer
         .flush()
+        .map_err(anyhow::Error::from)
+        .and_then(|()| flush_report(writer.get_ref(), sync))
         .with_context(|| format!("cannot flush temporary report '{}'", tmp.display()));
     drop(writer);
     if let Err(error) = serialized.and(flushed) {
@@ -224,11 +261,7 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
     }
     // D-143 (LZ-07): rename replaces the old report atomically on every
     // platform; removing it first could lose both copies on a crash.
-    if let Err(error) = publish_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    Ok(())
+    publish_report(&tmp, path, sync)
 }
 
 fn ensure_parent(path: &Path) -> Result<()> {

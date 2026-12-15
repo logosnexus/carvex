@@ -16,7 +16,7 @@ use crate::signatures::{
 };
 use crate::util::{
     complement_extents, create_private_temp, hex, human_size, merge_extents, publish_file,
-    sha256_hex, sha256_hex_with_suffix, unix_timestamp, Extent,
+    sha256_hex, sha256_hex_with_suffix, sync_directory, unix_timestamp, Extent,
 };
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
@@ -7034,21 +7034,6 @@ impl Write for FailingWriter<'_> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
-}
-
-/// H-38: flush one directory entry table after the renames in a batch.
-#[cfg(unix)]
-fn sync_directory(dir: &Path) -> Result<()> {
-    let handle = File::open(dir)
-        .with_context(|| format!("cannot open output directory '{}'", dir.display()))?;
-    handle
-        .sync_all()
-        .with_context(|| format!("cannot flush output directory '{}'", dir.display()))
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_dir: &Path) -> Result<()> {
-    Ok(())
 }
 
 /// H-38/H-45: a cleanup failure must be visible and counted, not discarded.

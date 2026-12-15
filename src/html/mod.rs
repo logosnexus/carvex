@@ -37,6 +37,8 @@ pub struct HtmlOptions {
     pub max_decoded_bytes: u64,
     /// D-135: most memory one preview decode may use.
     pub max_decode_memory: u64,
+    /// D-144 (LZ-15): the `--sync` durability policy for the page.
+    pub sync: crate::scan::SyncMode,
 }
 
 impl Default for HtmlOptions {
@@ -47,6 +49,7 @@ impl Default for HtmlOptions {
             max_source_bytes: 64 * 1024 * 1024,
             max_decoded_bytes: 256 * 1024 * 1024,
             max_decode_memory: thumb::DEFAULT_PREVIEW_MEMORY,
+            sync: crate::scan::SyncMode::default(),
         }
     }
 }
@@ -477,17 +480,20 @@ pub fn write_html_report(
     let (tmp, mut file) = create_private_temp(path)?;
     let written = file
         .write_all(page.as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            if opts.sync == crate::scan::SyncMode::None {
+                Ok(())
+            } else {
+                file.sync_all()
+            }
+        })
         .with_context(|| format!("cannot write '{}'", tmp.display()));
     drop(file);
     if let Err(error) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
-    }
+    crate::report::publish_report(&tmp, path, opts.sync)?;
     Ok(summary)
 }
 
