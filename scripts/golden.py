@@ -77,7 +77,7 @@ def load_cases(images_dir: Path) -> list[dict]:
     return cases
 
 
-def run_case(carvex: Path, case: dict, mode: str, workdir: Path) -> tuple[bool, str]:
+def run_case(lazare: Path, case: dict, mode: str, workdir: Path) -> tuple[bool, str]:
     meta = case["meta"]
     image = case["image"]
     out = workdir / f"{meta_path_stem(case)}-{mode}"
@@ -85,7 +85,7 @@ def run_case(carvex: Path, case: dict, mode: str, workdir: Path) -> tuple[bool, 
         shutil.rmtree(out)
     out.mkdir(parents=True)
 
-    cmd = [str(carvex), "scan", str(image), "-o", str(out), "--quiet", "--json-report", str(out / "report.json")]
+    cmd = [str(lazare), "scan", str(image), "-o", str(out), "--quiet", "--json-report", str(out / "report.json")]
     if mode == "unallocated":
         cmd += ["--mode", "unallocated", "--partition", "largest", "--no-gaps"]
     elif mode == "raw":
@@ -126,15 +126,15 @@ def meta_path_stem(case: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--carvex", type=Path, default=Path("target/release/carvex"))
+    ap.add_argument("--lazare", type=Path, default=Path("target/release/lazare"))
     ap.add_argument("--images-dir", type=Path, default=Path("bench/images"))
     ap.add_argument("--workdir", type=Path, default=None)
     ap.add_argument("--modes", default="unallocated,raw")
     args = ap.parse_args()
 
-    carvex = args.carvex.resolve()
-    if not carvex.is_file():
-        print(f"SKIPPED golden (carvex binary missing: {carvex})")
+    lazare = args.lazare.resolve()
+    if not lazare.is_file():
+        print(f"SKIPPED golden (lazare binary missing: {lazare})")
         return 0
     images_dir = args.images_dir.resolve()
     cases = load_cases(images_dir)
@@ -148,13 +148,13 @@ def main() -> int:
         workdir = args.workdir.resolve()
         workdir.mkdir(parents=True, exist_ok=True)
     else:
-        temp = tempfile.TemporaryDirectory(prefix="carvex-golden-")
+        temp = tempfile.TemporaryDirectory(prefix="lazare-golden-")
         workdir = Path(temp.name)
 
     failures = 0
     for mode in modes:
         for case in cases:
-            ok, msg = run_case(carvex, case, mode, workdir)
+            ok, msg = run_case(lazare, case, mode, workdir)
             name = meta_path_stem(case)
             status = "PASS" if ok else "FAIL"
             print(f"{status} golden {mode:<11} {name:<24} {msg}")

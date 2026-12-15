@@ -2,11 +2,11 @@
 
 mod common;
 
-use carvex::image::{open_image_with_options, set_test_panic_in_open, InputFormat, OpenOptions};
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, set_test_panic_at_offset, ScanContext, ScanInput, ScanMode};
-use carvex::signatures::FileType;
 use common::{scan_options, MemSource, JPEG_1X1};
+use lazare::image::{open_image_with_options, set_test_panic_in_open, InputFormat, OpenOptions};
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, set_test_panic_at_offset, ScanContext, ScanInput, ScanMode};
+use lazare::signatures::FileType;
 use std::sync::{Arc, Mutex};
 
 #[test]

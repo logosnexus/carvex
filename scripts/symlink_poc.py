@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Pre-planted symlink at the predictable temp name (CWE-59 / CWE-377) -- H-58.
 
-usage: symlink_poc.py CARVEX IMAGE WORKDIR
+usage: symlink_poc.py LAZARE IMAGE WORKDIR
 
 The parent creates OUT/00001_png_<offset>.png.tmp<pid>-1 as a symlink to a
-victim file before the child runs carvex.  Before H-58, File::create followed
+victim file before the child runs lazare.  Before H-58, File::create followed
 the symlink, overwrote the victim with the PNG bytes and published the final
 output as a symlink.  After H-58 the temp name is unpredictable and opened with
 O_CREAT|O_EXCL, so the victim and the published file are untouched.
@@ -17,7 +17,7 @@ import sys
 
 
 def main() -> int:
-    carvex, image, work = sys.argv[1:4]
+    lazare, image, work = sys.argv[1:4]
     out = os.path.join(work, "symout")
     victim = os.path.join(work, "victim.txt")
     report = os.path.join(work, "sym.json")
@@ -33,9 +33,9 @@ def main() -> int:
         os.close(w)
         os.read(r, 1)  # wait until the symlink exists
         os.execv(
-            carvex,
+            lazare,
             [
-                carvex,
+                lazare,
                 "scan",
                 image,
                 "-o",

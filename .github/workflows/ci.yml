@@ -47,12 +47,12 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-          printf '#!/bin/sh\nexit 0\n' > /tmp/carvex
-          chmod +x /tmp/carvex
+          printf '#!/bin/sh\nexit 0\n' > /tmp/lazare
+          chmod +x /tmp/lazare
           python3 scripts/package_release.py --version "$version" \
             --target x86_64-unknown-linux-musl \
-            --binary /tmp/carvex --out /tmp/carvex-package --mtime 0
-          tar -tzf /tmp/carvex-package/carvex-"$version"-x86_64-unknown-linux-musl.tar.gz \
+            --binary /tmp/lazare --out /tmp/lazare-package --mtime 0
+          tar -tzf /tmp/lazare-package/lazare-"$version"-x86_64-unknown-linux-musl.tar.gz \
             | LC_ALL=C sort
 
   test:
@@ -63,7 +63,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CARVEX_REQUIRE_MKNTFS: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+      LAZARE_REQUIRE_MKNTFS: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -147,7 +147,7 @@ jobs:
     name: coverage (≥70%)
     runs-on: ubuntu-latest
     env:
-      CARVEX_REQUIRE_MKNTFS: "1"
+      LAZARE_REQUIRE_MKNTFS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -216,7 +216,7 @@ jobs:
     name: release gate (G0-G9)
     runs-on: ubuntu-latest
     env:
-      CARVEX_REQUIRE_MKNTFS: "1"
+      LAZARE_REQUIRE_MKNTFS: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -276,16 +276,16 @@ jobs:
         # Keep the workdir outside target/ so rust-cache cannot restore a
         # stale X05 fixture from an earlier commit.
         run: |
-          REPRO_ROOT="$RUNNER_TEMP/carvex-repro"
+          REPRO_ROOT="$RUNNER_TEMP/lazare-repro"
           rm -rf "$REPRO_ROOT"
           mkdir -p "$REPRO_ROOT/work"
           python3 scripts/make_smoke_image.py --out "$REPRO_ROOT/fixture"
       - name: Run X01-X24 controls
         id: repro
         run: |
-          REPRO_ROOT="$RUNNER_TEMP/carvex-repro"
+          REPRO_ROOT="$RUNNER_TEMP/lazare-repro"
           set -o pipefail
-          python3 scripts/review_repro.py --carvex target/release/carvex \
+          python3 scripts/review_repro.py --lazare target/release/lazare \
             --corpus bench/corpus --workdir "$REPRO_ROOT/work" \
             --assert --xfail scripts/repro_xfail.txt \
             --fat32-image "$REPRO_ROOT/fixture/smoke_fat32.img" 2>&1 | tee repro.log
@@ -339,7 +339,7 @@ jobs:
         run: python3 scripts/make_smoke_image.py --out target/ci-smoke
       - name: Execute musl binary
         run: |
-          BIN=target/x86_64-unknown-linux-musl/release/carvex
+          BIN=target/x86_64-unknown-linux-musl/release/lazare
           IMG=target/ci-smoke/smoke_fat32.img
           "$BIN" --version
           "$BIN" info "$IMG"
@@ -350,7 +350,7 @@ jobs:
           test -f target/musl-scan/report.json
       - name: Execute committed dist musl binary
         run: |
-          BIN=dist/carvex-linux-x86_64
+          BIN=dist/lazare-linux-x86_64
           chmod +x "$BIN"
           IMG=target/ci-smoke/smoke_fat32.img
           "$BIN" --version
@@ -377,11 +377,11 @@ jobs:
       - name: Execute the release exe
         shell: pwsh
         run: |
-          .\target\release\carvex.exe --version
-          .\target\release\carvex.exe info target\ci-smoke\smoke_fat32.img
+          .\target\release\lazare.exe --version
+          .\target\release\lazare.exe info target\ci-smoke\smoke_fat32.img
           if (Test-Path target\windows-scan) { Remove-Item -Recurse -Force target\windows-scan }
           New-Item -ItemType Directory -Path target\windows-scan | Out-Null
-          .\target\release\carvex.exe scan target\ci-smoke\smoke_fat32.img -o target\windows-scan `
+          .\target\release\lazare.exe scan target\ci-smoke\smoke_fat32.img -o target\windows-scan `
             --mode raw --no-fs --types jpeg --max-candidates 500 --quiet `
             --json-report target\windows-scan\report.json
           if (-not (Test-Path target\windows-scan\report.json)) {
@@ -390,11 +390,11 @@ jobs:
       - name: Execute committed dist Windows exe
         shell: pwsh
         run: |
-          .\dist\carvex-windows-x86_64.exe --version
-          .\dist\carvex-windows-x86_64.exe info target\ci-smoke\smoke_fat32.img
+          .\dist\lazare-windows-x86_64.exe --version
+          .\dist\lazare-windows-x86_64.exe info target\ci-smoke\smoke_fat32.img
           if (Test-Path target\windows-dist-scan) { Remove-Item -Recurse -Force target\windows-dist-scan }
           New-Item -ItemType Directory -Path target\windows-dist-scan | Out-Null
-          .\dist\carvex-windows-x86_64.exe scan target\ci-smoke\smoke_fat32.img -o target\windows-dist-scan `
+          .\dist\lazare-windows-x86_64.exe scan target\ci-smoke\smoke_fat32.img -o target\windows-dist-scan `
             --mode raw --no-fs --types jpeg --max-candidates 500 --quiet `
             --json-report target\windows-dist-scan\report.json
           if (-not (Test-Path target\windows-dist-scan\report.json)) {
@@ -402,8 +402,8 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: carvex-windows-ci
-          path: target/release/carvex.exe
+          name: lazare-windows-ci
+          path: target/release/lazare.exe
 
   sbom:
     name: SBOM

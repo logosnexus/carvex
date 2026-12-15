@@ -1,4 +1,4 @@
-# Terminal output (`carvex scan`)
+# Terminal output (`lazare scan`)
 
 All terminal output comes from `src/ui/`; the engine never prints (a clippy
 deny and a `scripts/gate.sh` step enforce it). Nothing here changes what is
@@ -100,7 +100,7 @@ backtraces:
 | `--no-color` | off | same as `--color never`, and wins over `--color` (all commands) |
 | `--no-banner` | off | omit the logo, tagline and disclaimer (also the way out if the automatic character-set choice is wrong for a console); also on `info` and `image` (D-138) |
 | `--json` | off | NDJSON on stdout: one object per finding, then a summary object |
-| `--log-file PATH` | off | append a plain-text copy (a `# CarveX v... log started ...` header, then configuration, log lines, findings, table, summary; no colour, banner or status line); an unwritable path is an error |
+| `--log-file PATH` | off | append a plain-text copy (a `# Lazare v... log started ...` header, then configuration, log lines, findings, table, summary; no colour, banner or status line); an unwritable path is an error |
 
 `--help` is grouped into **Input**, **Detection**, **Output**, **Display** and
 **Misc**, with a short usage line and examples; its text feeds the README flag
@@ -114,11 +114,11 @@ never gets the status line, and gets the banner and colour only with
 `--color always`. A `--log-file` inside the output directory counts as content
 for the "output directory is not empty" check.
 
-**`carvex info`** and **`carvex image`** show the same banner as `scan` on a
+**`lazare info`** and **`lazare image`** show the same banner as `scan` on a
 terminal (D-138; before, only `scan` had one) and take `--no-banner`. `info`
 keeps its data on stdout; the banner is on stderr.
 
-**`carvex image`** (D-132) uses the same layers: an `Imaging` status line
+**`lazare image`** (D-132) uses the same layers: an `Imaging` status line
 (bytes, rate, ETA and the unreadable sectors so far, in a terminal only),
 `[*]` log lines, a `Summary` block ending with `ending @ ...` and
 `warning[IMAGE_UNREADABLE_RANGES]` when ranges could not be read. Its `--json`
@@ -205,22 +205,22 @@ free-stream and metadata results included) and printed after the scan:
 **Window banner** (D-134, the design of `ui-artifacts.zip`): a frame cut like a
 carving window, from the JPEG start marker `FF D8 FF` at offset `0x0000A000` to
 the end marker `FF D9` at `0x0000D133`, around a six-row block-letter name. The
-frame is 58 columns and the wordmark 49, so it needs a terminal of 59 columns or
+frame is 58 columns and the wordmark 48, so it needs a terminal of 59 columns or
 more. Green is the wordmark and the two markers, gray the frame and the text
 rows, yellow the disclaimer, which is wrapped to the width rather than cut:
 
 ```text
 ┌── FF D8 FF ────────────────────────────── 0x0000A000 ──┐
 
-     ██████╗ █████╗ ██████╗ ██╗   ██╗███████╗██╗  ██╗
-    ██╔════╝██╔══██╗██╔══██╗██║   ██║██╔════╝╚██╗██╔╝
-    ██║     ███████║██████╔╝██║   ██║█████╗   ╚███╔╝
-    ██║     ██╔══██║██╔══██╗╚██╗ ██╔╝██╔══╝   ██╔██╗
-    ╚██████╗██║  ██║██║  ██║ ╚████╔╝ ███████╗██╔╝ ██╗
-     ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚══════╝╚═╝  ╚═╝
+    ██╗      █████╗ ███████╗ █████╗ ██████╗ ███████╗
+    ██║     ██╔══██╗╚══███╔╝██╔══██╗██╔══██╗██╔════╝
+    ██║     ███████║  ███╔╝ ███████║██████╔╝█████╗
+    ██║     ██╔══██║ ███╔╝  ██╔══██║██╔══██╗██╔══╝
+    ███████╗██║  ██║███████╗██║  ██║██║  ██║███████╗
+    ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         multi-format
+    Lazare, veni foras                    multi-format
     v0.1.0                            FAT/exFAT · NTFS
 ```
 
@@ -228,7 +228,7 @@ The design's last row said `FAT32 · NTFS`; since D-133 the filesystem
 detection also reads FAT12/16 and exFAT, so the banner says so. Since D-141 a
 scan with no `--types` covers every supported signature, so the format row
 says `multi-format` instead of listing three; the exact set appears under
-`Signatures` in the run configuration and in `carvex signatures`. Every
+`Signatures` in the run configuration and in `lazare signatures`. Every
 non-ASCII character is on a whitelist that a test enforces (box drawing, block
 elements, `·`), so no character of unknown width can slip into the frame.
 
@@ -242,7 +242,7 @@ only its title row:
 .:::..'......:..::.:..:.'..:::....:.:..':.::.....'::...::.
 ..:....:::.:'.:.:..:'::':....:.::.....::'.:::.:.'..''..:..
 :.':.  .-----------------------------------.  '..:::..::.:
-.:':.  |    C   A   R   V   E   X   //>    |  :::..:.:..:.
+.:':.  |    L   A   Z   A   R   E   //>    |  :::..:.:..:.
 :'.::  '-----------------------------------'  :::':.:::..:
 ':'..::.::::.:::::.:'.:...::.....::'..:::.:''':'.::::.:::.
 ```
@@ -258,7 +258,7 @@ cannot vouch for.
 
 ## Samples
 
-Both are real runs of `carvex scan demo.img -o rec --mode raw --no-fs` on the
+Both are real runs of `lazare scan demo.img -o rec --mode raw --no-fs` on the
 first 4 MiB of `bench/images/mixed_fat32.img`
 (`dd if=bench/images/mixed_fat32.img of=demo.img bs=1M count=4`), with the
 escape sequences removed. On a terminal the status line is drawn between the
@@ -270,15 +270,15 @@ On a UTF-8 terminal 100 columns wide:
 
 ┌── FF D8 FF ────────────────────────────── 0x0000A000 ──┐
 
-     ██████╗ █████╗ ██████╗ ██╗   ██╗███████╗██╗  ██╗
-    ██╔════╝██╔══██╗██╔══██╗██║   ██║██╔════╝╚██╗██╔╝
-    ██║     ███████║██████╔╝██║   ██║█████╗   ╚███╔╝
-    ██║     ██╔══██║██╔══██╗╚██╗ ██╔╝██╔══╝   ██╔██╗
-    ╚██████╗██║  ██║██║  ██║ ╚████╔╝ ███████╗██╔╝ ██╗
-     ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚══════╝╚═╝  ╚═╝
+    ██╗      █████╗ ███████╗ █████╗ ██████╗ ███████╗
+    ██║     ██╔══██╗╚══███╔╝██╔══██╗██╔══██╗██╔════╝
+    ██║     ███████║  ███╔╝ ███████║██████╔╝█████╗
+    ██║     ██╔══██║ ███╔╝  ██╔══██║██╔══██╗██╔══╝
+    ███████╗██║  ██║███████╗██║  ██║██║  ██║███████╗
+    ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
 └── 0x0000D133 ───────────────────────────────── FF D9 ──┘
-    carve · recover · restore         multi-format
+    Lazare, veni foras                    multi-format
     v0.1.0                            FAT/exFAT · NTFS
 
 
@@ -330,7 +330,7 @@ For authorized forensic and educational use only. Always work on a copy.
 
 The same run in a pipe (`2>&1 | cat`). A pipe shows no banner unless
 `--color always` asks for one, and then it is the ASCII banner. `--log-file`
-receives the same lines after a `# CarveX v... log started ...` header:
+receives the same lines after a `# Lazare v... log started ...` header:
 
 ```text
 -- Run configuration ---------------------------------------

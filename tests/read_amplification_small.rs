@@ -7,9 +7,9 @@
 
 mod common;
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, SyncMode};
-use carvex::signatures::FileType;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, SyncMode};
+use lazare::signatures::FileType;
 use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};

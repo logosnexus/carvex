@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn run(args: &[&str]) -> Output {

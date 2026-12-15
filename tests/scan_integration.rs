@@ -2,14 +2,14 @@
 
 mod common;
 
-use carvex::fs;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, AlignMode, ScanContext, ScanInput, ScanMode, ScanOptions};
-use carvex::signatures::{FileType, Status, Validation, ValidationMode};
 use common::{
     fat32_volume, fat32_volume_sectors_spc, mixed_raw_image, pdf_min, png_1x1, scan_options,
     MemSource, JPEG_1X1,
 };
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, AlignMode, ScanContext, ScanInput, ScanMode, ScanOptions};
+use lazare::signatures::{FileType, Status, Validation, ValidationMode};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
@@ -18,7 +18,7 @@ fn run(
     opts: ScanOptions,
     fs_info: Option<&fs::FsInfo>,
     name: &str,
-) -> (TempDir, carvex::scan::ScanReport) {
+) -> (TempDir, lazare::scan::ScanReport) {
     let src = MemSource::new(image);
     let dir = tempfile::tempdir().unwrap();
     let ctx = ScanContext {
@@ -68,7 +68,7 @@ fn raw_scan_carves_jpeg_png_and_pdf() {
         let path = dir.path().join(&file.path);
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len() as u64, file.size);
-        assert_eq!(carvex::util::sha256_hex(&bytes), file.sha256);
+        assert_eq!(lazare::util::sha256_hex(&bytes), file.sha256);
         assert!(file.path.starts_with(&format!("{:05}_", file.seq)));
         assert!(file.path.ends_with(file.file_type.ext()));
     }

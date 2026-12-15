@@ -32,7 +32,7 @@ mod unix {
         let out = dir.path().join("out");
         let report_path = dir.path().join("report.json");
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_carvex"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lazare"))
             .args([
                 "scan",
                 image.to_str().unwrap(),
@@ -52,7 +52,7 @@ mod unix {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn carvex");
+            .expect("spawn lazare");
 
         sleep(Duration::from_millis(100));
         signal(child.id(), "STOP");
@@ -61,12 +61,12 @@ mod unix {
 
         let deadline = Instant::now() + Duration::from_secs(30);
         let status = loop {
-            if let Some(status) = child.try_wait().expect("wait for carvex") {
+            if let Some(status) = child.try_wait().expect("wait for lazare") {
                 break status;
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
-                panic!("carvex did not exit after SIGCONT");
+                panic!("lazare did not exit after SIGCONT");
             }
             sleep(Duration::from_millis(20));
         };
@@ -114,7 +114,7 @@ mod unix {
         let out = dir.path().join("out");
         let report_path = dir.path().join("report.json");
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_carvex"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lazare"))
             .args([
                 "scan",
                 image.to_str().unwrap(),
@@ -134,16 +134,16 @@ mod unix {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn carvex");
+            .expect("spawn lazare");
 
         let deadline = Instant::now() + Duration::from_secs(120);
         let status = loop {
-            if let Some(status) = child.try_wait().expect("wait for carvex") {
+            if let Some(status) = child.try_wait().expect("wait for lazare") {
                 break status;
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
-                panic!("carvex did not honour the time budget");
+                panic!("lazare did not honour the time budget");
             }
             sleep(Duration::from_millis(20));
         };

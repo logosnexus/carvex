@@ -62,6 +62,14 @@ Version numbers in this file, in `BENCHMARK_PROTOCOL.md`, `REPORT.md`,
 name builds from before the reset. They are kept as written because the
 digests in `bench/results/EVIDENCE.md` cover them.
 
+Later the same day the tool was renamed from CarveX to Lazare, at the
+repository owner's request. The first `v0.1.0` release, published under the
+name CarveX, was withdrawn and its tag deleted so that 0.1.0 could be released
+again as Lazare. The withdrawn tag was tag object
+`b8bb8912a9feaee063ef23587f3687cc8559a717` on commit
+`867eb084fa4c99de233262a4b220a9b30ae3032f`, which stays in the history of
+`main`. Records in this file that name CarveX were produced before the rename.
+
 ## 2. Local gate
 
 Command: `scripts/gate.sh`

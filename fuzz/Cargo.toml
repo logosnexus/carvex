@@ -1,5 +1,5 @@
 [package]
-name = "carvex-fuzz"
+name = "lazare-fuzz"
 version = "0.0.0"
 edition = "2021"
 publish = false
@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-carvex = { path = ".." }
+lazare = { path = ".." }
 tempfile = "3"
 
 [[bin]]

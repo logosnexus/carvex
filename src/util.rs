@@ -74,7 +74,7 @@ fn random_u64() -> u64 {
 /// `umask 002` of Debian, Ubuntu, Kali and Fedora every directory a run created
 /// was `0775` and tripped its own `OUTPUT_DIR_INSECURE` warning. A umask can
 /// still narrow the mode (`077` gives `0700`); it can no longer leave a
-/// directory that carvex created group-writable. An existing directory is left
+/// directory that lazare created group-writable. An existing directory is left
 /// as it is.
 pub fn create_output_dir_all(path: &Path) -> io::Result<()> {
     #[cfg(unix)]

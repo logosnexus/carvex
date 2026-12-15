@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Create a deterministic CarveX release archive for one target.
+"""Create a deterministic Lazare release archive for one target.
 
-The archive root contains the binary named ``carvex`` (``carvex.exe`` on
+The archive root contains the binary named ``lazare`` (``lazare.exe`` on
 Windows), README.md, LICENSE and CHANGELOG.md when present.  Tar entries and
 ZIP metadata use a caller-supplied mtime so rebuilding the same tag produces
 identical bytes.
@@ -35,7 +35,7 @@ def _read(path: Path) -> bytes:
 def _entries(binary: Path, target: str) -> list[tuple[str, int, bytes]]:
     if not binary.is_file():
         raise SystemExit(f"binary not found: {binary}")
-    bin_name = "carvex.exe" if "windows" in target else "carvex"
+    bin_name = "lazare.exe" if "windows" in target else "lazare"
     entries: list[tuple[str, int, bytes]] = [(bin_name, 0o755, _read(binary))]
     for name in ("README.md", "LICENSE", "CHANGELOG.md"):
         path = ROOT / name
@@ -101,7 +101,7 @@ def main() -> int:
 
     suffix = ".zip" if "windows" in args.target else ".tar.gz"
     args.out.mkdir(parents=True, exist_ok=True)
-    archive = args.out / f"carvex-{version}-{args.target}{suffix}"
+    archive = args.out / f"lazare-{version}-{args.target}{suffix}"
     entries = _entries(args.binary, args.target)
 
     if suffix == ".zip":

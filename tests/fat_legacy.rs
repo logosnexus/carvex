@@ -4,8 +4,8 @@
 
 mod common;
 
-use carvex::fs::{self, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use common::{fat32_volume_sectors, jpeg_with_cluster_split, png_with_cluster_split, MemSource};
+use lazare::fs::{self, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs as stdfs;
@@ -229,14 +229,14 @@ impl Volume {
     }
 }
 
-fn detect(image: &[u8]) -> carvex::fs::FsInfo {
+fn detect(image: &[u8]) -> lazare::fs::FsInfo {
     let source = MemSource::new(image.to_vec());
     fs::probe(&source, 0, image.len() as u64, None, None)
         .expect("probe")
         .expect("detected")
 }
 
-fn deleted(image: &[u8]) -> Vec<carvex::fs::DeletedEntry> {
+fn deleted(image: &[u8]) -> Vec<lazare::fs::DeletedEntry> {
     let source = MemSource::new(image.to_vec());
     let info = detect(image);
     let ctx = VolumeCtx {
@@ -253,7 +253,7 @@ fn deleted(image: &[u8]) -> Vec<carvex::fs::DeletedEntry> {
         .entries
 }
 
-fn read_back(image: &[u8], entry: &carvex::fs::DeletedEntry) -> Vec<u8> {
+fn read_back(image: &[u8], entry: &lazare::fs::DeletedEntry) -> Vec<u8> {
     entry
         .pieces
         .iter()
@@ -434,7 +434,7 @@ fn hostile_bpbs_are_rejected_not_trusted() {
 }
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_carvex"))
+    Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(args)
         .output()
         .unwrap()

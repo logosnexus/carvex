@@ -108,7 +108,7 @@ impl Renderer {
         if self.log.is_some() {
             let now = crate::util::unix_timestamp();
             self.log_buf.push_str(&format!(
-                "# CarveX v{} log started {}\n",
+                "# Lazare v{} log started {}\n",
                 env!("CARGO_PKG_VERSION"),
                 term::date_time(now)
             ));

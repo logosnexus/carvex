@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Throughput/identity benchmark for CarveX on one image (H-46, C.7).
+"""Throughput/identity benchmark for Lazare on one image (H-46, C.7).
 
-usage: bench_o.py --carvex BIN --image IMG [--reps N] [--label L] [--out JSON]
+usage: bench_o.py --lazare BIN --image IMG [--reps N] [--label L] [--out JSON]
                   [--expect-sha256 HEX] [--cold] [--workdir DIR] -- <scan args>
 
 Measures wall time, user+sys CPU (RUSAGE_CHILDREN), peak VmHWM (polled from
@@ -117,7 +117,7 @@ def peak_rss_kib(pid: int) -> int:
     return 0
 
 
-def one(carvex, image, args, workdir, cold):
+def one(lazare, image, args, workdir, cold):
     out = os.path.join(workdir, "out")
     shutil.rmtree(out, ignore_errors=True)
     rep = os.path.join(workdir, "rep.json")
@@ -127,7 +127,7 @@ def one(carvex, image, args, workdir, cold):
         pass
     if cold:
         fadvise(image)
-    cmd = [carvex, "scan", image, "-o", out, "--quiet", "--json-report", rep]
+    cmd = [lazare, "scan", image, "-o", out, "--quiet", "--json-report", rep]
     cmd += args
     t0 = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -143,7 +143,7 @@ def one(carvex, image, args, workdir, cold):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--carvex", required=True)
+    ap.add_argument("--lazare", required=True)
     ap.add_argument("--image", required=True)
     ap.add_argument("--expect-sha256", default=None)
     ap.add_argument("--reps", type=int, default=3)
@@ -167,7 +167,7 @@ def main() -> int:
         )
         return 1
 
-    workdir = a.workdir or tempfile.mkdtemp(prefix="carvex-bench-")
+    workdir = a.workdir or tempfile.mkdtemp(prefix="lazare-bench-")
     os.makedirs(workdir, exist_ok=True)
     workdir_fs = fs_type(workdir)
     print(f"workdir_fs={workdir_fs}", file=sys.stderr)
@@ -188,7 +188,7 @@ def main() -> int:
         for _ in range(a.reps):
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             wall, peak, rc, err, out, rep = one(
-                a.carvex, a.image, args, workdir, a.cold
+                a.lazare, a.image, args, workdir, a.cold
             )
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             cpu = (after.ru_utime - before.ru_utime) + (
@@ -219,7 +219,7 @@ def main() -> int:
         logical = last.get("bytes_scanned") or image_bytes
         result = {
             "label": a.label,
-            "carvex": os.path.abspath(a.carvex),
+            "lazare": os.path.abspath(a.lazare),
             "image": os.path.abspath(a.image),
             "image_sha256": image_sha,
             "image_bytes": image_bytes,

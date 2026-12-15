@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """H-31 prototype: PDF xref-guided bifragment join (design evidence only).
 
-usage: h31_pdf_xref.py CARVEX CORPUS WORKDIR [N=100]
+usage: h31_pdf_xref.py LAZARE CORPUS WORKDIR [N=100]
 
 This script does NOT change production source.  It builds synthetic FAT32-like
 two-fragment PDF layouts from the frozen corpus, uses surviving classic xref
@@ -25,7 +25,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 100
 CL = 4096
 MAX_GAP = 8
@@ -150,7 +150,7 @@ commit = subprocess.check_output(
 manifest = os.path.join(CORPUS, 'manifest.json')
 print('H-31 PDF xref prototype (design evidence; no production source changed)')
 print('commit: ' + commit)
-print('binary (not used by prototype): {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary (not used by prototype): {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('qpdf: ' + subprocess.check_output(['qpdf', '--version'], text=True).splitlines()[0])
 print('seed: {}, cluster: {}, max gap: {} clusters, N={} per gap kind'.format(SEED, CL, MAX_GAP, N))

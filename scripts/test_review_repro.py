@@ -23,11 +23,11 @@ import review_repro
 
 class ReviewReproRunnerTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="carvex-review-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="lazare-review-test-")
         self.root = Path(self.temp.name)
-        self.carvex = self.root / "carvex"
-        self.carvex.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        self.carvex.chmod(0o755)
+        self.lazare = self.root / "lazare"
+        self.lazare.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.lazare.chmod(0o755)
         self.corpus = self.root / "corpus"
         self.corpus.mkdir()
 
@@ -40,8 +40,8 @@ class ReviewReproRunnerTest(unittest.TestCase):
         review_repro.CASES = cases
         sys.argv = [
             "review_repro.py",
-            "--carvex",
-            str(self.carvex),
+            "--lazare",
+            str(self.lazare),
             "--corpus",
             str(self.corpus),
             "--assert",
@@ -65,7 +65,7 @@ class ReviewReproRunnerTest(unittest.TestCase):
         path = f"{tools}{os.pathsep}{os.environ.get('PATH', '')}"
         with mock.patch.dict(os.environ, {"PATH": path}):
             error = review_repro.case_x17(
-                self.carvex, self.root, self.corpus, None
+                self.lazare, self.root, self.corpus, None
             )
         self.assertEqual(error, "", "an available tool must not fail the scenario")
 

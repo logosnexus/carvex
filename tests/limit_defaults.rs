@@ -6,7 +6,7 @@ mod common;
 use std::process::Command;
 
 fn scan_help() -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(["scan", "--help"])
         .output()
         .unwrap();
@@ -19,11 +19,11 @@ fn limit_defaults_match_the_library_constants() {
     let help = scan_help();
     let validator = format!(
         "[default: {}]",
-        carvex::signatures::DEFAULT_MAX_VALIDATOR_MEMORY
+        lazare::signatures::DEFAULT_MAX_VALIDATOR_MEMORY
     );
     let work = format!(
         "[default: {}]",
-        carvex::scan::DEFAULT_MAX_WORK_PER_CANDIDATE
+        lazare::scan::DEFAULT_MAX_WORK_PER_CANDIDATE
     );
     assert!(
         help.contains(&validator),

@@ -6,10 +6,10 @@
 
 mod common;
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, SyncMode};
-use carvex::signatures::FileType;
 use common::{scan_options, MemSource, JPEG_1X1};
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, SyncMode};
+use lazare::signatures::FileType;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -42,7 +42,7 @@ fn run_in_dir(
     opts: &ScanOptions,
     dir: TempDir,
     name: &str,
-) -> (TempDir, carvex::scan::ScanReport) {
+) -> (TempDir, lazare::scan::ScanReport) {
     let src = MemSource::new(image);
     let ctx = ScanContext {
         argv: vec![name.to_string()],
@@ -65,7 +65,7 @@ fn run_in_dir(
     (dir, report)
 }
 
-fn run(image: Vec<u8>, opts: &ScanOptions, name: &str) -> (TempDir, carvex::scan::ScanReport) {
+fn run(image: Vec<u8>, opts: &ScanOptions, name: &str) -> (TempDir, lazare::scan::ScanReport) {
     run_in_dir(image, opts, tempfile::tempdir().unwrap(), name)
 }
 
@@ -323,7 +323,7 @@ mod interrupted {
         drop(file);
         let out = dir.path().join("out");
         let report_path = dir.path().join("report.json");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_carvex"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lazare"))
             .args([
                 "scan",
                 image.to_str().unwrap(),
@@ -343,7 +343,7 @@ mod interrupted {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn carvex");
+            .expect("spawn lazare");
 
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut saw_output = false;
@@ -360,11 +360,11 @@ mod interrupted {
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
-                panic!("carvex produced no output before the deadline");
+                panic!("lazare produced no output before the deadline");
             }
             sleep(Duration::from_millis(2));
         }
-        assert!(saw_output, "carvex exited before writing any output");
+        assert!(saw_output, "lazare exited before writing any output");
         if child.try_wait().unwrap().is_none() {
             signal(child.id(), "INT");
         }
@@ -419,7 +419,7 @@ mod strace_order {
                 log.to_str().unwrap(),
                 "-e",
                 "trace=openat,fsync,syncfs,rename",
-                env!("CARGO_BIN_EXE_carvex"),
+                env!("CARGO_BIN_EXE_lazare"),
                 "scan",
                 image.to_str().unwrap(),
                 "-o",
@@ -674,7 +674,7 @@ fn group_writable_output_directory_warns() {
     drop(out);
 }
 
-/// D-121: a directory carvex creates is `0755` at most whatever the umask, so
+/// D-121: a directory lazare creates is `0755` at most whatever the umask, so
 /// a default run under the user-private-group `umask 002` (Debian, Ubuntu,
 /// Kali, Fedora) neither leaves group-writable directories nor warns about its
 /// own. The umask is set by a shell around the child: it is process-global and
@@ -699,7 +699,7 @@ mod created_output_directory {
         let status = Command::new("sh")
             .arg("-c")
             .arg(format!("umask {umask} && exec \"$0\" \"$@\""))
-            .arg(env!("CARGO_BIN_EXE_carvex"))
+            .arg(env!("CARGO_BIN_EXE_lazare"))
             .args([
                 "scan",
                 image.to_str().unwrap(),
@@ -726,7 +726,7 @@ mod created_output_directory {
             .expect("spawn sh");
         assert!(
             matches!(status.code(), Some(0 | 3)),
-            "carvex failed under umask {umask}: {status:?}"
+            "lazare failed under umask {umask}: {status:?}"
         );
         let report: serde_json::Value =
             serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
@@ -783,7 +783,7 @@ mod write_failure {
         extra: &[&str],
         envs: &[(&str, &str)],
     ) -> std::process::Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_carvex"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazare"));
         cmd.args([
             "scan",
             image.to_str().unwrap(),
@@ -847,8 +847,8 @@ mod write_failure {
             &report,
             &[],
             &[
-                ("CARVEX_TEST_WRITE_FAIL_FILE", &names[3]),
-                ("CARVEX_TEST_WRITE_FAIL_AFTER", "512"),
+                ("LAZARE_TEST_WRITE_FAIL_FILE", &names[3]),
+                ("LAZARE_TEST_WRITE_FAIL_AFTER", "512"),
             ],
         );
         assert_eq!(
@@ -949,19 +949,19 @@ mod double_sigint {
             if Instant::now() >= deadline {
                 signal_group(child.id(), "KILL");
                 let _ = child.wait();
-                panic!("carvex did not exit after two SIGINTs");
+                panic!("lazare did not exit after two SIGINTs");
             }
             sleep(Duration::from_millis(20));
         }
     }
 
-    /// The pid of the traced carvex among the children of `parent` (strace).
+    /// The pid of the traced lazare among the children of `parent` (strace).
     /// strace forks short-lived helper processes while it starts, and the
     /// tracee is still a copy of strace until its `exec`, so the first child
-    /// is not necessarily carvex: choose the child whose executable is.
+    /// is not necessarily lazare: choose the child whose executable is.
     fn child_pid(parent: u32) -> Option<u32> {
         let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).ok()?;
-        let carvex = Path::new(env!("CARGO_BIN_EXE_carvex"))
+        let lazare = Path::new(env!("CARGO_BIN_EXE_lazare"))
             .file_name()?
             .to_owned();
         children
@@ -971,7 +971,7 @@ mod double_sigint {
                 fs::read_link(format!("/proc/{pid}/exe"))
                     .ok()
                     .and_then(|exe| exe.file_name().map(std::ffi::OsStr::to_owned))
-                    .is_some_and(|name| name == carvex)
+                    .is_some_and(|name| name == lazare)
             })
     }
 
@@ -980,7 +980,7 @@ mod double_sigint {
     /// status used to follow a single `forced()` sample taken right after the
     /// scan, so these two signals gave 0. `strace` holds the report's rename
     /// (the fourth: the three outputs come first) so that the signals land in
-    /// that window deterministically; they go to carvex only, not to strace.
+    /// that window deterministically; they go to lazare only, not to strace.
     #[test]
     fn second_sigint_while_the_report_is_written_exits_130() {
         if !strace_available() {
@@ -1001,7 +1001,7 @@ mod double_sigint {
             "trace=rename",
             "-e",
             "inject=rename:delay_enter=3000000:when=4+",
-            env!("CARGO_BIN_EXE_carvex"),
+            env!("CARGO_BIN_EXE_lazare"),
             "scan",
             image.to_str().unwrap(),
             "-o",
@@ -1023,14 +1023,14 @@ mod double_sigint {
         ]);
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
         cmd.process_group(0);
-        let mut child = cmd.spawn().expect("spawn carvex under strace");
+        let mut child = cmd.spawn().expect("spawn lazare under strace");
         let strace_pid = child.id();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let carvex_pid = loop {
+        let lazare_pid = loop {
             if let Some(pid) = child_pid(strace_pid) {
                 break pid;
             }
-            assert!(Instant::now() < deadline, "strace never started carvex");
+            assert!(Instant::now() < deadline, "strace never started lazare");
             sleep(Duration::from_millis(10));
         };
         // The scan of this tiny image ends within ~100 ms; from then on the
@@ -1038,10 +1038,10 @@ mod double_sigint {
         sleep(Duration::from_millis(1_000));
         for _ in 0..2 {
             let status = Command::new("kill")
-                .args(["-s", "INT", &carvex_pid.to_string()])
+                .args(["-s", "INT", &lazare_pid.to_string()])
                 .status()
                 .expect("run kill");
-            assert!(status.success(), "carvex was gone before the second SIGINT");
+            assert!(status.success(), "lazare was gone before the second SIGINT");
             sleep(Duration::from_millis(300));
         }
         let status = wait_with_deadline(&mut child, Duration::from_secs(30));
@@ -1079,7 +1079,7 @@ mod double_sigint {
             "trace=fsync,syncfs",
             "-e",
             "inject=syncfs:delay_enter=2000000",
-            env!("CARGO_BIN_EXE_carvex"),
+            env!("CARGO_BIN_EXE_lazare"),
             "scan",
             image.to_str().unwrap(),
             "-o",
@@ -1099,7 +1099,7 @@ mod double_sigint {
         ]);
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
         cmd.process_group(0);
-        let mut child = cmd.spawn().expect("spawn carvex under strace");
+        let mut child = cmd.spawn().expect("spawn lazare under strace");
         sleep(Duration::from_millis(800));
         signal_group(child.id(), "INT");
         sleep(Duration::from_millis(250));

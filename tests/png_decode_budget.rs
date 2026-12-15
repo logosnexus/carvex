@@ -8,13 +8,13 @@
 
 mod common;
 
-use carvex::signatures::{
-    validate_deep, validate_deep_with_limits, Analysis, FileType, Validation, ValidationLimits,
-    DEFAULT_MAX_PNG_DECODE_BYTES,
-};
 use common::chunk;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lazare::signatures::{
+    validate_deep, validate_deep_with_limits, Analysis, FileType, Validation, ValidationLimits,
+    DEFAULT_MAX_PNG_DECODE_BYTES,
+};
 use std::fs;
 use std::io::Write;
 

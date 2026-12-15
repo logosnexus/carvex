@@ -51,7 +51,7 @@ mod linux {
     fn the_third_sigint_exits_130_while_the_first_two_do_not() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_carvex"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lazare"))
             .args([
                 "scan",
                 "-",
@@ -66,7 +66,7 @@ mod linux {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn carvex");
+            .expect("spawn lazare");
         let pid = child.id();
         // Keep the write end open and silent so the spool read never returns.
         let stdin = child.stdin.take();
@@ -77,7 +77,7 @@ mod linux {
         while !sigint_handler_installed(pid) {
             assert!(
                 Instant::now() < deadline,
-                "carvex never installed its SIGINT handler"
+                "lazare never installed its SIGINT handler"
             );
             sleep(Duration::from_millis(20));
         }

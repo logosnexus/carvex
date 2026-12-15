@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """E1 — a deleted file fragmented around another cluster run ("island"); harness item H-27 / H-30.
-usage: e1_islands.py CARVEX CORPUS WORKDIR [N=40]
+usage: e1_islands.py LAZARE CORPUS WORKDIR [N=40]
 Per trial: one corpus JPEG/PNG (>= 12 clusters) is deleted from a FAT32 image; its clusters are split at a random
 cluster boundary and an island of 1..8 clusters sits in between.
   live : the island is a LIVE file (allocated, random bytes)           -> the free-space stream can skip it
@@ -11,7 +11,7 @@ import glob, hashlib, json, math, os, random, shutil, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fat32_img import build_fat32, free_stream
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 40
 CL = 4096
 os.makedirs(W, exist_ok=True)
@@ -23,7 +23,7 @@ def carve(img, tag, extra):
     shutil.rmtree(out, ignore_errors=True)
     if os.path.exists(rep):
         os.remove(rep)
-    subprocess.run([CARVEX, 'scan', img, '-o', out, '--quiet', '--json-report', rep, '--validate', 'decode'] + extra,
+    subprocess.run([LAZARE, 'scan', img, '-o', out, '--quiet', '--json-report', rep, '--validate', 'decode'] + extra,
                    capture_output=True, timeout=300)
     return json.load(open(rep))['files'] if os.path.exists(rep) else []
 

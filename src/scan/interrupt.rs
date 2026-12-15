@@ -111,11 +111,11 @@ pub(crate) fn signal_notice(signals: u8) -> Option<&'static str> {
     match signals {
         0 | 1 => None,
         2 => Some(
-            "carvex: second interrupt: finishing the current output batch and writing the \
+            "lazare: second interrupt: finishing the current output batch and writing the \
              report; interrupt once more to exit at once (temporary files may remain)",
         ),
         _ => Some(
-            "carvex: third interrupt: exiting now without a report; '*.tmp*' files may remain \
+            "lazare: third interrupt: exiting now without a report; '*.tmp*' files may remain \
              in the output directory",
         ),
     }

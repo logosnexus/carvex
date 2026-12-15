@@ -1,37 +1,37 @@
-//! Build script that records the Git commit for CarveX reports.
+//! Build script that records the Git commit for Lazare reports.
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/heads");
-    println!("cargo:rerun-if-env-changed=CARVEX_REQUIRE_MKNTFS");
+    println!("cargo:rerun-if-env-changed=LAZARE_REQUIRE_MKNTFS");
     println!("cargo:rerun-if-changed=Cargo.lock");
-    println!("cargo:rustc-check-cfg=cfg(carvex_has_mkntfs)");
+    println!("cargo:rustc-check-cfg=cfg(lazare_has_mkntfs)");
 
     // H-29: the five mkntfs-dependent integration tests are visible SKIPs by
     // default. CI opts in (and installs ntfs-3g) so a missing tool is a hard
     // failure there instead of a silent pass.
     if require_mkntfs() {
-        println!("cargo:rustc-cfg=carvex_has_mkntfs");
+        println!("cargo:rustc-cfg=lazare_has_mkntfs");
     }
 
     let commit = env_commit()
         .or_else(git_commit)
         .unwrap_or_else(|| "unknown".into());
-    println!("cargo:rustc-env=CARVEX_GIT_COMMIT={commit}");
-    println!("cargo:rustc-env=CARVEX_RUSTC={}", rustc_version());
+    println!("cargo:rustc-env=LAZARE_GIT_COMMIT={commit}");
+    println!("cargo:rustc-env=LAZARE_RUSTC={}", rustc_version());
     println!(
-        "cargo:rustc-env=CARVEX_FLATE2_VERSION={}",
+        "cargo:rustc-env=LAZARE_FLATE2_VERSION={}",
         lock_version("flate2").unwrap_or_else(|| "unknown".into())
     );
     println!(
-        "cargo:rustc-env=CARVEX_MINIZ_OXIDE_VERSION={}",
+        "cargo:rustc-env=LAZARE_MINIZ_OXIDE_VERSION={}",
         lock_version("miniz_oxide").unwrap_or_else(|| "unknown".into())
     );
 }
 
 fn require_mkntfs() -> bool {
-    let required = std::env::var("CARVEX_REQUIRE_MKNTFS").as_deref() == Ok("1");
+    let required = std::env::var("LAZARE_REQUIRE_MKNTFS").as_deref() == Ok("1");
     let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
     required && linux
 }
@@ -73,7 +73,7 @@ fn lock_version(package: &str) -> Option<String> {
 }
 
 fn env_commit() -> Option<String> {
-    let v = std::env::var("CARVEX_GIT_COMMIT").ok()?;
+    let v = std::env::var("LAZARE_GIT_COMMIT").ok()?;
     let trimmed = v.trim();
     if trimmed.is_empty() {
         None

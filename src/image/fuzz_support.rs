@@ -710,7 +710,7 @@ mod tests {
         #[test]
         fn e01_builder_is_bounded_and_parses(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
             let files = e01_fuzz(&data);
-            let dir = write_temp_files(&files, "carvex-e01-test").unwrap();
+            let dir = write_temp_files(&files, "lazare-e01-test").unwrap();
             let path = primary_path(dir.path(), &files);
             let image = E01Image::open_with(&path, OnReadError::ZeroFill, regions()).unwrap();
             prop_assert!(image.len() <= MAX_FUZZ_PAYLOAD as u64 + 512);
@@ -720,7 +720,7 @@ mod tests {
         #[test]
         fn vhd_builders_are_bounded_and_parse(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
             let files = vhd_fuzz(&data);
-            let dir = write_temp_files(&files, "carvex-vhd-test").unwrap();
+            let dir = write_temp_files(&files, "lazare-vhd-test").unwrap();
             let path = primary_path(dir.path(), &files);
             let image = VhdImage::open(&path).unwrap();
             prop_assert!(image.len() <= MAX_VHD_PAYLOAD as u64 * 3);
@@ -730,7 +730,7 @@ mod tests {
         #[test]
         fn vmdk_builders_are_bounded_and_parse(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
             let files = vmdk_fuzz(&data);
-            let dir = write_temp_files(&files, "carvex-vmdk-test").unwrap();
+            let dir = write_temp_files(&files, "lazare-vmdk-test").unwrap();
             let path = primary_path(dir.path(), &files);
             let image = VmdkImage::open(&path).unwrap();
             prop_assert!(image.len() <= MAX_FUZZ_PAYLOAD as u64 + 512);
@@ -740,7 +740,7 @@ mod tests {
         #[test]
         fn split_names_stay_inside_the_temp_directory(data in proptest::collection::vec(any::<u8>(), 0..512)) {
             let files = split_names_fuzz(&data);
-            let dir = write_temp_files(&files, "carvex-split-test").unwrap();
+            let dir = write_temp_files(&files, "lazare-split-test").unwrap();
             for (name, _) in &files.files {
                 prop_assert_eq!(Path::new(name).file_name().and_then(|n| n.to_str()), Some(name.as_str()));
             }
@@ -755,7 +755,7 @@ mod tests {
         #[test]
         fn open_image_dispatch_never_panics(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
             let files = open_image_fuzz(&data);
-            let dir = write_temp_files(&files, "carvex-open-test").unwrap();
+            let dir = write_temp_files(&files, "lazare-open-test").unwrap();
             let path = primary_path(dir.path(), &files);
             if let Ok(opened) = open_image_with_options(&path, InputFormat::Auto, &open_opts()) {
                 exercise_source(opened.source.as_ref(), &data);

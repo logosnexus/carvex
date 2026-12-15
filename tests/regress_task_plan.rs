@@ -5,9 +5,9 @@
 //! be checked; the fixed implementation streams bounded batches and lets the
 //! wall-clock safety net stop the run with a partial report.
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions};
-use carvex::signatures::FileType;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions};
+use lazare::signatures::FileType;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

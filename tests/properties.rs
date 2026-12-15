@@ -5,14 +5,14 @@
 
 mod common;
 
-use carvex::fs;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode};
-use carvex::signatures::{
+use common::{pdf_min, png_1x1, scan_options, MemSource, JPEG_1X1};
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
+use lazare::signatures::{
     jpeg, pdf, png, FileType, PdfEofMode, Status, Validation, ValidationLimits,
 };
-use carvex::util::{complement_extents, merge_extents, Extent};
-use common::{pdf_min, png_1x1, scan_options, MemSource, JPEG_1X1};
+use lazare::util::{complement_extents, merge_extents, Extent};
 use proptest::prelude::*;
 use std::sync::{Arc, Mutex};
 
@@ -134,7 +134,7 @@ proptest! {
         let src = MemSource::new(vec![0xAB; 4096]);
         if offset <= src.len() {
             let mut buf = vec![0u8; len];
-            let _ = carvex::io::read_exact_at(&src, &mut buf, offset);
+            let _ = lazare::io::read_exact_at(&src, &mut buf, offset);
         }
     }
 
@@ -204,7 +204,7 @@ proptest! {
     ) {
         let limits = ValidationLimits::new(64);
         let need = png::analyze_with_limits(&data, true, limits);
-        if let carvex::signatures::Need::Analyzed(analysis) = need {
+        if let lazare::signatures::Need::Analyzed(analysis) = need {
             prop_assert!(analysis.end <= data.len());
             prop_assert!(analysis.validated_prefix <= analysis.end as u64);
         }

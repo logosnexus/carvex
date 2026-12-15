@@ -26,7 +26,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 /// `format` value of every session file.
-pub const SESSION_FORMAT: &str = "carvex-session";
+pub const SESSION_FORMAT: &str = "lazare-session";
 /// Layout version of the session file.
 pub const SESSION_VERSION: u32 = 1;
 /// Largest session file that is read.
@@ -280,7 +280,7 @@ pub fn load(
         path.display()
     );
     let session: Session = serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES)))
-        .with_context(|| format!("'{}' is not a CarveX session", path.display()))?;
+        .with_context(|| format!("'{}' is not a Lazare session", path.display()))?;
     let refuse = |reason: String| -> anyhow::Error {
         anyhow::anyhow!("cannot resume from '{}': {reason}", path.display())
     };
@@ -292,7 +292,7 @@ pub fn load(
     }
     if session.tool_version != env!("CARGO_PKG_VERSION") {
         return Err(refuse(format!(
-            "it was written by CarveX {}, this is {} (discovery rules may differ)",
+            "it was written by Lazare {}, this is {} (discovery rules may differ)",
             session.tool_version,
             env!("CARGO_PKG_VERSION")
         )));
@@ -576,7 +576,7 @@ mod tests {
         assert!(edit("\"jpeg\"", "\"gif\"").is_err(), "unknown type");
         assert!(edit("\"version\":1", "\"version\":2").is_err());
         assert!(edit(env!("CARGO_PKG_VERSION"), "0.0.0").is_err());
-        assert!(edit("carvex-session", "other").is_err());
+        assert!(edit("lazare-session", "other").is_err());
         let garbage = dir.path().join("garbage.json");
         std::fs::write(&garbage, b"{\"format\": 1").unwrap();
         assert!(load(&garbage, &image(), len(), &ok).is_err());

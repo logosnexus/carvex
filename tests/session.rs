@@ -4,10 +4,10 @@
 
 mod common;
 
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use carvex::session::SessionSpec;
-use carvex::signatures::FileType;
 use common::{png_1x1, scan_options, MemSource, JPEG_1X1};
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::session::SessionSpec;
+use lazare::signatures::FileType;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -36,7 +36,7 @@ fn run(
     out: &Path,
     types: Vec<FileType>,
     session: SessionSpec,
-    tweak: impl FnOnce(&mut carvex::scan::ScanOptions),
+    tweak: impl FnOnce(&mut lazare::scan::ScanOptions),
 ) -> anyhow::Result<ScanReport> {
     let source = MemSource::new(image.to_vec());
     let mut opts = scan_options(types, ScanMode::Raw);
@@ -154,7 +154,7 @@ fn a_resume_with_other_second_stage_settings_equals_a_fresh_scan_with_them() {
     );
     // Dropping everything smaller than the larger fixture removes one type.
     let larger = png_len.max(jpeg_len);
-    type Tweak = Box<dyn Fn(&mut carvex::scan::ScanOptions)>;
+    type Tweak = Box<dyn Fn(&mut lazare::scan::ScanOptions)>;
     let variants: Vec<(&str, Tweak)> = vec![
         ("default", Box::new(|_| {})),
         (
@@ -251,7 +251,7 @@ fn a_session_that_stopped_at_the_candidate_limit_reproduces_that_limit() {
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("card.session");
     let image = image();
-    let limited = |o: &mut carvex::scan::ScanOptions| o.max_candidates = 3;
+    let limited = |o: &mut lazare::scan::ScanOptions| o.max_candidates = 3;
     let fresh = run(
         &image,
         &dir.path().join("fresh"),
@@ -353,7 +353,7 @@ fn a_session_for_another_image_or_other_discovery_settings_is_refused() {
         |_| {},
     )
     .unwrap();
-    let refused = |image: &[u8], name: &str, tweak: &dyn Fn(&mut carvex::scan::ScanOptions)| {
+    let refused = |image: &[u8], name: &str, tweak: &dyn Fn(&mut lazare::scan::ScanOptions)| {
         let error = run(
             image,
             &dir.path().join(name),
@@ -374,7 +374,7 @@ fn a_session_for_another_image_or_other_discovery_settings_is_refused() {
     // Another chunk size or alignment changes which headers are found.
     assert!(refused(&image, "chunk", &|o| o.chunk_size = 256 * 1024).contains("chunk"));
     assert!(refused(&image, "align", &|o| o.align =
-        carvex::scan::AlignMode::Sector)
+        lazare::scan::AlignMode::Sector)
     .contains("alignment"));
     // A session is not a way around an unreadable file.
     let missing = run(
@@ -406,7 +406,7 @@ fn a_damaged_or_hostile_session_file_is_an_error_not_a_crash() {
         ("empty", Vec::new()),
         ("truncated", text.as_bytes()[..text.len() / 2].to_vec()),
         ("not json", b"\x00\x01\x02garbage".to_vec()),
-        ("wrong shape", b"{\"format\":\"carvex-session\"}".to_vec()),
+        ("wrong shape", b"{\"format\":\"lazare-session\"}".to_vec()),
         (
             "array",
             b"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[".to_vec(),
@@ -490,8 +490,8 @@ fn a_session_that_cannot_be_written_is_a_warning_and_the_scan_still_completes() 
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-fn carvex(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_carvex"))
+fn lazare(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .current_dir(dir)
         .args(args)
         .output()
@@ -521,7 +521,7 @@ fn the_cli_saves_and_resumes_a_session() {
         args.push(&json);
         args.extend(common);
         args.extend(extra);
-        let result = carvex(dir.path(), &args);
+        let result = lazare(dir.path(), &args);
         (result, dir.path().join(&json))
     };
 

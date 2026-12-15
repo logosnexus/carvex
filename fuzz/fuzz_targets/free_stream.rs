@@ -1,6 +1,6 @@
 #![no_main]
-use carvex::io::{FreeStreamSource, ImageSource};
-use carvex::util::Extent;
+use lazare::io::{FreeStreamSource, ImageSource};
+use lazare::util::Extent;
 use libfuzzer_sys::fuzz_target;
 
 #[path = "common.rs"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixture builders for the CarveX harness (Appendix C).  Pure standard library.
+"""Fixture builders for the Lazare harness (Appendix C).  Pure standard library.
 Usage: python3 fixtures.py CORPUS_DIR OUT_DIR      (CORPUS_DIR = <repo>/bench/corpus)
 Builds the fixtures of Appendix A that need hand-made containers or file systems.
 Every builder is deterministic; assert the sizes printed at the end before using them."""
@@ -43,7 +43,7 @@ def fat32(total_sectors, spc):
     struct.pack_into("<I", boot, 0x20, total_sectors)
     struct.pack_into("<I", boot, 0x24, fat_sectors)
     struct.pack_into("<I", boot, 0x2C, 2)
-    boot[0x47:0x52] = b"CARVEX     "
+    boot[0x47:0x52] = b"LAZARE     "
     boot[0x52:0x57] = b"FAT32"
     boot[510:512] = b"\x55\xaa"
     img = bytearray(512 * total_sectors)

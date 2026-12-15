@@ -8,7 +8,7 @@
 #
 # Scenario arguments are `--mode raw --no-fs` with one thread unless stated.
 # The image files are not in the repository; perf_gate_o.py prints SKIP for the
-# image scenarios when CARVEX_BENCH_E01 / --image is absent.
+# image scenarios when LAZARE_BENCH_E01 / --image is absent.
 
 [meta]
 part = "O"

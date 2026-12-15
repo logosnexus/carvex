@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Count image reads and write-stage syscalls of one CarveX run (H-46, C.7).
+"""Count image reads and write-stage syscalls of one Lazare run (H-46, C.7).
 
-usage: strace_reads2.py [--expect-sha256 HEX] CARVEX IMAGE LOGICAL_BYTES -- [scan args...]
+usage: strace_reads2.py [--expect-sha256 HEX] LAZARE IMAGE LOGICAL_BYTES -- [scan args...]
        strace_reads2.py --self-test [--threads 1,2,4] [--reads 400] [--size 4096]
 
-Runs: strace -f -e trace=pread64,fsync,syncfs,mkdir,statx,rename carvex scan IMAGE ...
+Runs: strace -f -e trace=pread64,fsync,syncfs,mkdir,statx,rename lazare scan IMAGE ...
        -o <fresh dir> --quiet <args>
 Reports the pread64 totals on the image descriptor (the descriptor with the
 largest pread64 total), the container read ratio, and the write-stage syscall
@@ -184,7 +184,7 @@ def self_test(threads_list, reads: int, size: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("carvex", nargs="?")
+    ap.add_argument("lazare", nargs="?")
     ap.add_argument("image", nargs="?")
     ap.add_argument("logical_bytes", nargs="?", type=int)
     ap.add_argument("--expect-sha256", default=None)
@@ -203,7 +203,7 @@ def main() -> int:
             print("FAIL: --threads/--reads/--size must be positive", file=sys.stderr)
             return 2
         return self_test(threads, a.reads, a.size)
-    if not a.carvex or not a.image or a.logical_bytes is None:
+    if not a.lazare or not a.image or a.logical_bytes is None:
         print(__doc__.strip(), file=sys.stderr)
         return 2
     args = [x for x in a.rest if x != "--"]
@@ -230,7 +230,7 @@ def main() -> int:
             log,
             "-e",
             "trace=pread64,fsync,syncfs,mkdir,statx,rename",
-            a.carvex,
+            a.lazare,
             "scan",
             a.image,
             "-o",

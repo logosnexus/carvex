@@ -1,19 +1,19 @@
 # User guide
 
-This guide describes every `carvex` command, the input formats it reads, how a
+This guide describes every `lazare` command, the input formats it reads, how a
 scan chooses what to read, and what each exit code means. If you have not used
-CarveX before, start with the [quick start](QUICKSTART.md); for installation
+Lazare before, start with the [quick start](QUICKSTART.md); for installation
 see the [installation guide](INSTALL.md).
 
-Run `carvex --help` or `carvex <command> --help` for the authoritative text of
+Run `lazare --help` or `lazare <command> --help` for the authoritative text of
 the version you have installed.
 
 ## Contents
 
 - [Commands at a glance](#commands-at-a-glance)
 - [Input images and devices](#input-images-and-devices)
-- [`carvex info`: inspect an image](#carvex-info-inspect-an-image)
-- [`carvex scan`: recover files](#carvex-scan-recover-files)
+- [`lazare info`: inspect an image](#lazare-info-inspect-an-image)
+- [`lazare scan`: recover files](#lazare-scan-recover-files)
   - [Scan modes](#scan-modes)
   - [Partitions and gaps](#partitions-and-gaps)
   - [File types](#file-types)
@@ -21,21 +21,21 @@ the version you have installed.
   - [Reports and outputs](#reports-and-outputs)
   - [Resource limits](#resource-limits)
   - [Opt-in analysis](#opt-in-analysis)
-- [`carvex image`: copy a source to raw or E01](#carvex-image-copy-a-source-to-raw-or-e01)
-- [`carvex signatures`: list signatures](#carvex-signatures-list-signatures)
+- [`lazare image`: copy a source to raw or E01](#lazare-image-copy-a-source-to-raw-or-e01)
+- [`lazare signatures`: list signatures](#lazare-signatures-list-signatures)
 - [Terminal output and scripting](#terminal-output-and-scripting)
 - [Exit codes](#exit-codes)
 - [Recipes](#recipes)
-- [Reference: all `carvex scan` options](#reference-all-carvex-scan-options)
+- [Reference: all `lazare scan` options](#reference-all-lazare-scan-options)
 
 ## Commands at a glance
 
 | Command | What it does | Writes |
 |---|---|---|
-| `carvex info IMAGE` | Detects partitions and filesystems and prints volume geometry, free clusters and the region map. | Nothing |
-| `carvex scan IMAGE -o DIR` | Carves files from the image and writes them with optional reports. | `DIR`, report files |
-| `carvex image SOURCE -o FILE` | Copies a disk, device or image to one raw file or one E01 segment, with a map of unreadable ranges. | `FILE`, the map |
-| `carvex signatures` | Lists the built-in signatures and their validators. | Nothing |
+| `lazare info IMAGE` | Detects partitions and filesystems and prints volume geometry, free clusters and the region map. | Nothing |
+| `lazare scan IMAGE -o DIR` | Carves files from the image and writes them with optional reports. | `DIR`, report files |
+| `lazare image SOURCE -o FILE` | Copies a disk, device or image to one raw file or one E01 segment, with a map of unreadable ranges. | `FILE`, the map |
+| `lazare signatures` | Lists the built-in signatures and their validators. | Nothing |
 
 No command ever opens the source for writing. Global display options
 (`--color`, `--no-color`, `--no-banner`, `--debug`) are accepted by every
@@ -43,7 +43,7 @@ command.
 
 ## Input images and devices
 
-`IMAGE` (and the `SOURCE` of `carvex image`) can be any of the following. The
+`IMAGE` (and the `SOURCE` of `lazare image`) can be any of the following. The
 container is detected from magic bytes and segment names; pass
 `--input-format` to force one.
 
@@ -57,7 +57,7 @@ container is detected from magic bytes and segment names; pass
 | Standard input | `stdin` (or `-`) | Spooled to a temporary file (random access is required) and removed when the command exits. Limit with `--max-stdin-bytes`, place with `--spool-dir`. |
 | Physical device | `raw` | `/dev/sdb` on Linux; `\\.\PhysicalDrive2` or `\\.\E:` on Windows from an elevated shell. On Windows the length and sector size come from the device and reads are sector-aligned. |
 
-Before reading an E01 set, CarveX checks that it is whole and from one
+Before reading an E01 set, Lazare checks that it is whole and from one
 acquisition: segment numbers must match the file names and start at 1, the
 last segment must end the set, and the set identifiers must agree. A missing
 or foreign segment is reported by name.
@@ -71,10 +71,10 @@ When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;
 `--on-read-error abort` stops instead.
 
-## `carvex info`: inspect an image
+## `lazare info`: inspect an image
 
 ```text
-carvex info IMAGE [--input-format FMT] [--partition N | --offset BYTES] [--json]
+lazare info IMAGE [--input-format FMT] [--partition N | --offset BYTES] [--json]
 ```
 
 `info` prints the filesystem type, partition offset, volume label, cluster
@@ -84,11 +84,11 @@ partition, `--offset BYTES` forces the boot-sector offset, and `--json` prints
 the same data as JSON on stdout (`volumes[]`, `regions[]`, `filesystem`).
 
 ```console
-$ carvex info disk.img
+$ lazare info disk.img
 Image          : disk.img
 Filesystem     : FAT32 (8.00 MiB)
 Partition      : none (superfloppy/volume image)
-Volume label   : CARVEXSMOKE
+Volume label   : LAZARESMOKE
 Geometry       : 512 B/sector x 8 sectors/cluster = 4096 B/cluster
 Clusters       : 2028
 Free clusters  : 2013 (99.3%, 7.86 MiB)
@@ -105,12 +105,12 @@ Regions:
 
 If `info` reports an unsupported filesystem, a scan can still run in `raw`
 mode. An unsupported filesystem does not mean there are no deleted files; it
-means CarveX cannot use allocation metadata to limit the scan.
+means Lazare cannot use allocation metadata to limit the scan.
 
-## `carvex scan`: recover files
+## `lazare scan`: recover files
 
 ```text
-carvex scan IMAGE -o OUT [OPTIONS]
+lazare scan IMAGE -o OUT [OPTIONS]
 ```
 
 `OUT` must be empty or absent unless you pass `--force`. Each carved file is
@@ -136,7 +136,7 @@ misses.
 
 ### Partitions and gaps
 
-By default CarveX reads MBR and GPT partition tables (or a superfloppy volume
+By default Lazare reads MBR and GPT partition tables (or a superfloppy volume
 with no table), scans the free space of **every** supported volume, and
 raw-scans every gap and unsupported partition, so no region of the image is
 skipped.
@@ -168,11 +168,11 @@ SQLite. `--types` takes a comma-separated subset (`jpg` is accepted for
 `jpeg`):
 
 ```bash
-carvex scan disk.img -o photos --types jpeg,png
+lazare scan disk.img -o photos --types jpeg,png
 ```
 
 `--min-size` (default 256 bytes) drops tiny carves and `--max-size` (default
-64 MiB) bounds how far past a header CarveX looks for the end of a file.
+64 MiB) bounds how far past a header Lazare looks for the end of a file.
 
 ### Validation, filtering and repair
 
@@ -251,16 +251,16 @@ default.
 How each of these works, and the evidence behind it, is in
 [How it works](HOW_IT_WORKS.md).
 
-## `carvex image`: copy a source to raw or E01
+## `lazare image`: copy a source to raw or E01
 
 ```text
-carvex image SOURCE -o FILE [--map FILE] [--retries N] [--sparse] [--force]
-carvex image SOURCE -o FILE.E01 [--compression none|fast|best]
+lazare image SOURCE -o FILE [--map FILE] [--retries N] [--sparse] [--force]
+lazare image SOURCE -o FILE.E01 [--compression none|fast|best]
              [--case-number T] [--evidence-number T] [--description T]
              [--examiner T] [--notes T]
 ```
 
-`carvex image` makes a single-pass copy of anything `scan` can open (a raw,
+`lazare image` makes a single-pass copy of anything `scan` can open (a raw,
 split, E01, VHD or VMDK image, stdin, or a device) to one raw file or one
 EWF-E01 segment.
 
@@ -276,10 +276,10 @@ EWF-E01 segment.
   Nothing is overwritten without `--force`, and the source can never be the
   destination.
 
-`carvex image` writes one E01 segment file (so a FAT32 destination limits the
+`lazare image` writes one E01 segment file (so a FAT32 destination limits the
 image to 4 GiB) and does not write the SHA-1 `digest` section, EWF2 (`.Ex01`)
 or passwords. Its E01 files are checked against the libyal EWF specification
-and read back by CarveX's own reader; they have not yet been opened in EnCase,
+and read back by Lazare's own reader; they have not yet been opened in EnCase,
 FTK Imager or libewf. It is a single pass with sector retries, not a
 data-recovery imager: for a failing disk, use a dedicated tool such as GNU
 ddrescue first.
@@ -287,10 +287,10 @@ ddrescue first.
 Exit status: `0` complete, `3` complete with unreadable ranges, `4`
 interrupted (`130` after a second Ctrl-C), `1` error.
 
-## `carvex signatures`: list signatures
+## `lazare signatures`: list signatures
 
 ```console
-$ carvex signatures
+$ lazare signatures
 TYPE   EXT   HEADER                       FOOTER                 VALIDATION
 ------ ----- ---------------------------- ---------------------- ------------------------------
 JPEG   .jpg  FF D8 FF                     FF D9                  marker/segment walk, SOF, SOS, EOI
@@ -310,7 +310,7 @@ for machine output: `info`, `signatures`, and with `scan --json` one JSON
 object per finding (NDJSON).
 
 ```bash
-carvex scan disk.img -o recovered --json -q > findings.ndjson
+lazare scan disk.img -o recovered --json -q > findings.ndjson
 ```
 
 In a pipe or a file there is no banner, colour or status line. `--color
@@ -341,20 +341,20 @@ nothing, so no report is written; the exit code is that of the stop.
 Recover only documents and databases from partition 2:
 
 ```bash
-carvex scan disk.img -o docs --partition 2 --types pdf,docx,xlsx,sqlite
+lazare scan disk.img -o docs --partition 2 --types pdf,docx,xlsx,sqlite
 ```
 
 Compare unallocated and whole-image results:
 
 ```bash
-carvex scan disk.img -o out-unalloc --json-report unalloc.json
-carvex scan disk.img -o out-raw --mode raw --no-fs --json-report raw.json
+lazare scan disk.img -o out-unalloc --json-report unalloc.json
+lazare scan disk.img -o out-raw --mode raw --no-fs --json-report raw.json
 ```
 
 Scan an E01 set read from another directory, with a case record:
 
 ```bash
-carvex scan /cases/2026-041/disk.E01 -o /work/recovered \
+lazare scan /cases/2026-041/disk.E01 -o /work/recovered \
   --case-id 2026-041 --examiner "J. Doe" \
   --manifest --json-report /work/report.json
 ```
@@ -362,33 +362,33 @@ carvex scan /cases/2026-041/disk.E01 -o /work/recovered \
 Deep-validate, repair and keep only proven files:
 
 ```bash
-carvex scan disk.img -o proven --validate decode --repair --verified-only
+lazare scan disk.img -o proven --validate decode --repair --verified-only
 ```
 
 Run discovery once, then try stricter settings without re-reading the image:
 
 ```bash
-carvex scan big.img -o pass1 --save-session big.session
-carvex scan big.img -o pass2 --resume big.session --validate decode --min-score 80
+lazare scan big.img -o pass1 --save-session big.session
+lazare scan big.img -o pass2 --resume big.session --validate decode --min-score 80
 ```
 
 Scan an image streamed from another machine:
 
 ```bash
-ssh evidence-host 'cat /images/disk.img' | carvex scan - -o recovered --spool-dir /work
+ssh evidence-host 'cat /images/disk.img' | lazare scan - -o recovered --spool-dir /work
 ```
 
 Convert an E01 set to a raw image, keeping holes for zero blocks:
 
 ```bash
-carvex image evidence.E01 -o evidence.raw --sparse --map evidence.map.json
+lazare image evidence.E01 -o evidence.raw --sparse --map evidence.map.json
 ```
 
-## Reference: all `carvex scan` options
+## Reference: all `lazare scan` options
 
-This table is generated from `carvex scan --help` by `bench/render_docs.py`
+This table is generated from `lazare scan --help` by `bench/render_docs.py`
 and checked by the release gate; do not edit it by hand. After changing the
-CLI, run `python3 bench/render_docs.py --write --carvex target/release/carvex`.
+CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 
 <!-- BEGIN GENERATED SCAN FLAG TABLE -->
 | Option | Default | Meaning |

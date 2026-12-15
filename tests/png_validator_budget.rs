@@ -28,7 +28,7 @@ fn png_bomb() -> Vec<u8> {
 
 #[test]
 fn max_validator_memory_is_a_cli_flag() {
-    let out = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(["scan", "--help"])
         .output()
         .unwrap();
@@ -51,7 +51,7 @@ fn png_bomb_is_not_verified_with_a_small_validator_budget() {
     fs::create_dir(&out_dir).unwrap();
     let report = dir.path().join("report.json");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),

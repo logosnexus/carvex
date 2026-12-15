@@ -1,6 +1,6 @@
 # Dependencies
 
-CarveX keeps a small dependency tree, all under permissive licenses. All
+Lazare keeps a small dependency tree, all under permissive licenses. All
 versions below are taken from `Cargo.lock` at release time; builds/gates use
 `--locked` so nothing is auto-upgraded.
 
@@ -22,9 +22,9 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `serde_json` | 1.0.154 | JSON report | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | File/image SHA-256, streaming | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | Temporary spool for stdin images; temporary directories in integration tests | MIT OR Apache-2.0 |
-| `carvex-winio` | 0.1.0 (path, `crates/winio`) | Windows only: length and logical sector size of a raw disk or volume through `DeviceIoControl` (D-136); the only `unsafe` code of the project, outside the `carvex` crate | MIT |
-| `windows-sys` | 0.61.2 | Windows only, through `carvex-winio`: the `DeviceIoControl` binding and the IOCTL structures; already in the lock file through other dependencies | MIT OR Apache-2.0 |
-| `terminal_size` | 0.4.4 | Console width for the status line and tables on Linux and Windows without `unsafe` in CarveX (D-126); the only new package of the UI work | MIT OR Apache-2.0 |
+| `lazare-winio` | 0.1.0 (path, `crates/winio`) | Windows only: length and logical sector size of a raw disk or volume through `DeviceIoControl` (D-136); the only `unsafe` code of the project, outside the `lazare` crate | MIT |
+| `windows-sys` | 0.61.2 | Windows only, through `lazare-winio`: the `DeviceIoControl` binding and the IOCTL structures; already in the lock file through other dependencies | MIT OR Apache-2.0 |
+| `terminal_size` | 0.4.4 | Console width for the status line and tables on Linux and Windows without `unsafe` in Lazare (D-126); the only new package of the UI work | MIT OR Apache-2.0 |
 
 ## Dev dependencies
 
@@ -42,8 +42,8 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 
 ## Transitive
 
-- Runtime: **57 packages** (including `carvex`), counted with
-  `cargo tree --locked -e normal -p carvex --prefix none`; includes the
+- Runtime: **57 packages** (including `lazare`), counted with
+  `cargo tree --locked -e normal -p lazare --prefix none`; includes the
   clap/anstyle, ctrlc/nix, rayon/crossbeam, sha2/digest, serde,
   flate2/miniz_oxide and jpeg-decoder groups.
 - Root workspace (runtime + dev metadata): 98 packages in
@@ -52,7 +52,7 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 - `ctrlc` 3.5.3 is maintained in the `Detegr/rust-ctrlc` repository, declares
   MSRV 1.71, and added six locked packages: `block2`, `ctrlc`, `dispatch2`,
   `nix`, `objc2` and `objc2-encode`. It does not introduce `unsafe` into
-  CarveX's own crates.
+  Lazare's own crates.
 - All licenses are among: `MIT`, `Apache-2.0`, `Apache-2.0 WITH
   LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `0BSD`,
   `Unlicense`, `Unicode-3.0`, or combinations of these licenses. There is no
@@ -78,7 +78,7 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 
 1. Upgrading a dependency must run the full `scripts/gate.sh` and update the CHANGELOG.
 2. Raise the MSRV only when a dependency requires it; record it in `docs/DECISIONS.md`.
-3. Do not add a crate whose `unsafe` spreads into CarveX's parsers; crates already
+3. Do not add a crate whose `unsafe` spreads into Lazare's parsers; crates already
    used (`sha2`, `flate2`, `rayon`, `jpeg-decoder`) are allowed internal
-   `unsafe`, but CarveX's public API remains `#![forbid(unsafe_code)]`.
+   `unsafe`, but Lazare's public API remains `#![forbid(unsafe_code)]`.
 4. Do not use a decode library as an oracle for the benchmark (see D-15).

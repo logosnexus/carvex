@@ -283,7 +283,7 @@ fn write_head(out: &mut String, report: &ScanReport) {
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>CarveX report: {}</title><style>{STYLE}</style></head><body>\n",
+<title>Lazare report: {}</title><style>{STYLE}</style></head><body>\n",
         escape(&name)
     );
 }
@@ -295,7 +295,7 @@ fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
         .map_or_else(|| "none detected".to_string(), |f| f.kind.to_string());
     let _ = writeln!(
         out,
-        "<h1>CarveX report</h1><p class=\"meta\">{} &middot; {} &middot; mode {} &middot; filesystem {} &middot; started {} &middot; {} file(s)</p>",
+        "<h1>Lazare report</h1><p class=\"meta\">{} &middot; {} &middot; mode {} &middot; filesystem {} &middot; started {} &middot; {} file(s)</p>",
         escape(&report.image),
         human_size(report.image_size),
         escape(&report.mode),

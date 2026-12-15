@@ -8,10 +8,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use carvex::io::{open_image, InputFormat};
+use lazare::io::{open_image, InputFormat};
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("carvex_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lazare_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

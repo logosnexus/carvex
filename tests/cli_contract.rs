@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn image_file(dir: &Path) -> PathBuf {
@@ -64,7 +64,7 @@ fn successful_raw_scan_returns_zero_and_leaves_the_source_untouched() {
     assert_eq!(report["mode"], "raw");
     assert_eq!(
         report["tool"],
-        format!("CarveX {}", env!("CARGO_PKG_VERSION"))
+        format!("Lazare {}", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(report["files"].as_array().unwrap().len(), 3);
     assert!(report["input"]["unchanged"].as_bool().unwrap());

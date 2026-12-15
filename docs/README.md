@@ -1,6 +1,6 @@
-# CarveX documentation
+# Lazare documentation
 
-CarveX recovers deleted JPEG, PNG, PDF, DOCX, XLSX and SQLite files from disk
+Lazare recovers deleted JPEG, PNG, PDF, DOCX, XLSX and SQLite files from disk
 images and devices, scanning only unallocated space on FAT, exFAT and NTFS,
 and records the evidence for every file it writes. This page is the map of the
 documentation.
@@ -13,13 +13,13 @@ documentation.
 
 | I want to… | Read |
 |---|---|
-| Install CarveX on Linux, macOS or Windows | [Installation](INSTALL.md) |
+| Install Lazare on Linux, macOS or Windows | [Installation](INSTALL.md) |
 | Recover deleted files for the first time | [Quick start](QUICKSTART.md) |
 | Look up a command, option or exit code | [User guide](USAGE.md) |
 | Understand a report, `validity` or exit code 3 | [Reports and evidence](REPORTS.md) |
-| Know what CarveX cannot do | [Limitations](LIMITATIONS.md) |
+| Know what Lazare cannot do | [Limitations](LIMITATIONS.md) |
 | Get a quick answer | [FAQ](FAQ.md) |
-| Compare CarveX with PhotoRec, Foremost and Scalpel | [Benchmark](BENCHMARK.md) |
+| Compare Lazare with PhotoRec, Foremost and Scalpel | [Benchmark](BENCHMARK.md) |
 | Understand how carving and validation work | [How it works](HOW_IT_WORKS.md) |
 | Contribute code, tests or documentation | [Contributing](../CONTRIBUTING.md) and [documentation style](STYLE.md) |
 
@@ -47,7 +47,7 @@ and explanation gives context.
 
 | Document | Contents |
 |---|---|
-| [User guide](USAGE.md) | Commands, input formats, scan modes, exit codes, recipes and the generated table of every `carvex scan` option. |
+| [User guide](USAGE.md) | Commands, input formats, scan modes, exit codes, recipes and the generated table of every `lazare scan` option. |
 | [Reports and evidence](REPORTS.md) | Output names, status and validity, JSON and CSV fields, the manifest, the HTML page and warning codes. |
 | [`report.schema.json`](report.schema.json) | The published JSON Schema of the scan report. |
 | [Terminal output](UI.md) | The exact terminal layout, colours, log levels, streams and `--json` shape. |
@@ -60,7 +60,7 @@ and explanation gives context.
 | Document | Question it answers |
 |---|---|
 | [How it works](HOW_IT_WORKS.md) | How filesystem awareness, validation, footer selection, repair and fragment recovery fit together. |
-| [Benchmark](BENCHMARK.md) | How CarveX compares with other carvers, and how to reproduce the numbers. |
+| [Benchmark](BENCHMARK.md) | How Lazare compares with other carvers, and how to reproduce the numbers. |
 | [FAQ](FAQ.md) | Short answers to common questions. |
 | [Technical report](REPORT.md) | The design, the experiments and the limits in depth. |
 | [Decisions](DECISIONS.md) | Why each default, format or trade-off was chosen. |
@@ -85,11 +85,13 @@ Some documents are **frozen evidence**: their published figures are not edited
 when the tool changes, and newer results are added as dated sections. The
 [technical report](REPORT.md), [benchmark protocol](BENCHMARK_PROTOCOL.md) and
 [validation evidence](VALIDATION.md) state their own version and date.
-CarveX was reset to version 0.1.0 on 2026-12-15, so version numbers in those
+Lazare was reset to version 0.1.0 on 2026-12-15, so version numbers in those
 records (0.1.0 through 0.3.2) and the former `protocol-v1` tags name builds
 from before the reset; the
 [validation evidence](VALIDATION.md#version-reset-and-tag-removal-2026-12-15)
-lists the commits behind them.
+lists the commits behind them. The tool was called CarveX until it was renamed
+Lazare after the 0.1.0 release, so those records, the decision log and the
+archived harnesses use the old name.
 
 ## Images in the documentation
 
@@ -101,7 +103,7 @@ binary and a synthetic FAT32 image, so the recording always shows real output:
 ```bash
 cargo build --release --locked
 python3 -m pip install fonttools cairosvg
-python3 scripts/readme_assets.py --carvex target/release/carvex
+python3 scripts/readme_assets.py --lazare target/release/lazare
 ```
 
 ## Reading on GitHub or GitManual
@@ -115,7 +117,7 @@ page's own directory.
 
 ## Getting help
 
-- **Bug or unexpected result:** open a GitHub issue with the CarveX version,
+- **Bug or unexpected result:** open a GitHub issue with the Lazare version,
   platform, command and a minimal fixture or the steps to build one.
 - **Security issue:** follow [`SECURITY.md`](../SECURITY.md); do not open a
   public issue for an unpatched vulnerability.

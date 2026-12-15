@@ -1,5 +1,5 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-//! EWF-E01 writer for `carvex image --output-format e01` (D-138).
+//! EWF-E01 writer for `lazare image --output-format e01` (D-138).
 //!
 //! One segment file, laid out like `EnCase` 4 to 6 and `libewf` write it:
 //!

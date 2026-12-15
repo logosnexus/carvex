@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interleaved A/B benchmark and identity oracle for two CarveX binaries (C.8).
+"""Interleaved A/B benchmark and identity oracle for two Lazare binaries (C.8).
 
 usage: ab_bench.py --a BIN_A --b BIN_B --image IMG --outroot DIR [--reps N]
                    [--label L] [--jsonl FILE] -- <scan args>

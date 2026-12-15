@@ -2,9 +2,9 @@
 
 mod common;
 
-use carvex::fs::{self, FsKind, PartitionSel, RegionKind};
-use carvex::io::ImageSource;
 use common::{fat32_volume, fat32_volume_sectors, mbr_image, MemSource};
+use lazare::fs::{self, FsKind, PartitionSel, RegionKind};
+use lazare::io::ImageSource;
 
 #[test]
 fn detects_fat32_superfloppy() {
@@ -16,7 +16,7 @@ fn detects_fat32_superfloppy() {
     assert_eq!(info.bytes_per_sector, 512);
     assert_eq!(info.cluster_size, 512);
     assert_eq!(info.partition_index, None);
-    assert_eq!(info.label.as_deref(), Some("CARVEX"));
+    assert_eq!(info.label.as_deref(), Some("LAZARE"));
     // Cluster 2 is allocated, so the free area starts at cluster 3.
     assert_eq!(info.free_clusters, info.total_clusters - 1);
     assert!(!info.free_extents.is_empty());

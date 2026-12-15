@@ -977,14 +977,14 @@ impl ToolInfo {
     /// the corrupt-stream cut decisions.
     fn current() -> Self {
         Self {
-            name: "CarveX".into(),
+            name: "Lazare".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            commit: option_env!("CARVEX_GIT_COMMIT").unwrap_or("unknown").into(),
-            rustc: env!("CARVEX_RUSTC").into(),
+            commit: option_env!("LAZARE_GIT_COMMIT").unwrap_or("unknown").into(),
+            rustc: env!("LAZARE_RUSTC").into(),
             inflate_backend: format!(
                 "miniz_oxide {} (flate2 {})",
-                option_env!("CARVEX_MINIZ_OXIDE_VERSION").unwrap_or("unknown"),
-                option_env!("CARVEX_FLATE2_VERSION").unwrap_or("unknown")
+                option_env!("LAZARE_MINIZ_OXIDE_VERSION").unwrap_or("unknown"),
+                option_env!("LAZARE_FLATE2_VERSION").unwrap_or("unknown")
             ),
         }
     }
@@ -1758,7 +1758,7 @@ fn validate_scan_options(opts: &ScanOptions) -> Result<()> {
 }
 
 fn apply_test_panic_offset() {
-    if let Ok(value) = std::env::var("CARVEX_TEST_PANIC_AT_OFFSET") {
+    if let Ok(value) = std::env::var("LAZARE_TEST_PANIC_AT_OFFSET") {
         if let Ok(offset) = value.parse::<u64>() {
             set_test_panic_at_offset(offset);
         }
@@ -2445,7 +2445,7 @@ fn assemble_scan_report(assembly: ScanReportAssembly<'_>) -> ScanReport {
     } = assembly;
     ScanReport {
         schema_version: SCHEMA_VERSION,
-        tool: format!("CarveX {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("Lazare {}", env!("CARGO_PKG_VERSION")),
         tool_info: ToolInfo::current(),
         image: image.to_string(),
         input,
@@ -2642,7 +2642,7 @@ pub fn partial_report(
     };
     ScanReport {
         schema_version: SCHEMA_VERSION,
-        tool: format!("CarveX {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("Lazare {}", env!("CARGO_PKG_VERSION")),
         tool_info: ToolInfo::current(),
         image: input.image.to_string(),
         input: input_info,
@@ -6848,8 +6848,8 @@ fn stream_payload(
 /// H-57: deterministic write-failure injection for the CLI test. It is inert
 /// unless both variables are set and the target matches the output path.
 fn injected_write_limit(rel_path: &str) -> Option<u64> {
-    let target = std::env::var("CARVEX_TEST_WRITE_FAIL_FILE").ok()?;
-    let after = std::env::var("CARVEX_TEST_WRITE_FAIL_AFTER")
+    let target = std::env::var("LAZARE_TEST_WRITE_FAIL_FILE").ok()?;
+    let after = std::env::var("LAZARE_TEST_WRITE_FAIL_AFTER")
         .ok()?
         .parse()
         .ok()?;

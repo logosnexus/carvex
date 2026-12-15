@@ -7,11 +7,11 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use carvex::io::{open_image, InputFormat};
 use common::JPEG_1X1;
+use lazare::io::{open_image, InputFormat};
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("carvex_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lazare_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -229,7 +229,7 @@ fn short_compressed_chunk_records_the_unreadable_tail() {
     let image = short_compressed_chunk_e01(&dir);
     let output = dir.join("out");
     let report = dir.join("report.json");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),
@@ -278,7 +278,7 @@ fn short_compressed_chunk_aborts_when_asked() {
     let image = short_compressed_chunk_e01(&dir);
     let output = dir.join("out");
     let report = dir.join("report.json");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),
@@ -404,7 +404,7 @@ fn damaged_chunk_is_reported_and_outputs_are_not_verified() {
     let image = damaged_chunk_e01(&dir);
     let output = dir.join("out");
     let report = dir.join("report.json");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),
@@ -459,7 +459,7 @@ fn abort_writes_partial_report_and_exits_one() {
     let image = damaged_chunk_e01(&dir);
     let output = dir.join("out");
     let report = dir.join("report.json");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),

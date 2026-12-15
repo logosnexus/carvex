@@ -1,6 +1,6 @@
 # Limitations
 
-CarveX is precise about what it does not do. This page lists the known limits
+Lazare is precise about what it does not do. This page lists the known limits
 of the current release so that you can decide when to use another tool or
 check a result by other means. Each item links to the evidence or decision
 behind it where one exists.
@@ -9,10 +9,10 @@ behind it where one exists.
 
 - **Filesystems.** Only FAT12, FAT16, FAT32, exFAT and NTFS allocation
   metadata is read. ext4, APFS, HFS+, XFS, Btrfs and other filesystems are not
-  parsed: such a volume (or one CarveX cannot parse) is scanned raw with the
+  parsed: such a volume (or one Lazare cannot parse) is scanned raw with the
   warning `FS_DETECTION_FAILED`, which includes live files.
 - **Tested writers.** The FAT12/16 and exFAT readers were verified against
-  `mkfs.fat`, `fsck.exfat`, `dump.exfat` and CarveX's own fixture writers, and
+  `mkfs.fat`, `fsck.exfat`, `dump.exfat` and Lazare's own fixture writers, and
   NTFS against ntfs-3g volumes; volumes written by other implementations have
   not been tested.
 - **Containers.** EWF2/Ex01, Lx01, LVF/L01, encrypted E01, differencing VHD,
@@ -22,10 +22,10 @@ behind it where one exists.
   presence bitmap unless `--vhd-sector-bitmap honour` is given.
 - **Container fixtures.** The E01, VHD and VMDK readers were verified with
   generated images, not with `ewfacquire` or `ewfexport` output.
-- **E01 output.** `carvex image` writes one segment file, without the SHA-1
+- **E01 output.** `lazare image` writes one segment file, without the SHA-1
   `digest` section, EWF2 or passwords. Its E01 files have not yet been opened
   in EnCase, FTK Imager or libewf.
-- **Imaging failing disks.** `carvex image` is a single pass with sector
+- **Imaging failing disks.** `lazare image` is a single pass with sector
   retries, not a data-recovery imager. Use a dedicated tool such as GNU
   ddrescue for a failing drive.
 
@@ -59,7 +59,7 @@ behind it where one exists.
 
 ## Metadata
 
-- **Directory entries.** Without `--metadata`, CarveX does not use file names,
+- **Directory entries.** Without `--metadata`, Lazare does not use file names,
   sizes or paths from the directory or MFT: output files are named by sequence
   number, type and offset. With `--metadata`, deleted entries are read and
   reported, but never used as output paths. Orphan-MFT and orphan-directory
@@ -89,14 +89,14 @@ behind it where one exists.
   were tested against a simulated device; device paths and console behaviour
   on real Windows hardware have not been validated by the authors.
 - **macOS and Windows signing.** Release binaries are not code-signed or
-  notarized. macOS may need `xattr -d com.apple.quarantine carvex` after a
+  notarized. macOS may need `xattr -d com.apple.quarantine lazare` after a
   browser download, and Windows SmartScreen may warn.
 - **Performance** depends on storage, cache and CPU count. Published times come
   from small images on a 4-CPU machine with a warm cache.
 
 ## Responsibility
 
-CarveX does not establish that a recovery is complete or that a file is
+Lazare does not establish that a recovery is complete or that a file is
 authentic. Work on a verified copy, keep the report and manifest with your
 notes, and describe results with the `validity` field rather than `status`.
 See [SECURITY.md](../SECURITY.md) for the scope of security reports.

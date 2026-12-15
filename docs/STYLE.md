@@ -1,12 +1,12 @@
 # Documentation style
 
-This page records the conventions used by CarveX documentation. It applies to
+This page records the conventions used by Lazare documentation. It applies to
 the README, the pages under `docs/`, and the setup instructions that GitManual
 renders.
 
 ## Audience and structure
 
-CarveX documentation follows the [Diátaxis](https://diataxis.fr/) model:
+Lazare documentation follows the [Diátaxis](https://diataxis.fr/) model:
 
 - **Tutorials** teach a first successful task (for example
   [`QUICKSTART.md`](QUICKSTART.md)).
@@ -57,7 +57,7 @@ Every quantitative claim must be reproducible or cite its source.
 Two blocks are generated and checked by gate G9 (`bench/render_docs.py`):
 
 - `<!-- BEGIN GENERATED SCAN FLAG TABLE -->` … `<!-- END GENERATED SCAN FLAG TABLE -->`
-  in [`USAGE.md`](USAGE.md), from `carvex scan --help`.
+  in [`USAGE.md`](USAGE.md), from `lazare scan --help`.
 - `<!-- BEGIN GENERATED TEST COUNT -->` … `<!-- END GENERATED TEST COUNT -->`
   in [`CONTRIBUTING.md`](../CONTRIBUTING.md), from `cargo test -- --list`.
 
@@ -67,8 +67,8 @@ Never edit their contents by hand. After changing the CLI help or the test
 suite, regenerate and check them:
 
 ```bash
-python3 bench/render_docs.py --write --carvex target/release/carvex
-python3 bench/render_docs.py --check --carvex target/release/carvex
+python3 bench/render_docs.py --write --lazare target/release/lazare
+python3 bench/render_docs.py --check --lazare target/release/lazare
 ```
 
 ## Links

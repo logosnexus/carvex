@@ -19,8 +19,8 @@ fi
 python3 bench/run_benchmark.py \
     --images-dir bench/lockbox/images \
     --corpus bench/lockbox/corpus \
-    --tools carvex,foremost,scalpel,photorec \
-    --carvex-modes unallocated,raw \
+    --tools lazare,foremost,scalpel,photorec \
+    --lazare-modes unallocated,raw \
     --reps 1 \
     --out "$OUT" 2>&1 | tee "$ROOT/bench/results/lockbox-run.log"
 

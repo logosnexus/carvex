@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the full 4-image dev benchmark (all tools, both CarveX modes, 3 reps).
+# Run the full 4-image dev benchmark (all tools, both Lazare modes, 3 reps).
 # The published 0.1.0 results in bench/results/final are never modified.
 set -euo pipefail
 
@@ -14,8 +14,8 @@ fi
 
 cargo build --release --locked
 python3 bench/run_benchmark.py \
-    --tools carvex,foremost,scalpel,photorec \
-    --carvex-modes unallocated,raw \
+    --tools lazare,foremost,scalpel,photorec \
+    --lazare-modes unallocated,raw \
     --reps 3 \
     --out "$OUT" 2>&1 | tee "$ROOT/bench/results/full-run.log"
 

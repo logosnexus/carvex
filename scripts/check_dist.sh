@@ -37,7 +37,7 @@ trap 'rm -rf "$TMP"' EXIT
 dd if=/dev/zero of="$TMP/empty.img" bs=4096 count=1 status=none
 
 ran_any=0
-for bin in "$DIST"/carvex-linux-x86_64 "$DIST"/carvex-windows-x86_64.exe; do
+for bin in "$DIST"/lazare-linux-x86_64 "$DIST"/lazare-windows-x86_64.exe; do
   [ -e "$bin" ] || continue
   base="$(basename "$bin")"
   case "$base" in

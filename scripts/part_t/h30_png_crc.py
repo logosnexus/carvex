@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """H-30 production acceptance: PNG CRC-guided joins through --fragment-recovery.
 
-usage: h30_png_crc.py CARVEX CORPUS WORKDIR [N=100]
+usage: h30_png_crc.py LAZARE CORPUS WORKDIR [N=100]
 
 Builds synthetic FAT32 fixtures from the frozen PNG corpus: the deleted file is
 split around a random gap or the interior of another PNG.  Exact SHA-256 and
@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fat32_img import build_fat32
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 100
 CL = 4096
 TOTAL_SECTORS = 8192
@@ -94,7 +94,7 @@ def scan(tag, image, mode='unallocated'):
         os.remove(report)
     started = time.monotonic()
     result = subprocess.run([
-        CARVEX, 'scan', path, '-o', out, '--quiet', '--json-report', report,
+        LAZARE, 'scan', path, '-o', out, '--quiet', '--json-report', report,
         '--mode', mode, '--types', 'png', '--validate', 'decode',
         '--fragment-recovery', '--frag-time-limit', '5000',
     ], capture_output=True, timeout=300)
@@ -119,7 +119,7 @@ commit = subprocess.check_output(
 manifest = os.path.join(CORPUS, 'manifest.json')
 print('H-30 production --fragment-recovery acceptance')
 print('commit: ' + commit)
-print('binary: {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary: {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('seed: {}, cluster: {}, N={} per gap kind, gap 1..16 clusters'.format(SEED, CL, N))
 print('PNGs: ' + ', '.join(name for name, _ in pngs))

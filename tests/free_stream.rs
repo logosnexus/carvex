@@ -19,7 +19,7 @@ fn corpus(relative: &str) -> Vec<u8> {
 }
 
 fn sha256(data: &[u8]) -> String {
-    carvex::util::sha256_hex(data)
+    lazare::util::sha256_hex(data)
 }
 
 /// FAT32 volume with `payload` split around a four-cluster island at cluster 4.
@@ -56,7 +56,7 @@ fn scan(image: &[u8], dir: &Path, free_stream: bool) -> Scan {
     let out = dir.join("out");
     let json = dir.join("report.json");
     fs::write(&img_path, image).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_carvex"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazare"));
     cmd.args([
         "scan",
         img_path.to_str().unwrap(),

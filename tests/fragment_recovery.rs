@@ -2,15 +2,15 @@
 
 mod common;
 
-use carvex::fs;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode};
-use carvex::signatures::{FileType, Status, Validation, ValidationMode, Validity};
 use common::{
     fat32_first_free_offset_spc, fat32_interleaved, fat32_volume_sectors_spc,
     jpeg_with_cluster_split, pdf_with_cluster_split, png_with_cluster_split, scan_options,
     MemSource,
 };
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
+use lazare::signatures::{FileType, Status, Validation, ValidationMode, Validity};
 use std::collections::HashSet;
 use std::fs as std_fs;
 use std::process::Command;
@@ -22,8 +22,8 @@ const CLUSTER: usize = 4096;
 
 fn run_bgc(
     image: Vec<u8>,
-    opts: &carvex::scan::ScanOptions,
-) -> (TempDir, carvex::scan::ScanReport) {
+    opts: &lazare::scan::ScanOptions,
+) -> (TempDir, lazare::scan::ScanReport) {
     let src = MemSource::new(image);
     let fs_info = fs::detect(&src, src.len(), None, None).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -104,8 +104,8 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
         let (_dir, report) = run_bgc(image, &opts);
 
         let hashes: HashSet<_> = report.files.iter().map(|f| f.sha256.clone()).collect();
-        let expected_a = carvex::util::sha256_hex(&file_a);
-        let expected_b = carvex::util::sha256_hex(&file_b);
+        let expected_a = lazare::util::sha256_hex(&file_a);
+        let expected_b = lazare::util::sha256_hex(&file_b);
         assert!(
             hashes.contains(&expected_a),
             "{name}: file A not recovered exactly: {:#?}",
@@ -224,7 +224,7 @@ fn invalid_bgc_limits_are_rejected() {
     assert!(run_scan(&input, &opts, &ScanContext::default()).is_err());
 }
 
-fn assert_incomplete(report: &carvex::scan::ScanReport, code: &str) {
+fn assert_incomplete(report: &lazare::scan::ScanReport, code: &str) {
     let warning = report
         .warnings
         .iter()
@@ -277,7 +277,7 @@ fn h29_fragment_work_limit_exits_three() {
     let report_path = dir.path().join("report.json");
     std_fs::write(&image_path, image).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image_path.to_str().unwrap(),
@@ -415,7 +415,7 @@ fn fat32_png_bifragment(
     image
 }
 
-fn h30_opts() -> carvex::scan::ScanOptions {
+fn h30_opts() -> lazare::scan::ScanOptions {
     let mut opts = scan_options(vec![FileType::Png], ScanMode::Auto);
     opts.min_size = 1;
     opts.fragment_recovery = true;
@@ -449,7 +449,7 @@ fn h30_png_crc_join_recovers_random_and_other_png_gaps() {
                 .iter()
                 .find(|f| f.source == "bgc")
                 .unwrap_or_else(|| panic!("{name}/{kind}: no B-06 join: {:#?}", report.files));
-            assert_eq!(joined.sha256, carvex::util::sha256_hex(&data));
+            assert_eq!(joined.sha256, lazare::util::sha256_hex(&data));
             assert_eq!(joined.validity, Validity::Verified);
             assert_eq!(joined.validation, Validation::Decoded);
             assert_eq!(joined.fragments.len(), 2);
@@ -529,9 +529,9 @@ fn h30_ambiguous_png_crc_joins_are_suspect() {
 
 #[test]
 fn h30_fuzz_helpers_are_smoke_tested() {
-    carvex::scan::fuzz_png_crc_oracle(b"");
-    carvex::scan::fuzz_png_crc_oracle(b"\x89PNG\r\n\x1a\nnot a PNG");
+    lazare::scan::fuzz_png_crc_oracle(b"");
+    lazare::scan::fuzz_png_crc_oracle(b"\x89PNG\r\n\x1a\nnot a PNG");
     let data = corpus_png("png_03_grayscale_512x512.png");
-    carvex::scan::fuzz_png_crc_oracle(&data[..data.len().min(4096)]);
-    carvex::scan::fuzz_fragment_join(&data[..data.len().min(4096)]);
+    lazare::scan::fuzz_png_crc_oracle(&data[..data.len().min(4096)]);
+    lazare::scan::fuzz_fragment_join(&data[..data.len().min(4096)]);
 }

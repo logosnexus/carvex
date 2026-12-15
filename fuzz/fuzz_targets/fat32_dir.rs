@@ -1,5 +1,5 @@
 #![no_main]
-use carvex::fs::{fat32, MetadataLimits, DEFAULT_METADATA_LIMITS};
+use lazare::fs::{fat32, MetadataLimits, DEFAULT_METADATA_LIMITS};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

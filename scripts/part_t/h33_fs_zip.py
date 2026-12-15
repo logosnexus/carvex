@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """H-33 prototype: FAT12/16/exFAT deleted-file fixtures and ZIP/OOXML oracle.
 
-usage: h33_fs_zip.py CARVEX CORPUS WORKDIR
+usage: h33_fs_zip.py LAZARE CORPUS WORKDIR
 
 No production source is changed.  Filesystem fixtures are built with the
-standard mkfs tools; each contains a deleted baseline JPEG.  CarveX is run in
+standard mkfs tools; each contains a deleted baseline JPEG.  Lazare is run in
 raw/unallocated mode as it is today (unsupported filesystems fall back to raw),
 and exact SHA-256 is reported.  ZIP/OOXML containers are carved from a raw
 image by EOCD scanning and validated with Python's zipfile module, including
@@ -20,7 +20,7 @@ import sys
 import time
 import zipfile
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 os.makedirs(W, exist_ok=True)
 sha = lambda data: hashlib.sha256(data).hexdigest()
 
@@ -79,7 +79,7 @@ def carve_exact(img, data, work, tag):
     if os.path.exists(report):
         os.remove(report)
     result = subprocess.run([
-        CARVEX, 'scan', img, '-o', out, '--quiet', '--json-report', report,
+        LAZARE, 'scan', img, '-o', out, '--quiet', '--json-report', report,
         '--mode', 'raw', '--types', 'jpeg', '--validate', 'decode',
     ], capture_output=True, timeout=300)
     if not os.path.exists(report):
@@ -123,7 +123,7 @@ manifest = os.path.join(CORPUS, 'manifest.json')
 img_name, jpeg = jpeg_bytes()
 print('H-33 filesystem/ZIP prototype (no production source changed)')
 print('commit: ' + commit)
-print('binary: {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary: {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('JPEG: {} ({})'.format(img_name, sha(jpeg)))
 

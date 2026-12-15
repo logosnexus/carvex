@@ -6,12 +6,12 @@
 
 mod common;
 
-use carvex::image::fuzz_support::{
+use common::mixed_raw_image;
+use lazare::image::fuzz_support::{
     build_e01, build_vhd_dynamic, build_vhd_dynamic_with_hole, build_vhd_fixed, build_vmdk_flat,
     build_vmdk_sparse, build_vmdk_sparse_with_hole, pad_to_sector,
 };
-use carvex::io::{open_image, read_exact_at, ImageSource, InputFormat};
-use common::mixed_raw_image;
+use lazare::io::{open_image, read_exact_at, ImageSource, InputFormat};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn read_all(source: &dyn ImageSource) -> std::io::Result<Vec<u8>> {
@@ -430,11 +430,11 @@ fn vhd_short_read_uses_the_read_error_policy() {
     let path = dir.path().join("missing-block.vhd");
     fs::write(&path, &image).unwrap();
 
-    let opts = carvex::io::OpenOptions {
-        on_read_error: carvex::io::OnReadError::ZeroFill,
+    let opts = lazare::io::OpenOptions {
+        on_read_error: lazare::io::OnReadError::ZeroFill,
         ..Default::default()
     };
-    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
+    let opened = lazare::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
     let mut buf = vec![0xFFu8; 512];
     assert_eq!(opened.source.read_at(0, &mut buf).unwrap(), 512);
     assert!(
@@ -447,11 +447,11 @@ fn vhd_short_read_uses_the_read_error_policy() {
     assert_eq!(regions[0].len, 512);
     assert!(regions[0].detail.is_some());
 
-    let opts = carvex::io::OpenOptions {
-        on_read_error: carvex::io::OnReadError::Abort,
+    let opts = lazare::io::OpenOptions {
+        on_read_error: lazare::io::OnReadError::Abort,
         ..Default::default()
     };
-    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
+    let opened = lazare::io::open_image_with_options(&path, InputFormat::Vhd, &opts).unwrap();
     let mut buf = vec![0u8; 512];
     assert!(opened.source.read_at(0, &mut buf).is_err());
     assert_eq!(opened.unreadable_regions.lock().unwrap().len(), 1);
@@ -467,7 +467,7 @@ fn vhd_read_crossing_the_declared_length_is_clamped() {
     fs::write(&path, build_vhd_dynamic(&data)).unwrap();
 
     let opened =
-        carvex::io::open_image_with_options(&path, InputFormat::Vhd, &Default::default()).unwrap();
+        lazare::io::open_image_with_options(&path, InputFormat::Vhd, &Default::default()).unwrap();
     assert_eq!(opened.len, 1024);
     let mut buf = vec![0xFFu8; 512];
     assert_eq!(opened.source.read_at(1000, &mut buf).unwrap(), 24);
@@ -489,12 +489,12 @@ fn vmdk_short_read_uses_the_read_error_policy() {
     fs::write(&descriptor_path, descriptor).unwrap();
     fs::write(&flat_path, flat).unwrap();
 
-    let opts = carvex::io::OpenOptions {
-        on_read_error: carvex::io::OnReadError::ZeroFill,
+    let opts = lazare::io::OpenOptions {
+        on_read_error: lazare::io::OnReadError::ZeroFill,
         ..Default::default()
     };
     let opened =
-        carvex::io::open_image_with_options(&descriptor_path, InputFormat::Vmdk, &opts).unwrap();
+        lazare::io::open_image_with_options(&descriptor_path, InputFormat::Vmdk, &opts).unwrap();
     std::fs::OpenOptions::new()
         .write(true)
         .open(&flat_path)
@@ -524,17 +524,17 @@ fn vhd_sector_bitmap_option_is_explicit() {
     let path = dir.path().join("bitmap.vhd");
     fs::write(&path, &image).unwrap();
 
-    let ignore = carvex::io::OpenOptions::default();
-    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &ignore).unwrap();
+    let ignore = lazare::io::OpenOptions::default();
+    let opened = lazare::io::open_image_with_options(&path, InputFormat::Vhd, &ignore).unwrap();
     let mut all = vec![0u8; 1024];
     read_exact_at(opened.source.as_ref(), &mut all, 0).unwrap();
     assert!(all.iter().all(|b| *b == 0xAB), "ignore changed the bytes");
 
-    let honour = carvex::io::OpenOptions {
-        vhd_sector_bitmap: carvex::io::VhdSectorBitmap::Honour,
+    let honour = lazare::io::OpenOptions {
+        vhd_sector_bitmap: lazare::io::VhdSectorBitmap::Honour,
         ..Default::default()
     };
-    let opened = carvex::io::open_image_with_options(&path, InputFormat::Vhd, &honour).unwrap();
+    let opened = lazare::io::open_image_with_options(&path, InputFormat::Vhd, &honour).unwrap();
     let mut all = vec![0u8; 1024];
     read_exact_at(opened.source.as_ref(), &mut all, 0).unwrap();
     assert!(all[..512].iter().all(|b| *b == 0xAB));

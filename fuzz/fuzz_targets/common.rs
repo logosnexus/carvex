@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 //! Shared helpers for the cargo-fuzz targets.
 
-use carvex::io::ImageSource;
+use lazare::io::ImageSource;
 use std::io;
 use std::sync::Arc;
 

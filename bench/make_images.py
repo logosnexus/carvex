@@ -58,9 +58,9 @@ def make_image(path, size_mb, fs):
     part = loop_dev + "p1"
     try:
         if fs == "fat32":
-            run(["mkfs.vfat", "-F32", "-n", "CARVEXFAT", part], stdout=subprocess.DEVNULL)
+            run(["mkfs.vfat", "-F32", "-n", "LAZAREFAT", part], stdout=subprocess.DEVNULL)
         else:
-            run(["mkntfs", "-F", "-q", "-L", "CARVEXNTFS", part],
+            run(["mkntfs", "-F", "-q", "-L", "LAZARENTFS", part],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return loop_dev, part
     except Exception:
@@ -77,7 +77,7 @@ def destination(corpus_dir, rel):
     return os.path.join("photos", os.path.basename(rel))
 
 
-def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, carvex, force):
+def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, lazare, force):
     stem = f"{scenario}_{fs}"
     image = os.path.join(images_dir, stem + ".img")
     meta_path = os.path.join(images_dir, stem + ".json")
@@ -88,7 +88,7 @@ def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, carvex, f
         os.remove(image)
     print(f"\n=== {stem} ===")
     loop_dev = None
-    mount_dir = tempfile.mkdtemp(prefix="carvex_mnt_", dir=images_dir)
+    mount_dir = tempfile.mkdtemp(prefix="lazare_mnt_", dir=images_dir)
     try:
         loop_dev, part = make_image(image, size_mb, fs)
         if fs == "fat32":
@@ -141,15 +141,15 @@ def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, carvex, f
             "corpus_manifest": os.path.abspath(os.path.join(corpus_dir, "manifest.json")),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
-        if carvex and os.path.exists(carvex):
+        if lazare and os.path.exists(lazare):
             try:
                 info = subprocess.run(
-                    [carvex, "info", image, "--json"],
+                    [lazare, "info", image, "--json"],
                     capture_output=True, text=True, check=True,
                 )
                 meta["fs_info"] = json.loads(info.stdout)["filesystem"]
             except Exception as exc:
-                print(f"warning: carvex info failed: {exc}")
+                print(f"warning: lazare info failed: {exc}")
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2)
         print(f"wrote {meta_path}: deleted={len(deleted)} kept={len(kept)}")
@@ -169,7 +169,7 @@ def main():
     ap.add_argument("--size-mb", type=int, default=64)
     ap.add_argument("--scenario", action="append", choices=["all-deleted", "mixed"])
     ap.add_argument("--fs", action="append", choices=["fat32", "ntfs"])
-    ap.add_argument("--carvex", default="")
+    ap.add_argument("--lazare", default="")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     check_tools()
@@ -183,17 +183,17 @@ def main():
         manifest = json.load(f)
     scenarios = args.scenario or ["all-deleted", "mixed"]
     filesystems = args.fs or ["fat32", "ntfs"]
-    carvex = args.carvex
-    if not carvex:
-        for cand in ("target/release/carvex", "target/debug/carvex"):
+    lazare = args.lazare
+    if not lazare:
+        for cand in ("target/release/lazare", "target/debug/lazare"):
             p = os.path.join(os.path.dirname(ROOT), cand)
             if os.path.exists(p):
-                carvex = p
+                lazare = p
                 break
     for scenario in scenarios:
         for fs in filesystems:
             build_one(scenario, fs, corpus_dir, manifest, images_dir,
-                      args.size_mb, carvex, args.force)
+                      args.size_mb, lazare, args.force)
     print("\nimages:")
     for name in sorted(os.listdir(images_dir)):
         if name.endswith(".img"):

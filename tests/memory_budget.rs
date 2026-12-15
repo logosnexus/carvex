@@ -3,10 +3,10 @@
 
 mod common;
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, DEFAULT_MAX_CANDIDATES};
-use carvex::signatures::FileType;
 use common::{jpeg_with_cluster_split, scan_options, MemSource, JPEG_1X1};
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, DEFAULT_MAX_CANDIDATES};
+use lazare::signatures::FileType;
 use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,8 +63,8 @@ impl ImageSource for SecondReadChanges {
 
 fn run_raw(
     image: Vec<u8>,
-    opts: &carvex::scan::ScanOptions,
-) -> anyhow::Result<carvex::scan::ScanReport> {
+    opts: &lazare::scan::ScanOptions,
+) -> anyhow::Result<lazare::scan::ScanReport> {
     let src = MemSource::new(image);
     let dir = tempfile::tempdir()?;
     let ctx = ScanContext::default();

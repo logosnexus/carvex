@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """H-32 experiment: JPEG entropy-cluster prefilter, break estimate, seam ranking.
 
-usage: h32_jpeg_join.py CARVEX CORPUS WORKDIR [N=100]
+usage: h32_jpeg_join.py LAZARE CORPUS WORKDIR [N=100]
 
 No production source is changed.  The script reproduces the X1 cluster rule,
 builds two-fragment baseline-JPEG layouts from the frozen corpus, filters tail
@@ -24,7 +24,7 @@ import time
 
 from PIL import Image
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 100
 CL = 4096
 MAX_GAP = 8
@@ -158,7 +158,7 @@ commit = subprocess.check_output(
 manifest = os.path.join(CORPUS, 'manifest.json')
 print('H-32 JPEG join experiment (no production source changed)')
 print('commit: ' + commit)
-print('binary (not used by experiment): {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary (not used by experiment): {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('Pillow: ' + Image.__version__)
 print('seed: {}, cluster: {}, max gap: {}, margin: {:.2f}, N={} per gap kind'.format(

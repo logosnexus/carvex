@@ -2,14 +2,14 @@
 """G9 documentation renderer/checker.
 
 The generated blocks are delimited by markers.  The scan flag table lives in
-docs/USAGE.md and is derived only from `carvex scan --help`; the test
+docs/USAGE.md and is derived only from `lazare scan --help`; the test
 count/breakdown lives in CONTRIBUTING.md and is derived from
 `cargo test --all-features --locked -- --list`, so stale documentation fails
 the check.
 
 Usage:
-    python3 bench/render_docs.py --check [--carvex PATH]
-    python3 bench/render_docs.py --write [--carvex PATH]
+    python3 bench/render_docs.py --check [--lazare PATH]
+    python3 bench/render_docs.py --write [--lazare PATH]
 """
 from __future__ import annotations
 
@@ -112,11 +112,11 @@ def render_table(records: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def generated_block(carvex: Path) -> str:
-    if not carvex.is_file():
-        raise SystemExit(f"carvex binary not found: {carvex}")
+def generated_block(lazare: Path) -> str:
+    if not lazare.is_file():
+        raise SystemExit(f"lazare binary not found: {lazare}")
     text = subprocess.run(
-        [str(carvex), "scan", "--help"],
+        [str(lazare), "scan", "--help"],
         check=True,
         capture_output=True,
         text=True,
@@ -205,7 +205,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="fail if a generated block is stale")
     parser.add_argument("--write", action="store_true", help="rewrite the generated blocks")
-    parser.add_argument("--carvex", type=Path, default=Path("target/release/carvex"))
+    parser.add_argument("--lazare", type=Path, default=Path("target/release/lazare"))
     parser.add_argument(
         "--flags-doc", type=Path, default=Path("docs/USAGE.md"),
         help="file holding the generated scan flag table",
@@ -218,7 +218,7 @@ def main() -> int:
     if args.check == args.write:
         parser.error("choose exactly one of --check or --write")
 
-    flags = generated_block(args.carvex.resolve())
+    flags = generated_block(args.lazare.resolve())
     tests, total = generated_test_block()
     flags_doc = args.flags_doc.resolve()
     tests_doc = args.tests_doc.resolve()
@@ -247,7 +247,7 @@ def main() -> int:
         report_diff(f"{args.tests_doc} test count", actual_tests, tests)
         return 1
     options = len(parse_scan_help(subprocess.run(
-        [str(args.carvex.resolve()), "scan", "--help"],
+        [str(args.lazare.resolve()), "scan", "--help"],
         check=True, capture_output=True, text=True,
     ).stdout))
     print(f"G9 GREEN: {options} scan options and {total} tests match docs")

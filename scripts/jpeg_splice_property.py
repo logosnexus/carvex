@@ -77,7 +77,7 @@ def build_pool(work: Path, corpus: Path) -> list[Path]:
     return pool
 
 
-def scan(carvex: Path, work: Path, payload: bytes, index: int) -> list[dict]:
+def scan(lazare: Path, work: Path, payload: bytes, index: int) -> list[dict]:
     image = work / f"case_{index}.img"
     image.write_bytes(b"\x00" * 4096 + payload + b"\x00" * 8192)
     out = work / f"out_{index}"
@@ -85,7 +85,7 @@ def scan(carvex: Path, work: Path, payload: bytes, index: int) -> list[dict]:
     report = work / f"report_{index}.json"
     proc = subprocess.run(
         [
-            str(carvex), "scan", str(image), "-o", str(out), "--mode", "raw",
+            str(lazare), "scan", str(image), "-o", str(out), "--mode", "raw",
             "--no-fs", "--min-size", "1", "--validate", "decode", "--quiet",
             "--json-report", str(report),
         ],
@@ -99,7 +99,7 @@ def scan(carvex: Path, work: Path, payload: bytes, index: int) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     parser.add_argument("--pairs", type=int, default=1000)
     parser.add_argument("--workdir", type=Path)
@@ -111,7 +111,7 @@ def main() -> None:
     args = parser.parse_args()
 
     rng = random.Random(70612)  # fixed for reproducibility
-    temp = tempfile.TemporaryDirectory(prefix="carvex-splice-") if args.workdir is None else None
+    temp = tempfile.TemporaryDirectory(prefix="lazare-splice-") if args.workdir is None else None
     work = Path(temp.name) if temp else args.workdir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     pool = build_pool(work, args.corpus)
@@ -129,7 +129,7 @@ def main() -> None:
         if hi <= lo:
             continue
         cut = rng.randrange(lo, hi + 1, align)
-        files = scan(args.carvex, work, b[:cut] + a[cut:], index)
+        files = scan(args.lazare, work, b[:cut] + a[cut:], index)
         top_label = any(
             f.get("validation") == "decoded" and f.get("sha256") not in originals
             for f in files

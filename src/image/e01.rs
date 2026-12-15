@@ -1304,7 +1304,7 @@ fn segment_paths(path: &Path) -> Result<SegmentSet> {
 }
 
 /// D-140: the file that segment 2 of the set starting at `first` would have,
-/// in either case, if one exists. E01 readers (carvex, libewf) take any such
+/// in either case, if one exists. E01 readers (lazare, libewf) take any such
 /// file as part of the set, so the writer refuses to put a new `.E01` beside
 /// it. Readers stop at the first missing name, so segment 2 is enough.
 pub(crate) fn existing_second_segment(first: &Path) -> Option<PathBuf> {

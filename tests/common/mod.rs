@@ -5,9 +5,9 @@
 
 #![allow(dead_code)]
 
-use carvex::io::ImageSource;
-use carvex::scan::{AlignMode, ScanMode, ScanOptions};
-use carvex::signatures::{FileType, PdfEofMode, ValidationMode};
+use lazare::io::ImageSource;
+use lazare::scan::{AlignMode, ScanMode, ScanOptions};
+use lazare::signatures::{FileType, PdfEofMode, ValidationMode};
 use std::io;
 use std::process::Command;
 use std::sync::Arc;
@@ -53,7 +53,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         max_size: 64 * 1024 * 1024,
         max_truncated_size: 16 * 1024 * 1024,
         max_memory: 1024 * 1024 * 1024,
-        max_validator_memory: carvex::signatures::DEFAULT_MAX_VALIDATOR_MEMORY,
+        max_validator_memory: lazare::signatures::DEFAULT_MAX_VALIDATOR_MEMORY,
         chunk_size: 64 * 1024,
         threads: 0,
         min_score: 50,
@@ -66,23 +66,23 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         suppress_nested: true,
         validate: ValidationMode::Structure,
         align: AlignMode::None,
-        sync: carvex::scan::SyncMode::Batch,
+        sync: lazare::scan::SyncMode::Batch,
         force: false,
         quiet: true,
         verbose: false,
         manifest: false,
         partition: "largest".to_string(),
         include_gaps: false,
-        max_candidates: carvex::scan::DEFAULT_MAX_CANDIDATES,
-        max_work_per_candidate: carvex::scan::DEFAULT_MAX_WORK_PER_CANDIDATE,
-        max_output: carvex::scan::DEFAULT_MAX_OUTPUT,
-        time_budget: std::time::Duration::from_secs(carvex::scan::DEFAULT_TIME_BUDGET_SECS),
-        max_regions: carvex::scan::DEFAULT_MAX_REGIONS,
+        max_candidates: lazare::scan::DEFAULT_MAX_CANDIDATES,
+        max_work_per_candidate: lazare::scan::DEFAULT_MAX_WORK_PER_CANDIDATE,
+        max_output: lazare::scan::DEFAULT_MAX_OUTPUT,
+        time_budget: std::time::Duration::from_secs(lazare::scan::DEFAULT_TIME_BUDGET_SECS),
+        max_regions: lazare::scan::DEFAULT_MAX_REGIONS,
         fragment_recovery: false,
-        max_gap: carvex::scan::DEFAULT_MAX_GAP_CLUSTERS,
-        max_frag_candidates: carvex::scan::DEFAULT_MAX_FRAG_CANDIDATES,
-        frag_time_limit: std::time::Duration::from_millis(carvex::scan::DEFAULT_FRAG_TIME_LIMIT_MS),
-        max_fragments: carvex::scan::DEFAULT_MAX_FRAGMENTS,
+        max_gap: lazare::scan::DEFAULT_MAX_GAP_CLUSTERS,
+        max_frag_candidates: lazare::scan::DEFAULT_MAX_FRAG_CANDIDATES,
+        frag_time_limit: std::time::Duration::from_millis(lazare::scan::DEFAULT_FRAG_TIME_LIMIT_MS),
+        max_fragments: lazare::scan::DEFAULT_MAX_FRAGMENTS,
         free_stream: false,
         metadata: false,
     }
@@ -294,7 +294,7 @@ pub fn fat32_volume_sectors_spc(total_sectors: u32, spc: u8) -> Vec<u8> {
     boot[0x20..0x24].copy_from_slice(&total_sectors.to_le_bytes());
     boot[0x24..0x28].copy_from_slice(&fat_sectors.to_le_bytes());
     boot[0x2C..0x30].copy_from_slice(&2u32.to_le_bytes());
-    boot[0x47..0x52].copy_from_slice(b"CARVEX     ");
+    boot[0x47..0x52].copy_from_slice(b"LAZARE     ");
     boot[0x52..0x57].copy_from_slice(b"FAT32");
     boot[510..512].copy_from_slice(&[0x55, 0xAA]);
 

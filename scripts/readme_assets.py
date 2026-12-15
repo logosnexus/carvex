@@ -3,8 +3,8 @@
 
 Outputs (all under ``docs/assets/``):
 
-* ``carvex-banner.svg``   - the README banner.
-* ``carvex-scan.svg``     - a real ``carvex scan`` terminal session, recorded
+* ``lazare-banner.svg``   - the README banner.
+* ``lazare-scan.svg``     - a real ``lazare scan`` terminal session, recorded
   from the release binary on a synthetic FAT32 demo image and rendered to SVG.
 * ``social-preview.png``  - a 1280x640 card for the GitHub social preview
   (written only when ``cairosvg`` is installed).
@@ -12,13 +12,13 @@ Outputs (all under ``docs/assets/``):
 Text is converted to vector outlines with fontTools, so the SVGs look the same
 on every machine and need no web fonts.  The script needs Python 3.9+,
 ``fonttools`` (``python3 -m pip install fonttools``), the Inter and DejaVu Sans
-Mono fonts, and a built ``carvex`` binary.  ``script(1)`` from util-linux is
+Mono fonts, and a built ``lazare`` binary.  ``script(1)`` from util-linux is
 used to give the scan a pseudo-terminal, so the recording shows the banner and
 colours exactly as an examiner sees them.
 
 Usage:
     cargo build --release --locked
-    python3 scripts/readme_assets.py --carvex target/release/carvex
+    python3 scripts/readme_assets.py --lazare target/release/lazare
 """
 from __future__ import annotations
 
@@ -53,13 +53,13 @@ FONT_DIRS = [
 
 
 def find_font(name: str) -> Path:
-    env = os.environ.get("CARVEX_FONT_DIR")
+    env = os.environ.get("LAZARE_FONT_DIR")
     dirs = ([Path(env)] if env else []) + FONT_DIRS
     for d in dirs:
         candidate = d / name
         if candidate.exists():
             return candidate
-    raise SystemExit(f"font not found: {name} (set CARVEX_FONT_DIR)")
+    raise SystemExit(f"font not found: {name} (set LAZARE_FONT_DIR)")
 
 
 class Glyphs:
@@ -122,6 +122,7 @@ class Glyphs:
 INTER_XB = "Inter-ExtraBold.otf"
 INTER_SB = "Inter-SemiBold.otf"
 INTER_MD = "Inter-Medium.otf"
+INTER_MI = "Inter-MediumItalic.otf"
 MONO = "DejaVuSansMono.ttf"
 MONO_B = "DejaVuSansMono-Bold.ttf"
 
@@ -148,7 +149,7 @@ def hex_rows(seed: str, rows: int, cols: int) -> list[str]:
 
 
 def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
-    """Draw the CarveX banner; ``social`` lays it out for a 1280x640 card."""
+    """Draw the Lazare banner; ``social`` lays it out for a 1280x640 card."""
     parts = []
     parts.append(
         f'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
@@ -163,7 +164,7 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
             f'<rect width="{w}" height="{h}" rx="{0 if social else 18}" fill="url(#glow)"/>']
 
     # Faint hex dump across the whole card: the raw bytes of a disk image.
-    rows = hex_rows("carvex", 30, 44)
+    rows = hex_rows("lazare", 30, 44)
     line_h = 21
     for i, row in enumerate(rows):
         y = 26 + i * line_h
@@ -173,9 +174,9 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
 
     top = 92 if not social else 182
     left, right = 88, w - 88
-    bottom = top + 196
+    bottom = top + 218
     # Carving window: the header and footer bytes bracket the recovered file,
-    # as in carvex's own terminal banner.
+    # as in lazare's own terminal banner.
     lab = 17
     hdr_txt, hdr_off = "FF D8 FF", "0x0000A000"
     ftr_txt, ftr_off = "FF D9", "0x0000D133"
@@ -198,20 +199,19 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
     body.append(g.text(ftr_txt, right - 34 - fw, bottom + 6, MONO_B, lab, GREEN))
     body.append(f'<path d="M{right - 34 + pad} {bottom} H{right} V{bottom - 26}" {stroke}/>')
 
-    # Wordmark and tagline.
+    # Wordmark, tagline and one-line description.
     tx = left + 52
-    body.append(g.text("Carve", tx, top + 118, INTER_XB, 104, FG, spacing=-2.5))
-    cw = g.width("Carve", INTER_XB, 104, spacing=-2.5)
-    body.append(g.text("X", tx + cw - 1, top + 118, INTER_XB, 104, GREEN))
+    body.append(g.text("Lazare", tx, top + 118, INTER_XB, 104, FG, spacing=-2.5))
+    body.append(g.text("Lazare, veni foras", tx + 4, top + 160, INTER_MI, 27, GREEN))
     body.append(g.text("Filesystem-aware file carving for digital forensics",
-                       tx + 4, top + 162, INTER_MD, 25, "#c9d1d9"))
+                       tx + 4, top + 192, INTER_MD, 19, "#c9d1d9"))
 
     # Cluster map: allocated clusters are skipped, free clusters are scanned,
     # carved files light up inside the free space.
     cols, crow = 18, 7
     cell, gap = 15, 5
     gx = right - 48 - cols * (cell + gap) + gap
-    gy = top + 34
+    gy = top + 45
     allocated = {(r, c) for r in range(crow) for c in range(cols)
                  if (r * 7 + c * 3) % 11 in (0, 1, 5) or (r in (0, 1) and c < 6)}
     carved = set()
@@ -254,7 +254,7 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
 def write_banner(path: Path, w: int = 1280, h: int = 420, social: bool = False) -> str:
     g = Glyphs()
     extra, body = banner_body(g, w, h, social)
-    title = "CarveX - filesystem-aware file carving for digital forensics"
+    title = "Lazare - filesystem-aware file carving for digital forensics"
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
         f'role="img" aria-labelledby="t">'
@@ -418,8 +418,8 @@ def build_demo_image(out: Path, tmp: Path) -> Path:
     return path
 
 
-def record_scan(carvex: Path, workdir: Path, cols: int) -> str:
-    cmd = f"{shlex.quote(str(carvex))} scan evidence.img -o recovered --manifest --json-report report.json"
+def record_scan(lazare: Path, workdir: Path, cols: int) -> str:
+    cmd = f"{shlex.quote(str(lazare))} scan evidence.img -o recovered --manifest --json-report report.json"
     env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", TERM="xterm-256color",
                COLUMNS=str(cols), TZ="UTC")
     env.pop("NO_COLOR", None)
@@ -428,7 +428,7 @@ def record_scan(carvex: Path, workdir: Path, cols: int) -> str:
                          capture_output=True)
     if res.returncode != 0:
         sys.stderr.write(res.stdout.decode(errors="replace"))
-        raise SystemExit(f"carvex scan failed with exit code {res.returncode}")
+        raise SystemExit(f"lazare scan failed with exit code {res.returncode}")
     return res.stdout.decode("utf-8", errors="replace")
 
 
@@ -506,7 +506,7 @@ def write_terminal(path: Path, lines, prompt: str, cols: int) -> None:
         f'<circle cx="22" cy="17" r="6" fill="#ff5f57"/><circle cx="42" cy="17" r="6" fill="#febc2e"/>'
         f'<circle cx="62" cy="17" r="6" fill="#28c840"/>',
     ]
-    t = "carvex scan"
+    t = "lazare scan"
     body.append(g.text(t, width / 2 - g.width(t, INTER_SB, 13) / 2, 22, INTER_SB, 13, MUTED))
     y = top
     body.append(g.text("$ ", padx, y, MONO_B, size, GREEN))
@@ -527,7 +527,7 @@ def write_terminal(path: Path, lines, prompt: str, cols: int) -> None:
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="t">'
-        f'<title id="t">carvex scan recovering deleted files from a FAT32 image</title>'
+        f'<title id="t">lazare scan recovering deleted files from a FAT32 image</title>'
         + g.defs_xml() + "".join(body) + "</svg>\n"
     )
     path.write_text(svg)
@@ -535,12 +535,12 @@ def write_terminal(path: Path, lines, prompt: str, cols: int) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--carvex", type=Path, default=ROOT / "target/release/carvex")
+    parser.add_argument("--lazare", type=Path, default=ROOT / "target/release/lazare")
     parser.add_argument("--cols", type=int, default=96)
     args = parser.parse_args()
     ASSETS.mkdir(parents=True, exist_ok=True)
 
-    write_banner(ASSETS / "carvex-banner.svg")
+    write_banner(ASSETS / "lazare-banner.svg")
     social = write_banner(ASSETS / ".social.svg", 1280, 640, social=True)
     try:
         import cairosvg  # type: ignore
@@ -552,11 +552,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         build_demo_image(tmp, tmp)
-        raw = record_scan(args.carvex.resolve(), tmp, args.cols)
+        raw = record_scan(args.lazare.resolve(), tmp, args.cols)
         lines = emulate(raw)
         report = json.loads((tmp / "report.json").read_text())
-    write_terminal(ASSETS / "carvex-scan.svg", lines,
-                   "carvex scan evidence.img -o recovered --manifest --json-report report.json",
+    write_terminal(ASSETS / "lazare-scan.svg", lines,
+                   "lazare scan evidence.img -o recovered --manifest --json-report report.json",
                    args.cols)
     files = report.get("files", [])
     print(f"wrote {ASSETS.relative_to(ROOT)}: banner, social preview, scan ({len(files)} files carved)")

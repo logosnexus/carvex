@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn image_file(dir: &Path) -> PathBuf {
@@ -300,7 +300,7 @@ fn the_log_file_is_plain_text_and_appends() {
         !has_ansi(&text),
         "the log file never holds escape sequences: {text:?}"
     );
-    assert!(text.starts_with("# CarveX v"), "{text}");
+    assert!(text.starts_with("# Lazare v"), "{text}");
     assert!(text.contains("-- Run configuration"), "{text}");
     assert_eq!(finding_lines(&text).len(), 3, "{text}");
     assert!(text.contains("ending @"), "{text}");
@@ -312,7 +312,7 @@ fn the_log_file_is_plain_text_and_appends() {
     run(2);
     let twice = fs::read_to_string(&log).unwrap();
     assert_eq!(
-        twice.matches("# CarveX v").count(),
+        twice.matches("# Lazare v").count(),
         2,
         "appended, not replaced"
     );
@@ -518,7 +518,7 @@ fn scan_help_is_grouped_and_ends_with_examples() {
     let tail = help.rsplit("Examples:").next().unwrap_or_default();
     let examples = tail
         .lines()
-        .filter(|l| l.trim_start().starts_with("carvex "))
+        .filter(|l| l.trim_start().starts_with("lazare "))
         .count();
     assert!(
         (3..=5).contains(&examples),
@@ -628,7 +628,7 @@ mod pty {
         format!("'{}'", arg.replace('\'', "'\\''"))
     }
 
-    /// The raw terminal transcript and the exit code of `carvex <args>` run
+    /// The raw terminal transcript and the exit code of `lazare <args>` run
     /// on a terminal `cols` columns wide; `None` when `script` is missing.
     pub fn run(cols: u32, args: &[&str], env: &[(&str, &str)]) -> Option<(String, i32)> {
         let probe = Command::new("script")
@@ -970,7 +970,7 @@ fn is_banner_glyph(c: char) -> bool {
 
 /// The first row of the wordmark, without its indent.
 #[cfg(target_os = "linux")]
-const WORDMARK_FIRST_ROW: &str = "██████╗ █████╗ ██████╗ ██╗   ██╗███████╗██╗  ██╗";
+const WORDMARK_FIRST_ROW: &str = "██╗      █████╗ ███████╗ █████╗ ██████╗ ███████╗";
 
 #[test]
 fn a_pipe_never_gets_a_non_ascii_byte_even_when_everything_else_says_unicode() {
@@ -997,7 +997,7 @@ fn a_pipe_never_gets_a_non_ascii_byte_even_when_everything_else_says_unicode() {
     assert!(has_ansi(&raw), "--color always still colours it");
     let e = strip_ansi(&raw);
     assert!(
-        e.contains("authorized forensic") && e.contains("C   A   R   V   E   X"),
+        e.contains("authorized forensic") && e.contains("L   A   Z   A   R   E"),
         "forced colour shows the ASCII banner:\n{e}"
     );
     // The plain layout that scripts read.
@@ -1096,7 +1096,7 @@ fn a_utf8_terminal_gets_the_window_banner_and_the_designed_layout() {
     );
     assert_eq!(rows[bottom].chars().count(), 58, "{text}");
     assert!(
-        rows[bottom + 1].starts_with("    carve · recover · restore"),
+        rows[bottom + 1].starts_with("    Lazare, veni foras"),
         "{text}"
     );
     assert!(rows[bottom + 1].ends_with("multi-format"), "{text}");
@@ -1194,7 +1194,7 @@ fn a_non_utf8_terminal_gets_the_ascii_banner_in_the_same_layout() {
             "LC_ALL={locale}: not ASCII:\n{text}"
         );
         assert!(
-            text.contains("C   A   R   V   E   X"),
+            text.contains("L   A   Z   A   R   E"),
             "LC_ALL={locale}:\n{text}"
         );
         assert!(!text.contains("FF D8 FF"), "LC_ALL={locale}:\n{text}");
@@ -1221,7 +1221,7 @@ fn an_east_asian_locale_gets_the_ascii_banner() {
         assert_eq!(code, 0, "{text}");
         let odd: String = strip_ansi(&raw).chars().filter(|c| !c.is_ascii()).collect();
         assert!(odd.is_empty(), "LC_ALL={locale}: {odd:?}\n{text}");
-        assert!(text.contains("C   A   R   V   E   X"), "{text}");
+        assert!(text.contains("L   A   Z   A   R   E"), "{text}");
     }
 }
 
@@ -1243,7 +1243,7 @@ fn no_color_strips_the_colour_but_keeps_the_window_banner_glyphs() {
         rows.iter().any(|r| r.starts_with("┌── FF D8 FF ")),
         "{text}"
     );
-    assert!(text.contains("carve · recover · restore"), "{text}");
+    assert!(text.contains("Lazare, veni foras"), "{text}");
 }
 
 #[cfg(target_os = "linux")]
@@ -1292,7 +1292,7 @@ fn the_window_banner_needs_59_columns_and_never_wraps() {
     let text = rows.join("\n");
     assert_eq!(code, 0, "{text}");
     assert!(strip_ansi(&raw).is_ascii(), "{text}");
-    assert!(text.contains("CarveX v"), "{text}");
+    assert!(text.contains("Lazare v"), "{text}");
     assert!(!text.contains("FF D8 FF"), "{text}");
 }
 
@@ -1332,7 +1332,7 @@ fn a_dumb_terminal_no_banner_and_quiet_stay_ascii_in_a_utf8_locale() {
     assert_eq!(finding_lines(&text).len(), 3, "{text}");
 }
 
-/// Review request (D-138): `carvex image` and `carvex info` on a terminal show
+/// Review request (D-138): `lazare image` and `lazare info` on a terminal show
 /// the same banner as `scan`, and `--no-banner` removes it.
 #[cfg(target_os = "linux")]
 #[test]

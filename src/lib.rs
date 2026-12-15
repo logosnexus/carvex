@@ -1,4 +1,4 @@
-//! `CarveX`: structural file carving for JPEG, PNG, PDF, DOCX, XLSX and
+//! `Lazare`: structural file carving for JPEG, PNG, PDF, DOCX, XLSX and
 //! `SQLite` files. Every supported signature is scanned by default (D-141).
 //!
 //! The library is deliberately small and dependency-light so that the parsers
@@ -25,12 +25,12 @@
 
 /// Command-line argument parsing and top-level command dispatch.
 pub mod cli;
-/// EWF-E01 writer behind `carvex image --output-format e01`.
+/// EWF-E01 writer behind `lazare image --output-format e01`.
 pub mod ewf_write;
 pub mod fs;
 pub mod html;
 pub mod image;
-/// Read-error-tolerant copy of a source to a raw image (`carvex image`).
+/// Read-error-tolerant copy of a source to a raw image (`lazare image`).
 pub mod imaging;
 pub mod io;
 /// Report serialization, schema validation helpers, and output formatting.

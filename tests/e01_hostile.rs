@@ -5,8 +5,8 @@
 //! last byte of the file, so the pre-H-55 linear boundary search visits every
 //! padding descriptor for every chunk.
 
-use carvex::image::{ContainerLimits, E01Image, OnReadError, OpenStopped};
-use carvex::io::ImageSource;
+use lazare::image::{ContainerLimits, E01Image, OnReadError, OpenStopped};
+use lazare::io::ImageSource;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -69,7 +69,7 @@ fn hostile_e01(dir: &Path, name: &str, chunks: usize, sections: usize) -> PathBu
 }
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("carvex_h55_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lazare_h55_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -238,13 +238,13 @@ mod cli_stop_while_opening {
             .is_ok_and(|status| status.success())
     }
 
-    /// The pid of the traced carvex among the children of `parent` (strace).
+    /// The pid of the traced lazare among the children of `parent` (strace).
     /// strace forks short-lived helper processes while it starts, and the
     /// tracee is still a copy of strace until its `exec`, so the first child
-    /// is not necessarily carvex: choose the child whose executable is.
+    /// is not necessarily lazare: choose the child whose executable is.
     fn child_pid(parent: u32) -> Option<u32> {
         let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).ok()?;
-        let carvex = Path::new(env!("CARGO_BIN_EXE_carvex"))
+        let lazare = Path::new(env!("CARGO_BIN_EXE_lazare"))
             .file_name()?
             .to_owned();
         children
@@ -254,7 +254,7 @@ mod cli_stop_while_opening {
                 fs::read_link(format!("/proc/{pid}/exe"))
                     .ok()
                     .and_then(|exe| exe.file_name().map(std::ffi::OsStr::to_owned))
-                    .is_some_and(|name| name == carvex)
+                    .is_some_and(|name| name == lazare)
             })
     }
 
@@ -273,7 +273,7 @@ mod cli_stop_while_opening {
 
     /// The traced run. Dropping it while the run is still alive (a failed
     /// assertion unwinding) kills the whole process group, so that a red test
-    /// cannot leave strace and a scanning carvex behind.
+    /// cannot leave strace and a scanning lazare behind.
     struct Held {
         child: Child,
         done: bool,
@@ -303,7 +303,7 @@ mod cli_stop_while_opening {
             "-e",
         ])
         .arg(format!("inject=openat:delay_enter={HOLD_US}"))
-        .arg(env!("CARGO_BIN_EXE_carvex"))
+        .arg(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),
@@ -321,7 +321,7 @@ mod cli_stop_while_opening {
         .stderr(Stdio::piped())
         .process_group(0);
         Held {
-            child: cmd.spawn().expect("spawn carvex under strace"),
+            child: cmd.spawn().expect("spawn lazare under strace"),
             done: false,
         }
     }
@@ -336,7 +336,7 @@ mod cli_stop_while_opening {
             // Past the deadline `held` is dropped by the panic and kills the run.
             assert!(
                 Instant::now() < deadline,
-                "carvex did not stop while opening"
+                "lazare did not stop while opening"
             );
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -384,25 +384,25 @@ mod cli_stop_while_opening {
         let report = dir.join("report.json");
         let held = spawn_held(&image, &dir.join("out"), &report, &[]);
         let deadline = Instant::now() + Duration::from_secs(30);
-        let carvex_pid = loop {
+        let lazare_pid = loop {
             if let Some(pid) = child_pid(held.child.id()) {
                 break pid;
             }
-            assert!(Instant::now() < deadline, "strace never started carvex");
+            assert!(Instant::now() < deadline, "strace never started lazare");
             std::thread::sleep(Duration::from_millis(5));
         };
-        while !sigint_handler_installed(carvex_pid) {
+        while !sigint_handler_installed(lazare_pid) {
             assert!(Instant::now() < deadline, "no SIGINT handler installed");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // The `openat` is held for 1.5 s; the signal goes to carvex only and
+        // The `openat` is held for 1.5 s; the signal goes to lazare only and
         // is handled by its `ctrlc` thread well before the hold ends.
         std::thread::sleep(Duration::from_millis(300));
         let status = Command::new("kill")
-            .args(["-s", "INT", &carvex_pid.to_string()])
+            .args(["-s", "INT", &lazare_pid.to_string()])
             .status()
             .expect("run kill");
-        assert!(status.success(), "kill -s INT {carvex_pid} failed");
+        assert!(status.success(), "kill -s INT {lazare_pid} failed");
         let (code, stderr) = finish(held);
         assert_eq!(code, Some(4), "stderr: {stderr}");
         assert!(

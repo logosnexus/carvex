@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CarveX release gate (harness.md §4.2; supersedes the old guide-v2 header).
+# Lazare release gate (harness.md §4.2; supersedes the old guide-v2 header).
 #
 # Every command must succeed before a change is considered done.  Optional
 # tools or prerequisites that are not installed are reported as SKIPPED with a
@@ -89,32 +89,32 @@ echo "== release build =="
 cargo build --release --locked
 
 echo "== docs check (G9) =="
-python3 bench/render_docs.py --check --carvex target/release/carvex
+python3 bench/render_docs.py --check --lazare target/release/lazare
 
 echo "== status labels (H-31) =="
 python3 scripts/check_status.py
 
 echo "== performance gate (G8) =="
-python3 scripts/perf_gate.py --carvex target/release/carvex
+python3 scripts/perf_gate.py --lazare target/release/lazare
 
 echo "== Part O performance gate (H-46) =="
 if python3 -c "import PIL" >/dev/null 2>&1; then
-    python3 scripts/perf_gate_o.py --carvex target/release/carvex --self-check
+    python3 scripts/perf_gate_o.py --lazare target/release/lazare --self-check
 else
-    echo "SKIPPED Part O O-SYNTH (Pillow not installed); image scenarios below still SKIP without CARVEX_BENCH_E01"
-    python3 scripts/perf_gate_o.py --carvex target/release/carvex
+    echo "SKIPPED Part O O-SYNTH (Pillow not installed); image scenarios below still SKIP without LAZARE_BENCH_E01"
+    python3 scripts/perf_gate_o.py --lazare target/release/lazare
 fi
 
 echo "== coverage (G5) =="
 if cargo llvm-cov --version >/dev/null 2>&1; then
-    scripts/coverage.sh "${CARVEX_COVERAGE_MIN:-70}"
+    scripts/coverage.sh "${LAZARE_COVERAGE_MIN:-70}"
 else
     echo "SKIPPED coverage (cargo-llvm-cov not installed)"
 fi
 
 echo "== fuzz smoke (G5) =="
 if command -v cargo-fuzz >/dev/null 2>&1 && cargo +nightly fuzz --version >/dev/null 2>&1; then
-    scripts/fuzz.sh "${CARVEX_FUZZ_SECONDS:-60}"
+    scripts/fuzz.sh "${LAZARE_FUZZ_SECONDS:-60}"
 else
     echo "SKIPPED fuzz smoke (cargo-fuzz or nightly toolchain not installed)"
 fi
@@ -136,9 +136,9 @@ fi
 # image plus carved output).
 REPRO_WORK="$(mktemp -d -p target)"
 trap 'rm -rf "$REPRO_WORK"' EXIT
-REPRO_ARGS=(--carvex target/release/carvex --corpus bench/corpus
+REPRO_ARGS=(--lazare target/release/lazare --corpus bench/corpus
             --workdir "$REPRO_WORK" --assert --xfail scripts/repro_xfail.txt)
-if [ "${CARVEX_REQUIRE_IMAGES:-0}" = 1 ]; then
+if [ "${LAZARE_REQUIRE_IMAGES:-0}" = 1 ]; then
     REPRO_ARGS+=(--require-all)
 fi
 if [ -f "$NTFS_IMG" ]; then
@@ -154,12 +154,12 @@ fi
 python3 scripts/review_repro.py "${REPRO_ARGS[@]}"
 
 echo "== declared-size scan plans (X08b/X26) =="
-python3 scripts/repro_x08b.py --carvex target/release/carvex
-python3 scripts/repro_x26.py --carvex target/release/carvex
+python3 scripts/repro_x08b.py --lazare target/release/lazare
+python3 scripts/repro_x26.py --lazare target/release/lazare
 
 echo "== golden (G7) =="
 if [ -f "bench/images/all-deleted_fat32.json" ]; then
-    python3 scripts/golden.py --carvex target/release/carvex
+    python3 scripts/golden.py --lazare target/release/lazare
 else
     echo "SKIPPED golden (bench images missing)"
 fi

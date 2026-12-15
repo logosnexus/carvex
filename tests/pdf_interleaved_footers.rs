@@ -12,11 +12,11 @@
 
 mod common;
 
-use carvex::fs;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode};
-use carvex::signatures::{FileType, ValidationMode};
 use common::{fat32_interleaved, pdf_with_cluster_split, scan_options, MemSource};
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode};
+use lazare::signatures::{FileType, ValidationMode};
 use std::sync::{Arc, Mutex};
 
 const CLUSTER: usize = 4096;
@@ -84,7 +84,7 @@ fn a_head_that_runs_into_another_files_footer_is_still_stitched() {
     let (a, b) = pair(true, true);
     let written = scan(fat32_interleaved(&a, &b, CLUSTER), true);
     for (name, doc) in [("A", &a), ("B", &b)] {
-        let hash = carvex::util::sha256_hex(doc);
+        let hash = lazare::util::sha256_hex(doc);
         let found = written.iter().find(|f| f.3 == hash);
         assert!(
             found.is_some(),
@@ -106,7 +106,7 @@ fn a_head_that_runs_into_another_files_footer_is_still_stitched() {
 fn a_carve_ends_at_the_first_footer_that_no_revision_follows() {
     let (a, b) = pair(true, false);
     let written = scan(fat32_interleaved(&a, &b, CLUSTER), false);
-    let hash_b = carvex::util::sha256_hex(&b);
+    let hash_b = lazare::util::sha256_hex(&b);
     assert!(
         written
             .iter()

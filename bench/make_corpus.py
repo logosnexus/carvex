@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a deterministic JPEG/PNG/PDF corpus for CarveX benchmarks.
+"""Generate a deterministic JPEG/PNG/PDF corpus for Lazare benchmarks.
 
 Requirements: Python 3, Pillow, numpy. exiftool/ImageMagick are optional and
 used for the EXIF-thumbnail and interlaced-PNG edge cases.
@@ -46,7 +46,7 @@ def image(w, h, mode="RGB", seed=1):
         y1 = min(h, int(y0 + rng.integers(20, max(h // 3, 21))))
         color = tuple(int(v) for v in rng.integers(0, 256, 3))
         d.rectangle([int(x0), int(y0), int(x1), int(y1)], outline=color, width=3)
-    d.text((12, 12), f"CarveX corpus {w}x{h} seed={seed}", fill=(255, 255, 255))
+    d.text((12, 12), f"Lazare corpus {w}x{h} seed={seed}", fill=(255, 255, 255))
     if mode == "RGBA":
         return im.convert("RGBA")
     if mode == "L":
@@ -72,7 +72,7 @@ def text_pdf(page_count=2, seed=1, incremental=False, padding=0):
     ).split()
     lines = []
     for p in range(page_count):
-        lines.append(f"CarveX synthetic document - page {p + 1} of {page_count}")
+        lines.append(f"Lazare synthetic document - page {p + 1} of {page_count}")
         for _ in range(28 + padding):
             lines.append(" ".join(rng.choice(words) for _ in range(rng.randint(8, 14))))
         lines.append("")

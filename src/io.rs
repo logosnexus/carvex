@@ -143,10 +143,10 @@ struct WindowsDevice {
 /// length and logical sector size.  `None` for anything else.
 #[cfg(windows)]
 fn windows_device(file: &File) -> Option<WindowsDevice> {
-    let geometry = carvex_winio::device_geometry(file).ok()?;
+    let geometry = lazare_winio::device_geometry(file).ok()?;
     // A volume handle stops at the end of its file system unless this is
     // allowed; a disk handle does not need it and may refuse it.
-    let _ = carvex_winio::allow_extended_volume_reads(file);
+    let _ = lazare_winio::allow_extended_volume_reads(file);
     Some(WindowsDevice {
         len: geometry.length,
         align: device_read_unit(geometry.length, geometry.logical_sector),

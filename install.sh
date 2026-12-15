@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Install a prebuilt CarveX archive for the current Linux or macOS host.
+# Install a prebuilt Lazare archive for the current Linux or macOS host.
 #
 # Usage:
 #   ./install.sh
-#   CARVEX_VERSION=0.1.0 ./install.sh
-#   CARVEX_LIBC=gnu ./install.sh          # Linux x86_64 only; glibc 2.28+
-#   CARVEX_INSTALL_DIR="$HOME/bin" ./install.sh
+#   LAZARE_VERSION=0.1.0 ./install.sh
+#   LAZARE_LIBC=gnu ./install.sh          # Linux x86_64 only; glibc 2.28+
+#   LAZARE_INSTALL_DIR="$HOME/bin" ./install.sh
 #
 # Release assets are verified against the published SHA256SUMS before the
 # binary is installed. Windows users should download the .zip release archive.
 set -euo pipefail
 
-REPO="${CARVEX_REPO:-logosnexus/carvex}"
-VERSION="${CARVEX_VERSION:-}"
-INSTALL_DIR="${CARVEX_INSTALL_DIR:-$HOME/.local/bin}"
-VERIFY_ATTESTATION="${CARVEX_VERIFY_ATTESTATION:-0}"
+REPO="${LAZARE_REPO:-logosnexus/carvex}"
+VERSION="${LAZARE_VERSION:-}"
+INSTALL_DIR="${LAZARE_INSTALL_DIR:-$HOME/.local/bin}"
+VERIFY_ATTESTATION="${LAZARE_VERIFY_ATTESTATION:-0}"
 
 die() {
     printf 'install.sh: %s\n' "$*" >&2
@@ -57,11 +57,11 @@ esac
 
 case "$os-$arch" in
     linux-x86_64)
-        libc="${CARVEX_LIBC:-musl}"
+        libc="${LAZARE_LIBC:-musl}"
         case "$libc" in
             musl) target=x86_64-unknown-linux-musl ;;
             gnu) target=x86_64-unknown-linux-gnu ;;
-            *) die "CARVEX_LIBC must be musl or gnu, got: $libc" ;;
+            *) die "LAZARE_LIBC must be musl or gnu, got: $libc" ;;
         esac
         ;;
     linux-aarch64)
@@ -74,7 +74,7 @@ case "$os-$arch" in
         target=aarch64-apple-darwin
         ;;
     *)
-        die "no CarveX release archive for $os-$arch"
+        die "no Lazare release archive for $os-$arch"
         ;;
 esac
 
@@ -87,14 +87,14 @@ fi
 VERSION="${VERSION#v}"
 [ -n "$VERSION" ] || die "could not determine a release version"
 
-if [ -n "${CARVEX_BASE_URL:-}" ]; then
-    base_url="$CARVEX_BASE_URL"
+if [ -n "${LAZARE_BASE_URL:-}" ]; then
+    base_url="$LAZARE_BASE_URL"
 else
     base_url="https://github.com/$REPO/releases/download/v$VERSION"
 fi
 
-archive="carvex-$VERSION-$target.tar.gz"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/carvex-install.XXXXXX")"
+archive="lazare-$VERSION-$target.tar.gz"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/lazare-install.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 printf 'Downloading %s\n' "$archive"
@@ -115,8 +115,8 @@ fi
 
 mkdir "$tmp/extract"
 tar -xzf "$tmp/$archive" -C "$tmp/extract"
-binary="$tmp/extract/carvex"
-[ -f "$binary" ] || die "archive does not contain carvex"
+binary="$tmp/extract/lazare"
+[ -f "$binary" ] || die "archive does not contain lazare"
 chmod +x "$binary"
 
 reported="$("$binary" --version | head -n 1 | tr -d '\r')"
@@ -126,10 +126,10 @@ case "$reported" in
 esac
 
 mkdir -p "$INSTALL_DIR"
-install -m 0755 "$binary" "$INSTALL_DIR/carvex"
-printf 'Installed carvex %s (%s) to %s/carvex\n' "$VERSION" "$target" "$INSTALL_DIR"
+install -m 0755 "$binary" "$INSTALL_DIR/lazare"
+printf 'Installed lazare %s (%s) to %s/lazare\n' "$VERSION" "$target" "$INSTALL_DIR"
 
 case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
-    *) printf 'Add %s to PATH to run carvex from any directory.\n' "$INSTALL_DIR" ;;
+    *) printf 'Add %s to PATH to run lazare from any directory.\n' "$INSTALL_DIR" ;;
 esac

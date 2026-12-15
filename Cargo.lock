@@ -144,39 +144,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "carvex"
-version = "0.1.0"
-dependencies = [
- "anstream",
- "anstyle",
- "anyhow",
- "carvex-winio",
- "clap",
- "crc32fast",
- "ctrlc",
- "flate2",
- "jpeg-decoder",
- "md-5",
- "memchr",
- "mimalloc",
- "proptest",
- "rayon",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "terminal_size",
-]
-
-[[package]]
-name = "carvex-winio"
-version = "0.1.0"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -470,6 +437,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 dependencies = [
  "rayon",
+]
+
+[[package]]
+name = "lazare"
+version = "0.1.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "anyhow",
+ "clap",
+ "crc32fast",
+ "ctrlc",
+ "flate2",
+ "jpeg-decoder",
+ "lazare-winio",
+ "md-5",
+ "memchr",
+ "mimalloc",
+ "proptest",
+ "rayon",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "terminal_size",
+]
+
+[[package]]
+name = "lazare-winio"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

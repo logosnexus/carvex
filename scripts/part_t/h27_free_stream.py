@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """H-27 acceptance measurement for the production --free-stream flag.
 
-usage: h27_free_stream.py CARVEX CORPUS WORKDIR [N=40]
+usage: h27_free_stream.py LAZARE CORPUS WORKDIR [N=40]
 
 For each JPEG/PNG family and each of N synthetic FAT32 trials, one deleted file
 is split around a live allocated island.  The normal scan and the opt-in
@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fat32_img import build_fat32
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 40
 CL = 4096
 TOTAL_SECTORS = 8192
@@ -92,7 +92,7 @@ def scan(image_path, tag, family, free_stream):
     if os.path.exists(report_path):
         os.remove(report_path)
     command = [
-        CARVEX, 'scan', image_path, '-o', out, '--quiet',
+        LAZARE, 'scan', image_path, '-o', out, '--quiet',
         '--json-report', report_path, '--mode', 'unallocated',
         '--types', family, '--validate', 'decode', '--min-size', '1',
     ]
@@ -124,7 +124,7 @@ manifest = os.path.join(CORPUS, 'manifest.json')
 
 print('H-27 production --free-stream acceptance')
 print('commit: ' + commit)
-print('binary: {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary: {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('workdir: {}'.format(W))
 print('synthetic FAT32 images: {} sectors, {} clusters, seed 2026, gap 1..8 clusters'.format(

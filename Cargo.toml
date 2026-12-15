@@ -1,9 +1,9 @@
 [package]
-name = "carvex"
+name = "lazare"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-authors = ["CarveX Project"]
+authors = ["Lazare Project"]
 description = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT32/NTFS awareness"
 license = "MIT"
 readme = "README.md"
@@ -29,16 +29,16 @@ pkg-fmt = "zip"
 # release workflow. `target/release/` is rewritten to the selected target
 # directory by cargo-deb, so the same metadata works locally and in CI.
 [package.metadata.deb]
-maintainer = "CarveX Project <logosnexus@users.noreply.github.com>"
-copyright = "2026, CarveX Project"
+maintainer = "Lazare Project <logosnexus@users.noreply.github.com>"
+copyright = "2026, Lazare Project"
 license-file = ["LICENSE", "0"]
 depends = []
 extended-description = """Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT32/NTFS awareness. The binary is statically linked and has no runtime dependencies."""
 section = "utils"
 priority = "optional"
 assets = [
-  ["target/release/carvex", "usr/bin/", "755"],
-  ["README.md", "usr/share/doc/carvex/README.md", "644"],
+  ["target/release/lazare", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/lazare/README.md", "644"],
 ]
 
 [workspace]
@@ -46,11 +46,11 @@ members = ["crates/winio"]
 exclude = ["fuzz"]
 
 [lib]
-name = "carvex"
+name = "lazare"
 path = "src/lib.rs"
 
 [[bin]]
-name = "carvex"
+name = "lazare"
 path = "src/main.rs"
 
 [dependencies]
@@ -72,9 +72,9 @@ anstyle = "1"
 terminal_size = "0.4"
 
 # D-136: the Windows device queries need `DeviceIoControl`, which is unsafe;
-# they live in their own crate so the carvex crate keeps `forbid(unsafe_code)`.
+# they live in their own crate so the lazare crate keeps `forbid(unsafe_code)`.
 [target.'cfg(windows)'.dependencies]
-carvex-winio = { version = "0.1.0", path = "crates/winio" }
+lazare-winio = { version = "0.1.0", path = "crates/winio" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }

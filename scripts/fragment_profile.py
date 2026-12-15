@@ -10,7 +10,7 @@ computed for all three proportions.
 
 Usage:
     python3 scripts/fragment_profile.py \
-        --carvex target/release/carvex \
+        --lazare target/release/lazare \
         --corpus bench/corpus \
         --work /tmp/opencode/fragment-profile \
         --out bench/results/d1_fragment_profile.json
@@ -29,7 +29,7 @@ from review_repro import (
     _fat32_cluster_offset,
     _fat32_free_volume,
     _plant,
-    run_carvex,
+    run_lazare,
 )
 
 CLUSTER = 4096
@@ -109,12 +109,12 @@ def planted_image(payload: bytes, kind: str, seed: int) -> tuple[bytearray, int,
     return image, head_offset, tail_offset, len(payload)
 
 
-def scan_case(carvex: Path, work: Path, name: str, image: bytearray) -> dict:
+def scan_case(lazare: Path, work: Path, name: str, image: bytearray) -> dict:
     sub = work / name
     sub.mkdir(parents=True, exist_ok=True)
     image_path = sub / f"{name}.img"
     image_path.write_bytes(image)
-    result = run_carvex(carvex, image_path, sub, BGC_ARGS)
+    result = run_lazare(lazare, image_path, sub, BGC_ARGS)
     image_path.unlink(missing_ok=True)
     report = result.report or {}
     return {
@@ -144,12 +144,12 @@ def scan_case(carvex: Path, work: Path, name: str, image: bytearray) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     parser.add_argument("--work", type=Path, default=Path("/tmp/opencode/fragment-profile"))
     parser.add_argument("--out", type=Path, default=Path("bench/results/d1_fragment_profile.json"))
     args = parser.parse_args()
-    carvex = args.carvex.resolve()
+    lazare = args.lazare.resolve()
     corpus = args.corpus.resolve()
     work = args.work.resolve()
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +162,7 @@ def main() -> None:
         kind = patterns[index % len(patterns)]
         seed = index // len(patterns)
         image, head, tail, length = planted_image(payload, kind, seed)
-        case = scan_case(carvex, work, f"fragment_{index}", image)
+        case = scan_case(lazare, work, f"fragment_{index}", image)
         expected = sha256(payload)
         recalled = any(s["sha256"] == expected for s in case["stitches"])
         bad = [s for s in case["stitches"] if s["sha256"] != expected]
@@ -194,7 +194,7 @@ def main() -> None:
         _plant(image, meta, 200, head_payload[:cut_head])
         _plant(image, meta, 200 + head_clusters, gap_bytes(kind, 2 * CLUSTER, seed))
         _plant(image, meta, 200 + head_clusters + 2, tail_payload[cut_tail:])
-        case = scan_case(carvex, work, f"bait_{index}", image)
+        case = scan_case(lazare, work, f"bait_{index}", image)
         bait.append({"gap_kind": kind, "seed": seed, **case})
 
     recall_hits = sum(case["recalled"] for case in fragmented)
@@ -204,7 +204,7 @@ def main() -> None:
 
     result = {
         "profile": "D1 synthetic fragmentation development profile (not the frozen lockbox)",
-        "binary_sha256": sha256(carvex.read_bytes()),
+        "binary_sha256": sha256(lazare.read_bytes()),
         "command_options": BGC_ARGS,
         "fragmented_cases": fragmented,
         "bait_cases": bait,

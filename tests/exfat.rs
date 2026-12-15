@@ -4,12 +4,12 @@
 //! The volumes are built in memory by a small writer that follows the exFAT
 //! specification. `export_fixture_for_fsck_exfat` writes one to disk so that
 //! exfatprogs' `fsck.exfat` can vouch for the writer independently:
-//! `CARVEX_EXFAT_FIXTURE_DIR=/some/dir cargo test --test exfat -- --ignored`.
+//! `LAZARE_EXFAT_FIXTURE_DIR=/some/dir cargo test --test exfat -- --ignored`.
 
 mod common;
 
-use carvex::fs::{self, exfat, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use common::{jpeg_with_cluster_split, pdf_with_cluster_split, png_with_cluster_split, MemSource};
+use lazare::fs::{self, exfat, FsKind, MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -376,18 +376,18 @@ impl Writer {
     }
 }
 
-fn limits() -> carvex::fs::MetadataLimits {
+fn limits() -> lazare::fs::MetadataLimits {
     DEFAULT_METADATA_LIMITS
 }
 
-fn detect(image: &[u8]) -> carvex::fs::FsInfo {
+fn detect(image: &[u8]) -> lazare::fs::FsInfo {
     let source = MemSource::new(image.to_vec());
     fs::probe(&source, 0, image.len() as u64, None, None)
         .expect("probe")
         .expect("exFAT is detected")
 }
 
-fn deleted(image: &[u8]) -> Vec<carvex::fs::DeletedEntry> {
+fn deleted(image: &[u8]) -> Vec<lazare::fs::DeletedEntry> {
     let source = MemSource::new(image.to_vec());
     let info = detect(image);
     let ctx = VolumeCtx {
@@ -404,7 +404,7 @@ fn deleted(image: &[u8]) -> Vec<carvex::fs::DeletedEntry> {
         .entries
 }
 
-fn read_back(image: &[u8], entry: &carvex::fs::DeletedEntry) -> Vec<u8> {
+fn read_back(image: &[u8], entry: &lazare::fs::DeletedEntry) -> Vec<u8> {
     let mut out = Vec::new();
     for piece in &entry.pieces {
         match piece.physical_start {
@@ -597,8 +597,8 @@ fn a_valid_data_length_shorter_than_the_length_reads_as_zeros() {
     assert!(bytes[idx(valid)..].iter().all(|b| *b == 0));
 }
 
-fn carvex(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_carvex"))
+fn lazare(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(args)
         .output()
         .unwrap()
@@ -619,7 +619,7 @@ fn scan_report(image: &Path, dir: &Path, extra: &[&str]) -> (Value, String) {
         report.to_str().unwrap(),
     ];
     args.extend_from_slice(extra);
-    let out = carvex(&args);
+    let out = lazare(&args);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     (
         serde_json::from_slice(&stdfs::read(&report).unwrap_or_else(|e| {
@@ -643,7 +643,7 @@ fn the_cli_scans_an_exfat_volume_by_default_and_no_fs_opts_out() {
     stdfs::write(&image, w.image()).unwrap();
 
     // `--no-fs` is the escape hatch: nothing is read as a volume and the
-    // whole image is scanned raw, as for a format carvex does not understand.
+    // whole image is scanned raw, as for a format lazare does not understand.
     let (raw, _) = scan_report(&image, &dir.path().join("raw"), &["--no-fs"]);
     assert!(raw["volumes"].as_array().unwrap().is_empty());
     assert_eq!(raw["mode"], "raw");
@@ -663,7 +663,7 @@ fn the_cli_scans_an_exfat_volume_by_default_and_no_fs_opts_out() {
             .unwrap_or_else(|| panic!("{name} not in {files:?}"));
         assert_eq!(
             row["sha256"],
-            carvex::util::sha256_hex(original),
+            lazare::util::sha256_hex(original),
             "{name} is not byte-exact"
         );
         assert_eq!(row["mtime"], "2024-06-15T12:30:10Z");
@@ -706,7 +706,7 @@ fn a_wiped_primary_boot_sector_is_replaced_by_the_backup() {
         .iter()
         .find(|f| f["original_name"] == "trip.png")
         .expect("the metadata pass reads through the backup boot sector too");
-    assert_eq!(row["sha256"], carvex::util::sha256_hex(&png));
+    assert_eq!(row["sha256"], lazare::util::sha256_hex(&png));
 }
 
 /// D-135 (review bug 6): sector 0 overwritten with non-zero bytes (here a
@@ -771,7 +771,7 @@ fn a_primary_boot_sector_overwritten_by_an_mbr_is_replaced_by_the_backup_in_both
         .iter()
         .find(|f| f["original_name"] == "trip.png")
         .unwrap_or_else(|| panic!("the metadata pass failed: {}", report["warnings"]));
-    assert_eq!(row["sha256"], carvex::util::sha256_hex(&png));
+    assert_eq!(row["sha256"], lazare::util::sha256_hex(&png));
 }
 
 #[test]
@@ -861,10 +861,10 @@ proptest! {
 }
 
 #[test]
-#[ignore = "writes a fixture for exfatprogs' fsck.exfat; set CARVEX_EXFAT_FIXTURE_DIR"]
+#[ignore = "writes a fixture for exfatprogs' fsck.exfat; set LAZARE_EXFAT_FIXTURE_DIR"]
 fn export_fixture_for_fsck_exfat() {
-    let Ok(dir) = std::env::var("CARVEX_EXFAT_FIXTURE_DIR") else {
-        panic!("set CARVEX_EXFAT_FIXTURE_DIR to a writable directory");
+    let Ok(dir) = std::env::var("LAZARE_EXFAT_FIXTURE_DIR") else {
+        panic!("set LAZARE_EXFAT_FIXTURE_DIR to a writable directory");
     };
     let (png, jpeg, pdf) = sample_files();
     let mut w = Writer::new("CARDVOL");

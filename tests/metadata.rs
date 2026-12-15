@@ -3,11 +3,11 @@
 
 mod common;
 
-use carvex::fs::{MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
-use carvex::io::{ImageSource, OnReadError, RegionLog};
-use carvex::scan::{MetadataPassSpec, ScanMode, ScanOptions};
-use carvex::signatures::FileType;
 use common::{fat32_volume_sectors_spc, png_1x1, png_with_cluster_split, scan_options, JPEG_1X1};
+use lazare::fs::{MetadataReads, VolumeCtx, DEFAULT_METADATA_LIMITS};
+use lazare::io::{ImageSource, OnReadError, RegionLog};
+use lazare::scan::{MetadataPassSpec, ScanMode, ScanOptions};
+use lazare::signatures::FileType;
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -28,7 +28,7 @@ fn corpus(relative: &str) -> Vec<u8> {
 }
 
 fn sha256(data: &[u8]) -> String {
-    carvex::util::sha256_hex(data)
+    lazare::util::sha256_hex(data)
 }
 
 fn le16(buf: &[u8], off: usize) -> u16 {
@@ -62,7 +62,7 @@ fn scan_with(image: &[u8], dir: &Path, metadata: bool, extra: &[&str]) -> Scan {
     let out = dir.join("out");
     let json = dir.join("report.json");
     fs::write(&img_path, image).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_carvex"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazare"));
     cmd.args([
         "scan",
         img_path.to_str().unwrap(),
@@ -500,7 +500,7 @@ fn metadata_flag_rejects_incompatible_scan_modes() {
     let out = out.to_str().unwrap();
 
     for extra in [vec!["--no-fs"], vec!["--mode", "allocated"]] {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_carvex"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazare"));
         let reject_no_fs = extra == vec!["--no-fs"];
         cmd.args(["scan", image, "-o", out, "--quiet", "--metadata"])
             .args(extra);
@@ -520,7 +520,7 @@ fn metadata_flag_requires_a_selected_volume() {
     let image_path = dir.path().join("raw.img");
     fs::write(&image_path, png_1x1()).unwrap();
     let out = dir.path().join("out");
-    let result = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let result = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image_path.to_str().unwrap(),
@@ -689,7 +689,7 @@ fn ntfs_geometry(image: &[u8]) -> (u64, u64, u64, u64) {
 /// A missing `mkntfs` used to be printed as `SKIP` and then returned, which
 /// made the test a silent pass. The harness requires SKIP never to be silent:
 /// by default the five dependent tests carry a visible `#[ignore]` reason;
-/// `CARVEX_REQUIRE_MKNTFS=1` enables the `carvex_has_mkntfs` cfg so CI runs
+/// `LAZARE_REQUIRE_MKNTFS=1` enables the `lazare_has_mkntfs` cfg so CI runs
 /// them and a missing tool fails with this actionable message.
 fn mkntfs_image(dir: &Path) -> Vec<u8> {
     let probe = Command::new("mkntfs").arg("--version").output();
@@ -722,8 +722,8 @@ fn ntfs_scan(dir: &Path, image: &[u8]) -> Scan {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs_resident_deleted_record_recovers_exact_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -752,8 +752,8 @@ fn ntfs_resident_deleted_record_recovers_exact_bytes() {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs_nonresident_fragmented_record_round_trips_with_negative_delta() {
     let dir = tempfile::tempdir().unwrap();
@@ -788,8 +788,8 @@ fn ntfs_nonresident_fragmented_record_round_trips_with_negative_delta() {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs_unsupported_attribute_list_is_never_verified() {
     let dir = tempfile::tempdir().unwrap();
@@ -818,8 +818,8 @@ fn ntfs_unsupported_attribute_list_is_never_verified() {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs_fixup_mismatch_record_is_skipped_without_a_panic() {
     let dir = tempfile::tempdir().unwrap();
@@ -842,8 +842,8 @@ fn ntfs_fixup_mismatch_record_is_skipped_without_a_panic() {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn mkntfs_volume_with_deleted_record_is_recovered() {
     let dir = tempfile::tempdir().unwrap();
@@ -870,8 +870,8 @@ fn mkntfs_volume_with_deleted_record_is_recovered() {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-35: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-35: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs_deleted_record_reports_physical_mft_offset() {
     let dir = tempfile::tempdir().unwrap();
@@ -1057,18 +1057,18 @@ fn direct_metadata_pass(
     dir: &Path,
     configure: impl FnOnce(&mut ScanOptions),
 ) -> (
-    Vec<carvex::scan::MetadataResult>,
-    carvex::scan::MetadataPassStats,
-    Vec<carvex::scan::Warning>,
+    Vec<lazare::scan::MetadataResult>,
+    lazare::scan::MetadataPassStats,
+    Vec<lazare::scan::Warning>,
 ) {
     let source = common::MemSource::new(image.to_vec());
-    let set = carvex::fs::detect_all(&source, image.len() as u64).unwrap();
+    let set = lazare::fs::detect_all(&source, image.len() as u64).unwrap();
     let mut opts = scan_options(FileType::all().to_vec(), ScanMode::Unallocated);
     opts.metadata = true;
     opts.min_size = 1;
     configure(&mut opts);
     let mut known = HashSet::new();
-    carvex::scan::run_metadata_pass(MetadataPassSpec {
+    lazare::scan::run_metadata_pass(MetadataPassSpec {
         source: &source,
         volumes: &set.volumes,
         existing: &[],
@@ -1077,7 +1077,7 @@ fn direct_metadata_pass(
         start_seq: 1,
         known: &mut known,
         initial_output_bytes: 0,
-        reads: carvex::fs::MetadataReads::default(),
+        reads: lazare::fs::MetadataReads::default(),
     })
     .unwrap()
 }
@@ -1093,7 +1093,7 @@ fn unreadable_fat32_head_is_recorded_not_silently_empty() {
     };
     let log: RegionLog = RegionLog::default();
     let ctx = volume_ctx(&source, image.len() as u64, &log);
-    let entries = carvex::fs::fat32::deleted_entries(
+    let entries = lazare::fs::fat32::deleted_entries(
         &ctx,
         image.get(..512).unwrap(),
         &DEFAULT_METADATA_LIMITS,
@@ -1126,7 +1126,7 @@ fn unreadable_ntfs_head_is_recorded_and_noted() {
     };
     let log: RegionLog = RegionLog::default();
     let ctx = volume_ctx(&source, image.len() as u64, &log);
-    let deleted = carvex::fs::ntfs::deleted_entries(
+    let deleted = lazare::fs::ntfs::deleted_entries(
         &ctx,
         image.get(..512).unwrap(),
         &DEFAULT_METADATA_LIMITS,
@@ -1162,7 +1162,7 @@ fn unreadable_ntfs_bitmap_is_allocation_unknown_in_the_report() {
     let file_off = 100 * CLUSTER;
     image[file_off..file_off + payload.len()].copy_from_slice(&payload);
     let good = common::MemSource::new(image.clone());
-    let set = carvex::fs::detect_all(&good, image.len() as u64).unwrap();
+    let set = lazare::fs::detect_all(&good, image.len() as u64).unwrap();
     let log: RegionLog = RegionLog::default();
     let source = FailingSource {
         data: image,
@@ -1173,7 +1173,7 @@ fn unreadable_ntfs_bitmap_is_allocation_unknown_in_the_report() {
     opts.metadata = true;
     opts.min_size = 1;
     let mut known = HashSet::new();
-    let (results, _, _) = carvex::scan::run_metadata_pass(MetadataPassSpec {
+    let (results, _, _) = lazare::scan::run_metadata_pass(MetadataPassSpec {
         source: &source,
         volumes: &set.volumes,
         existing: &[],
@@ -1363,7 +1363,7 @@ fn ntfs_synthetic_fragmented_record_round_trips_with_negative_delta() {
         .find(|r| r.file.sha256 == sha256(&payload))
         .unwrap_or_else(|| panic!("no synthetic fragmented result"));
     assert_eq!(result.file.size, payload.len() as u64);
-    assert_ne!(result.file.validity, carvex::signatures::Validity::Verified);
+    assert_ne!(result.file.validity, lazare::signatures::Validity::Verified);
     assert_eq!(result.file.fragments.len(), 2);
 }
 
@@ -1513,7 +1513,7 @@ proptest! {
             })
             .collect();
         let encoded = encode_runlist(&prepared);
-        let parsed = carvex::fs::ntfs::parse_runlist_public(&encoded)
+        let parsed = lazare::fs::ntfs::parse_runlist_public(&encoded)
             .expect("generated runlist must parse");
         prop_assert_eq!(parsed.len(), prepared.len());
         let mut vcn = 0u64;
@@ -1916,8 +1916,8 @@ fn delete_in_place(image: &mut [u8], name: &str) {
 
 #[test]
 #[cfg_attr(
-    not(carvex_has_mkntfs),
-    ignore = "H-29: mkntfs SKIP; set CARVEX_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
+    not(lazare_has_mkntfs),
+    ignore = "H-29: mkntfs SKIP; set LAZARE_REQUIRE_MKNTFS=1 and install ntfs-3g on Linux"
 )]
 fn ntfs3g_files_are_judged_by_their_real_attributes() {
     let dir = tempfile::tempdir().unwrap();
@@ -2019,13 +2019,13 @@ proptest! {
         );
         let _ = base_seq;
         let source = common::MemSource::new(image.clone());
-        if let Ok(set) = carvex::fs::detect_all(&source, image.len() as u64) {
+        if let Ok(set) = lazare::fs::detect_all(&source, image.len() as u64) {
             let mut known = HashSet::new();
             let mut scan_opts = scan_options(FileType::all().to_vec(), ScanMode::Unallocated);
             scan_opts.metadata = true;
             scan_opts.min_size = 1;
             let dir = tempfile::tempdir().unwrap();
-            let _ = carvex::scan::run_metadata_pass(MetadataPassSpec {
+            let _ = lazare::scan::run_metadata_pass(MetadataPassSpec {
                 source: &source,
                 volumes: &set.volumes,
                 existing: &[],
@@ -2034,7 +2034,7 @@ proptest! {
                 start_seq: 1,
                 known: &mut known,
                 initial_output_bytes: 0,
-                reads: carvex::fs::MetadataReads::default(),
+                reads: lazare::fs::MetadataReads::default(),
             });
         }
     }

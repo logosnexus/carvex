@@ -24,7 +24,7 @@ default raw path opens the same `RawFile` as before B-04. The additional
 containers are read-only `ImageSource` implementations, so detection and carving
 are unchanged.
 
-A `carvex scan` run consists of: (1) detecting filesystem/partition
+A `lazare scan` run consists of: (1) detecting filesystem/partition
 (`fs::detect_all` → `VolumeSet`), (2) selecting volumes by `--partition` (default
 `all`) and building the list of extents to read (`plan_extents`: free space, allocated,
 gap/unsupported unless `--no-gaps` is used), (3) scanning each extent in parallel
@@ -38,7 +38,7 @@ according to the degree of completeness of the evidence.
 |---|---|
 | `src/lib.rs` | Library crate; `#![forbid(unsafe_code)]`; exports all public modules. |
 | `src/main.rs` | Thin `main()`: calls `cli::run()`, maps `Err` → exit 1, prints error messages. |
-| `src/cli.rs` | clap arguments (`info`, `scan`, `image`, `signatures`), maps selection → `ScanOptions`, generates coded warnings, decides the exit code. `src/cli/image_cmd.rs` holds `carvex image` (D-132). |
+| `src/cli.rs` | clap arguments (`info`, `scan`, `image`, `signatures`), maps selection → `ScanOptions`, generates coded warnings, decides the exit code. `src/cli/image_cmd.rs` holds `lazare image` (D-132). |
 | `src/io.rs` | `trait ImageSource { len, read_at }`; `RawFile` (pread by offset, no pointer sharing between threads); `sha256_source` for `--hash-image`. |
 | `src/image/*` | Read-only B-04 sources: concatenated raw segments, classic EWF-E01, fixed/dynamic VHD, flat/sparse VMDK and a stdin spool; `open_image()`/``InputFormat`` selection and `SourceIdentity` for change detection. |
 | `src/util.rs` | `Extent` (offset+len) + addition/subtraction/merge/complement with overflow checking; `parse_size`, `human_size`, `file_identity`. |
@@ -56,8 +56,8 @@ according to the degree of completeness of the evidence.
 | `src/session.rs` | `--save-session` / `--resume` (D-130): the discovery result as an untrusted JSON file with an image fingerprint. |
 | `src/html/*` | `--html-report` (D-129): self-contained page, bounded EXIF reader, thumbnails. |
 | `src/image/free_stream.rs` | `--free-stream`: a read-only logical stream over one volume's free extents that never reads an allocated byte. |
-| `src/cli/image_cmd.rs` | Option parsing and reporting for `carvex image`; the copy itself lives in `src/imaging.rs`. |
-| `src/imaging.rs` | `carvex image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
+| `src/cli/image_cmd.rs` | Option parsing and reporting for `lazare image`; the copy itself lives in `src/imaging.rs`. |
+| `src/imaging.rs` | `lazare image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
 | `src/ewf_write.rs` | EWF-E01 writer (D-138): one segment, `header2`/`header`, `volume`, `sectors`/`table`/`table2` groups of up to 16 375 chunks compressed in parallel, `data`, `error2`, MD5 `hash`, `done`. |
 | `src/ui/*` | Terminal presentation: banner, log lines, progress, findings, tables and footer on stderr through one renderer thread; the engine never prints (see [`UI.md`](UI.md)). |
 | `src/report.rs` | Serde model of `ScanReport`; atomic JSON write (temp + rename); schema 1 = schema 2 without the v2 fields; CSV. |

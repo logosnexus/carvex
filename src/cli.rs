@@ -33,26 +33,26 @@ fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
 
 #[derive(Parser)]
 #[command(
-    name = "carvex",
+    name = "lazare",
     version,
     about = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT, exFAT and NTFS awareness",
-    long_about = "CarveX recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX and\n\
+    long_about = "Lazare recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX and\n\
 SQLite files from raw disk images. All supported signatures are scanned by\n\
 default; --types narrows the set. It combines signature carving (header/footer)\n\
 with structural validation and, for FAT12/16/32, exFAT and NTFS, restricts\n\
 scanning to unallocated clusters reported by the filesystem allocation metadata\n\
 (FAT, exFAT bitmap or $Bitmap).",
-    override_usage = "carvex [OPTIONS] <COMMAND>",
+    override_usage = "lazare [OPTIONS] <COMMAND>",
     styles = HELP_STYLES,
     disable_help_flag = true,
     disable_version_flag = true,
     after_help = "Examples:\n  \
-carvex info disk.img\n  \
-carvex scan disk.img -o recovered\n  \
-carvex scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
-carvex scan disk.img -o out --partition 1 -vv --log-file run.log\n\n\
-Run 'carvex scan --help' for every option, grouped by Input, Detection, Output, Display and Misc.\n\
-Always work on a forensic copy; CarveX opens the image read-only."
+lazare info disk.img\n  \
+lazare scan disk.img -o recovered\n  \
+lazare scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
+lazare scan disk.img -o out --partition 1 -vv --log-file run.log\n\n\
+Run 'lazare scan --help' for every option, grouped by Input, Detection, Output, Display and Misc.\n\
+Always work on a forensic copy; Lazare opens the image read-only."
 )]
 struct Cli {
     #[command(flatten)]
@@ -114,7 +114,7 @@ enum Command {
 
 #[derive(Parser)]
 #[command(
-    override_usage = "carvex info <IMAGE> [OPTIONS]",
+    override_usage = "lazare info <IMAGE> [OPTIONS]",
     disable_help_flag = true
 )]
 struct InfoArgs {
@@ -172,15 +172,15 @@ struct InfoArgs {
 
 #[derive(Parser)]
 #[command(
-    override_usage = "carvex scan <IMAGE> -o <DIR> [OPTIONS]",
+    override_usage = "lazare scan <IMAGE> -o <DIR> [OPTIONS]",
     disable_help_flag = true,
     after_help = "NOTE: PDF '--validate decode' verifies the object graph, xref and page \
 tree; page content is not rendered. Its validity_reason is decoded_object_graph.\n\n\
 Examples:\n  \
-carvex scan disk.img -o recovered\n  \
-carvex scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
-carvex scan evidence.E01 -o recovered --types jpg,pdf --min-size 4K --log-file run.log\n  \
-carvex scan disk.img -o recovered --json -q > findings.ndjson"
+lazare scan disk.img -o recovered\n  \
+lazare scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
+lazare scan evidence.E01 -o recovered --types jpg,pdf --min-size 4K --log-file run.log\n  \
+lazare scan disk.img -o recovered --json -q > findings.ndjson"
 )]
 struct ScanArgs {
     /// Disk image or volume image (`-` reads stdin; never modified)
@@ -719,7 +719,7 @@ fn scan_file_paths(args: &ScanArgs) -> Vec<(&'static str, &Path)> {
 
 /// D-135 (review bug 2): refuse a session, report or log path that is one of
 /// the image's `inputs`, or that is the same file as another of these paths.
-/// `carvex image` has had this check (`refuse_same_file`) since D-132; a scan
+/// `lazare image` has had this check (`refuse_same_file`) since D-132; a scan
 /// that wrote its session or report over the evidence image destroyed it
 /// while still finishing normally through the already open handle.
 fn refuse_scan_outputs_over(args: &ScanArgs, inputs: &[PathBuf]) -> Result<()> {
@@ -2018,7 +2018,7 @@ mod display_flag_tests {
 
     #[test]
     fn the_default_scan_types_cover_every_registered_format() {
-        let cli = parse(&["carvex", "scan", "image.img", "-o", "out"]);
+        let cli = parse(&["lazare", "scan", "image.img", "-o", "out"]);
         let Command::Scan(args) = cli.command else {
             panic!("expected the scan subcommand");
         };
@@ -2032,32 +2032,32 @@ mod display_flag_tests {
     #[test]
     fn the_color_choice_is_read_from_the_raw_arguments() {
         use clap::ColorChoice::{Always, Auto, Never};
-        assert_eq!(clap_color_choice(&args(&["carvex", "scan"])), Auto);
+        assert_eq!(clap_color_choice(&args(&["lazare", "scan"])), Auto);
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "--color", "always", "scan"])),
+            clap_color_choice(&args(&["lazare", "--color", "always", "scan"])),
             Always
         );
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "scan", "--color=never"])),
+            clap_color_choice(&args(&["lazare", "scan", "--color=never"])),
             Never
         );
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "--color", "always", "--color", "auto"])),
+            clap_color_choice(&args(&["lazare", "--color", "always", "--color", "auto"])),
             Auto,
             "the last --color wins"
         );
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "--color", "always", "--no-color"])),
+            clap_color_choice(&args(&["lazare", "--color", "always", "--no-color"])),
             Never,
             "--no-color wins over --color"
         );
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "scan", "--", "--color", "always"])),
+            clap_color_choice(&args(&["lazare", "scan", "--", "--color", "always"])),
             Auto,
             "arguments after -- are not options"
         );
         assert_eq!(
-            clap_color_choice(&args(&["carvex", "--color", "sometimes"])),
+            clap_color_choice(&args(&["lazare", "--color", "sometimes"])),
             Auto,
             "a bad value is left for clap to report"
         );
@@ -2065,7 +2065,7 @@ mod display_flag_tests {
 
     #[test]
     fn verbosity_comes_from_the_flags() {
-        let base = ["carvex", "scan", "disk.img", "-o", "out"];
+        let base = ["lazare", "scan", "disk.img", "-o", "out"];
         let with = |extra: &[&str]| {
             let mut list = base.to_vec();
             list.extend_from_slice(extra);
@@ -2076,30 +2076,30 @@ mod display_flag_tests {
         assert_eq!(with(&["-v"]), ui::Verbosity::Verbose);
         assert_eq!(with(&["-vv"]), ui::Verbosity::Debug);
         assert_eq!(with(&["--debug"]), ui::Verbosity::Debug);
-        assert!(Cli::try_parse_from(["carvex", "scan", "d", "-o", "o", "-q", "-v"]).is_err());
+        assert!(Cli::try_parse_from(["lazare", "scan", "d", "-o", "o", "-q", "-v"]).is_err());
     }
 
     #[test]
     fn display_flags_are_accepted_before_and_after_the_subcommand() {
-        let before = parse(&["carvex", "--no-color", "--color", "never", "signatures"]);
+        let before = parse(&["lazare", "--no-color", "--color", "never", "signatures"]);
         assert!(before.display.no_color);
-        let after = parse(&["carvex", "info", "disk.img", "--color", "always", "--debug"]);
+        let after = parse(&["lazare", "info", "disk.img", "--color", "always", "--debug"]);
         assert_eq!(after.display.color, ui::ColorMode::Always);
         assert!(after.display.debug);
     }
 
     #[test]
     fn info_image_and_scan_show_the_banner_and_take_no_banner() {
-        let info = ui_config(&parse(&["carvex", "info", "disk.img"]));
+        let info = ui_config(&parse(&["lazare", "info", "disk.img"]));
         assert!(!info.no_banner, "info shows the banner like scan");
         assert!(
             !info.json,
             "info --json prints its own document, not NDJSON"
         );
-        let info = ui_config(&parse(&["carvex", "info", "disk.img", "--no-banner"]));
+        let info = ui_config(&parse(&["lazare", "info", "disk.img", "--no-banner"]));
         assert!(info.no_banner);
         let scan = ui_config(&parse(&[
-            "carvex",
+            "lazare",
             "scan",
             "disk.img",
             "-o",
@@ -2111,14 +2111,14 @@ mod display_flag_tests {
         ]));
         assert!(scan.json && scan.no_banner);
         assert_eq!(scan.log_file, Some(PathBuf::from("run.log")));
-        let image = ui_config(&parse(&["carvex", "image", "disk.img", "-o", "disk.raw"]));
+        let image = ui_config(&parse(&["lazare", "image", "disk.img", "-o", "disk.raw"]));
         assert!(!image.no_banner, "image shows the banner like scan");
         assert!(
             !image.json,
             "image --json prints the map, not NDJSON findings"
         );
         let image = ui_config(&parse(&[
-            "carvex",
+            "lazare",
             "image",
             "disk.img",
             "-o",
@@ -2126,7 +2126,7 @@ mod display_flag_tests {
             "--no-banner",
         ]));
         assert!(image.no_banner);
-        let signatures = ui_config(&parse(&["carvex", "signatures"]));
+        let signatures = ui_config(&parse(&["lazare", "signatures"]));
         assert!(signatures.no_banner, "the signature list stays plain");
     }
 }

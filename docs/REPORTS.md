@@ -1,6 +1,6 @@
 # Reports and evidence integrity
 
-CarveX is built so that an examiner can show what was recovered, from where,
+Lazare is built so that an examiner can show what was recovered, from where,
 and how much confidence each file deserves. This page explains the files a
 scan writes, the fields that carry that evidence, and how to read a run that
 did not finish.
@@ -199,7 +199,7 @@ with `interrupted: true` and the files already published remain (exit 4). The
 ## A defensible workflow
 
 1. Hash the source image before analysis and keep the value with your notes.
-2. Run `carvex info` and keep its output (or `--json`).
+2. Run `lazare info` and keep its output (or `--json`).
 3. Scan with `--manifest --json-report` and, if useful, `--case-id` and
    `--examiner`.
 4. Check the exit code and `warnings[]`; treat exit 3 as incomplete.
@@ -208,6 +208,6 @@ with `interrupted: true` and the files already published remain (exit 4). The
    match.
 7. Record the exact command line and the `tool_info` block from the report.
 
-CarveX helps you recover and document files. It does not establish that a
+Lazare helps you recover and document files. It does not establish that a
 recovery is complete, or that a file is authentic; those conclusions remain
 the examiner's.

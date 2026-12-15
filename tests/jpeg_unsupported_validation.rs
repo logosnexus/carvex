@@ -5,13 +5,13 @@
 //! because `strict_baseline_scan` returned `None`; the value is now
 //! `Validation::Unverified`.
 
-use carvex::signatures::{
+use lazare::signatures::{
     validate_deep_with_limits, Analysis, FileType, Need, Validation, ValidationLimits,
 };
 
 fn progressive() -> (Vec<u8>, Analysis) {
     let data = include_bytes!("fixtures/jpeg_progressive_160x120.jpg").to_vec();
-    let analysis = match carvex::signatures::jpeg::analyze(&data, true) {
+    let analysis = match lazare::signatures::jpeg::analyze(&data, true) {
         Need::Analyzed(analysis) => analysis,
         Need::More => panic!("progressive fixture requested more data"),
         Need::Reject(note) => panic!("progressive fixture rejected: {note}"),

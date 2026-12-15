@@ -1,10 +1,10 @@
-//! D-136: Windows disk and volume queries for carvex.
+//! D-136: Windows disk and volume queries for lazare.
 //!
 //! On Windows a raw device such as `\\.\PhysicalDrive2` or `\\.\E:` cannot be
 //! sized with `File::metadata` (it fails with "Incorrect function"), and it
 //! only accepts reads whose offset and length are multiples of its logical
 //! sector size.  Both facts come from `DeviceIoControl`, which is an `unsafe`
-//! FFI call.  The carvex crate forbids `unsafe`, so the three calls live here,
+//! FFI call.  The lazare crate forbids `unsafe`, so the three calls live here,
 //! each one small, with its safety argument written next to it.
 //!
 //! On other platforms this crate is empty.

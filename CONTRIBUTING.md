@@ -1,4 +1,4 @@
-# Contributing to CarveX
+# Contributing to Lazare
 
 ## Development environment
 
@@ -88,14 +88,14 @@ The current suite has 648 tests (268 unit + 2 `backup_boot` + 18 `cli_contract` 
    python3 scripts/release_notes.py --check X.Y.Z
    python3 scripts/package_release.py --version X.Y.Z \
      --target x86_64-unknown-linux-musl \
-     --binary target/x86_64-unknown-linux-musl/release/carvex \
-     --out /tmp/carvex-package
+     --binary target/x86_64-unknown-linux-musl/release/lazare \
+     --out /tmp/lazare-package
    ```
 
 4. Commit the version, changelog, and dist changes, then tag and push:
 
    ```bash
-   git tag -a vX.Y.Z -m "CarveX X.Y.Z"
+   git tag -a vX.Y.Z -m "Lazare X.Y.Z"
    git push origin vX.Y.Z
    ```
 

@@ -10,15 +10,15 @@
 //! on the last, one set identifier), and the reader proves the set is whole
 //! and from one acquisition before it reads a chunk.
 
-use carvex::image::fuzz_support::{build_e01_segment, E01SegmentSpec};
-use carvex::image::{open_image, E01Image, InputFormat, MAX_OPEN_SEGMENTS};
-use carvex::io::ImageSource;
+use lazare::image::fuzz_support::{build_e01_segment, E01SegmentSpec};
+use lazare::image::{open_image, E01Image, InputFormat, MAX_OPEN_SEGMENTS};
+use lazare::io::ImageSource;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CHUNK: usize = 512;
-const SET_ID: [u8; 16] = *b"carvex-d140-set1";
+const SET_ID: [u8; 16] = *b"lazare-d140-set1";
 
 /// Segment `n`'s extension in a set whose first letter is `base`.
 ///
@@ -239,14 +239,14 @@ fn a_set_larger_than_the_handle_pool_opens_and_bounds_its_handles() {
 /// with a 128-descriptor limit images a 400-segment set back to raw.
 #[cfg(unix)]
 #[test]
-fn carvex_image_reads_a_large_set_under_a_low_descriptor_limit() {
+fn lazare_image_reads_a_large_set_under_a_low_descriptor_limit() {
     let dir = tempfile::tempdir().unwrap();
     let (media, paths) = write_set(dir.path(), 400);
     let out = dir.path().join("back.raw");
     let status = Command::new("/bin/sh")
         .arg("-c")
         .arg("ulimit -n 128 && exec \"$0\" image \"$1\" -o \"$2\" --no-banner")
-        .arg(env!("CARGO_BIN_EXE_carvex"))
+        .arg(env!("CARGO_BIN_EXE_lazare"))
         .arg(&paths[0])
         .arg(&out)
         .status()
@@ -256,11 +256,11 @@ fn carvex_image_reads_a_large_set_under_a_low_descriptor_limit() {
 }
 
 #[test]
-fn carvex_image_reads_a_twelve_segment_set_back_to_raw() {
+fn lazare_image_reads_a_twelve_segment_set_back_to_raw() {
     let dir = tempfile::tempdir().unwrap();
     let (media, paths) = write_set(dir.path(), 12);
     let out = dir.path().join("back.raw");
-    let status = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let status = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .arg("image")
         .arg(&paths[0])
         .arg("-o")

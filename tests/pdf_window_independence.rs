@@ -12,8 +12,8 @@
 
 mod common;
 
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, SyncMode};
-use carvex::signatures::FileType;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, SyncMode};
+use lazare::signatures::FileType;
 use std::fs;
 use std::sync::{Arc, Mutex};
 

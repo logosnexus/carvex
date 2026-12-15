@@ -19,7 +19,7 @@ def build_fat32(total_sectors=65536, spc=8, files=(), deleted=()):
     struct.pack_into('<HBHBHHBHHHII', b, 11, bps, spc, res, nf, 0, 0, 0xF8, 0, 0, 0, 0, total_sectors)
     struct.pack_into('<I', b, 0x24, fat_sectors)
     struct.pack_into('<I', b, 0x2C, 2)
-    b[0x47:0x52], b[0x52:0x5A], b[510:512] = b'CARVEX     ', b'FAT32   ', b'\x55\xAA'
+    b[0x47:0x52], b[0x52:0x5A], b[510:512] = b'LAZARE     ', b'FAT32   ', b'\x55\xAA'
     img[0:512] = b
     fat = [0] * (clusters + 2)
     fat[0], fat[1], fat[2] = 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF

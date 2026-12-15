@@ -18,10 +18,10 @@
 //! corpus and the 10,000 mutations of (c) do not contain that shape, so (c)
 //! still holds for them unchanged.
 
-use carvex::signatures::{
+use lazare::signatures::{
     analyze_with_limits, Analysis, FileType, Need, PdfEofMode, ValidationLimits,
 };
-use carvex::util::sha256_hex;
+use lazare::util::sha256_hex;
 use proptest::prelude::*;
 use std::fmt::Write as _;
 use std::fs;

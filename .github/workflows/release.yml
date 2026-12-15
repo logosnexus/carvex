@@ -73,7 +73,7 @@ jobs:
           python3 scripts/release_notes.py --check "$version"
 
           {
-            echo "### CarveX release"
+            echo "### Lazare release"
             echo
             echo "- Version: \`$version\`"
             echo "- Ref: \`$GITHUB_REF\`"
@@ -164,9 +164,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="carvex"
+          name="lazare"
           case "${{ matrix.target }}" in
-            *windows*) name="carvex.exe" ;;
+            *windows*) name="lazare.exe" ;;
           esac
           path="target/${{ matrix.target }}/release/$name"
           if [ ! -f "$path" ] && [ "${{ matrix.build }}" = "zigbuild" ]; then
@@ -356,10 +356,10 @@ jobs:
             flags=(--latest)
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "CarveX $VERSION" \
+            gh release edit "$TAG" --title "Lazare $VERSION" \
               --notes-file release-notes.md "${flags[@]}"
           else
-            gh release create "$TAG" --verify-tag --title "CarveX $VERSION" \
+            gh release create "$TAG" --verify-tag --title "Lazare $VERSION" \
               --notes-file release-notes.md "${flags[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber

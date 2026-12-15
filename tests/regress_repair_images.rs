@@ -21,7 +21,7 @@ fn corpus(relative: &str) -> Vec<u8> {
 }
 
 fn sha256(data: &[u8]) -> String {
-    carvex::util::sha256_hex(data)
+    lazare::util::sha256_hex(data)
 }
 
 /// Scan one payload through the CLI with `--repair` and return the first file
@@ -59,7 +59,7 @@ fn scan_repaired_with(payload: &[u8], kind: &str, mode: &str, extra: &[&str]) ->
     ];
     args.extend_from_slice(extra);
     args.extend_from_slice(&["--quiet", "--json-report", report_path.to_str().unwrap()]);
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(args)
         .output()
         .unwrap();
@@ -384,7 +384,7 @@ fn no_repair_rescore_keeps_the_legacy_drop() {
     fs::write(&image_path, &image).unwrap();
     let out = dir.path().join("out");
     let report_path = dir.path().join("report.json");
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image_path.to_str().unwrap(),

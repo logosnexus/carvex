@@ -1,4 +1,4 @@
-# How CarveX works
+# How Lazare works
 
 File carving recovers files from raw bytes, without relying on the directory
 structure that once pointed to them. A classic carver searches the whole disk
@@ -6,7 +6,7 @@ for a header such as `FF D8 FF` and cuts until the matching footer. That finds
 deleted files, but it also re-extracts every live file, stops at the first
 fake footer and accepts any random bytes that happen to look like a header.
 
-CarveX keeps the speed of signature carving and adds three things:
+Lazare keeps the speed of signature carving and adds three things:
 
 1. **Filesystem awareness.** It reads the allocation metadata of FAT, exFAT
    and NTFS volumes and searches only the free clusters, bounding each
@@ -45,7 +45,7 @@ the published benchmark behaviour is unchanged.
 
 ## 2. Partitions, filesystems and free space
 
-CarveX first tries a superfloppy volume at offset 0, then an MBR, then a GPT
+Lazare first tries a superfloppy volume at offset 0, then an MBR, then a GPT
 behind a protective MBR. For each supported volume it builds the list of free
 extents:
 
@@ -134,7 +134,7 @@ is not attempted. The published benchmark does not use `--repair`.
 
 ## 7. Nested files
 
-A complete PDF often contains embedded JPEG or PNG images. Left alone, a carver writes these again as separate files. CarveX
+A complete PDF often contains embedded JPEG or PNG images. Left alone, a carver writes these again as separate files. Lazare
 removes candidates that lie entirely inside a larger **complete** carved
 container; `--keep-nested` keeps them.
 

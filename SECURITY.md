@@ -31,12 +31,12 @@ whether you have already disclosed it publicly.
 
 - Vulnerabilities in build-layer dependencies (see `deny.toml` / `cargo audit` —
   the actual run status is recorded in `docs/PROGRESS.md`).
-- CarveX does not open files from the network and does not run code from images;
+- Lazare does not open files from the network and does not run code from images;
   "open image ⇒ code execution" attacks are outside this model.
 
 ## Security-related design commitments
 
-- **No `unsafe`** in the CarveX source (`#![forbid(unsafe_code)]` at the crate root).
+- **No `unsafe`** in the Lazare source (`#![forbid(unsafe_code)]` at the crate root).
 - **The source image is opened read-only**; all write paths are confined to the
   output directory.
 - **No panics on image data:** the `src/fs/*` and `src/signatures/*` modules

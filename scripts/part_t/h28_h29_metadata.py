@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """H-28/H-29 production acceptance: opt-in deleted-metadata recovery.
 
-usage: h28_h29_metadata.py CARVEX CORPUS WORKDIR [N=100]
+usage: h28_h29_metadata.py LAZARE CORPUS WORKDIR [N=100]
 
 Builds synthetic FAT32 fixtures with deleted JPEG/PNG/PDF files and NTFS
 fixtures with a deleted JPEG, runs `scan --metadata`, and reports exact SHA-256,
@@ -22,7 +22,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fat32_img import build_fat32
 
-CARVEX, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
+LAZARE, CORPUS, W = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 100
 NTFS_N = max(10, min(20, N // 10))
 START_CLUSTER = 100
@@ -68,7 +68,7 @@ def scan(tag, image, types, mode='unallocated'):
         os.remove(report)
     started = time.monotonic()
     result = subprocess.run([
-        CARVEX, 'scan', image_path, '-o', out, '--quiet', '--json-report', report,
+        LAZARE, 'scan', image_path, '-o', out, '--quiet', '--json-report', report,
         '--mode', mode, '--types', types, '--validate', 'decode', '--metadata',
     ], capture_output=True, timeout=300)
     if not os.path.exists(report):
@@ -93,7 +93,7 @@ commit = run(['git', '-C', os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 manifest = os.path.join(CORPUS, 'manifest.json')
 print('H-28/H-29 production --metadata acceptance')
 print('commit: ' + commit)
-print('binary: {} ({})'.format(CARVEX, sha(open(CARVEX, 'rb').read())))
+print('binary: {} ({})'.format(LAZARE, sha(open(LAZARE, 'rb').read())))
 print('corpus: {} ({})'.format(CORPUS, sha(open(manifest, 'rb').read())))
 print('seed: {}, cluster: {}, N={} FAT trials, N={} NTFS trials'.format(SEED, 4096, N, NTFS_N))
 print('corpus files used ({}): {}'.format(len(files), ', '.join(name for _, name, _ in files)))

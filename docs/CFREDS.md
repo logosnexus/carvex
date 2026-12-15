@@ -1,7 +1,7 @@
-# Testing CarveX on the NIST CFReDS dataset
+# Testing Lazare on the NIST CFReDS dataset
 
 This document guides downloading, verifying, and trial-scanning the
-**NIST CFReDS Data Leakage Case** with CarveX. This is an additional validation
+**NIST CFReDS Data Leakage Case** with Lazare. This is an additional validation
 step on public data, separate from the synthetic benchmark suite in `bench/`.
 
 > **Warning:** The RM#2 image is a 4 GB DD image after extraction. At least about
@@ -31,7 +31,7 @@ to an external device. The dataset includes:
 > `raw` mode scans the whole image and confirms that there are no JPEG/PNG/PDF
 > signatures outside the partition. Details in §5.1.
 
-CarveX is best suited to **RM#2 — DD image, FAT32**, because:
+Lazare is best suited to **RM#2 — DD image, FAT32**, because:
 
 - The image is small and easy to download and extract;
 - It matches the target filesystem (FAT32);
@@ -40,12 +40,12 @@ CarveX is best suited to **RM#2 — DD image, FAT32**, because:
 However, read the NIST answer document carefully before interpreting results. The
 confidential files on RM#2 were **renamed and given misleading extensions** to
 deceive; their actual content is PPT/PPTX, XLS/XLSX, DOC/DOCX (e.g.,
-`landscape.png` is actually DOCX, `new_years_day.jpg` is actually XLSX). CarveX
+`landscape.png` is actually DOCX, `new_years_day.jpg` is actually XLSX). Lazare
 searches only for **real JPEG/PNG/PDF content** by signature, not by extension, so
 RM#2 is not a fair recall measurement for these three formats. The main value of
 RM#2 is checking:
 
-- whether CarveX correctly parses FAT32 and the unallocated space of a real USB
+- whether Lazare correctly parses FAT32 and the unallocated space of a real USB
   image;
 - whether the tool runs stably on a 4 GB image and can extract the JPEG/PNG/PDF
   files actually present in the image;
@@ -83,7 +83,7 @@ and record it.
 ### 2.1. Using the script
 
 ```bash
-cd $CARVEX   # repository checkout, e.g. ~/carvex
+cd $LAZARE   # repository checkout, e.g. ~/lazare
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 ```
 
@@ -93,7 +93,7 @@ The script will:
 2. Check the archive's SHA-1;
 3. Extract with `7z`;
 4. Find the `.dd` image and check the image's SHA-1;
-5. Print sizes and suggested CarveX commands.
+5. Print sizes and suggested Lazare commands.
 
 ### 2.2. Manual steps
 
@@ -118,7 +118,7 @@ If the hashes do not match, download again; do not continue the analysis.
 ## 3. Filesystem check
 
 ```bash
-$CARVEX/dist/carvex-linux-x86_64 info \
+$LAZARE/dist/lazare-linux-x86_64 info \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd"
 ```
 
@@ -128,22 +128,22 @@ Expected:
 - The image may be a superfloppy (filesystem at offset 0) or have an MBR;
 - A volume label and a plausible free-cluster count.
 
-If CarveX reports that no filesystem was found:
+If Lazare reports that no filesystem was found:
 
 ```bash
 # List partitions with another tool
 fdisk -l image.dd
 # Or force an offset if the boot sector is known
-carvex info image.dd --offset 1M
+lazare info image.dd --offset 1M
 ```
 
-## 4. Scanning with CarveX
+## 4. Scanning with Lazare
 
 ### 4.1. Unallocated mode
 
 ```bash
 mkdir -p ~/cfreds-data/recovered
-$CARVEX/dist/carvex-linux-x86_64 scan \
+$LAZARE/dist/lazare-linux-x86_64 scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o "$HOME/cfreds-data/recovered" \
   --mode unallocated \
@@ -156,7 +156,7 @@ $CARVEX/dist/carvex-linux-x86_64 scan \
 
 ```bash
 mkdir -p ~/cfreds-data/recovered-raw
-$CARVEX/dist/carvex-linux-x86_64 scan \
+$LAZARE/dist/lazare-linux-x86_64 scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o "$HOME/cfreds-data/recovered-raw" \
   --mode raw --no-fs \
@@ -213,13 +213,13 @@ for manual checks. For PDFs, `pypdf` can check the page count.
 
 ## 5. Trial run results
 
-> **Version note:** CarveX was reset to version 0.1.0 on 2026-12-15. The
+> **Version note:** Lazare was reset to version 0.1.0 on 2026-12-15. The
 > "0.1.0" and "0.2.0" below are the November 2026 builds from before the reset.
 
 This section records results from the development environment. The figures are
 indicative only because the CFReDS dataset **does not include per-file ground
-truth** for CarveX's carving task; precision/recall cannot be computed
-automatically as with the synthetic benchmark. **The figures are from CarveX
+truth** for Lazare's carving task; precision/recall cannot be computed
+automatically as with the synthetic benchmark. **The figures are from Lazare
 0.1.0** (the binary was hashed in §5.1); 0.2.0 has not been re-run on CFReDS —
 0.2.0 carving behavior has been verified unchanged on benchmark images (100/100
 files match SHA-256), but there are no new CFReDS results to publish.
@@ -227,7 +227,7 @@ files match SHA-256), but there are no new CFReDS results to publish.
 ### 5.1. Environment and data verification
 
 - Run date: 17–18/11/2026.
-- Binary: `dist/carvex-linux-x86_64`, CarveX 0.1.0, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` has since been rebuilt as 0.2.0 — see `dist/SHA256SUMS`).
+- Binary: `dist/lazare-linux-x86_64`, Lazare 0.1.0, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` has since been rebuilt as 0.2.0 — see `dist/SHA256SUMS`).
 - Archive fully downloaded: **229,899,285 bytes**; SHA-1 matches the NIST value `DDFE97AA3D8D0B33CC6092123090A8154945F38E`.
 - Extracted DD image: **4,004,511,744 bytes**; SHA-1 matches `048961A85CA3ECED8CC73F1517442D31D4DCA0A3`, MD5 matches `B4644902ACAB4583A1D0F9F1A08FAA77`.
 - Self-computed SHA-256: archive `ade9fb60ba1f700b93c6b8b1f538c72000411e5b30037dc95c300c5a0aeafd65`; DD image `d930afa23f8905e88a28041786edbe3791b5bf41b01468027ee27a19cd59d407`.
@@ -252,7 +252,7 @@ The remaining ~2.7 GiB of the image lies outside the single MBR partition; the r
 scan found no JPEG/PNG/PDF signatures there. Inside the partition, the FAT table
 marks only cluster 2 (the root directory) as used, and the root directory is empty.
 This is typical of a FAT32 partition that has just been **quick-formatted**:
-metadata is erased but the old data clusters remain intact. Therefore CarveX treats
+metadata is erased but the old data clusters remain intact. Therefore Lazare treats
 the entire 1 GiB partition as unallocated.
 
 ### 5.2. Scan results
@@ -260,17 +260,17 @@ the entire 1 GiB partition as unallocated.
 Commands used:
 
 ```bash
-./dist/carvex-linux-x86_64 info \
+./dist/lazare-linux-x86_64 info \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd"
 
-./dist/carvex-linux-x86_64 scan \
+./dist/lazare-linux-x86_64 scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o $HOME/cfreds-data/recovered --mode unallocated \
   --types jpeg,png,pdf \
   --json-report $HOME/cfreds-data/cfreds-report.json \
   --csv-report $HOME/cfreds-data/cfreds-report.csv
 
-./dist/carvex-linux-x86_64 scan \
+./dist/lazare-linux-x86_64 scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o $HOME/cfreds-data/recovered-raw --mode raw --no-fs \
   --types jpeg,png,pdf \
@@ -327,7 +327,7 @@ headers in the image:
   `word/media/`, **55** under `ppt/media/`.
 - By extension: 97 `png`, 81 `jpeg`, 20 `emf`, 16 `wmf`, 1 `gif`, 1 `pcz`.
 - **179 entries are stored uncompressed** (ZIP method 0). Of these, **178 entries**
-  have data offsets exactly matching the offset of a CarveX-carved file; the
+  have data offsets exactly matching the offset of a Lazare-carved file; the
   remaining entry is `word/media/image25.gif` (GIF is not supported).
 - The remaining 37 entries are deflate-compressed, so their image signatures do
   not appear directly in free space.
@@ -338,15 +338,15 @@ entry; they may be standalone images, images in compressed containers, or media
 from documents whose ZIP headers are no longer intact. This matches NIST's
 description: the confidential files on RM#2 were renamed/given fake extensions
 (`new_years_day.jpg`, `my_smartphone.png`, `landscape.png`, ...) but their real
-content is PPT/PPTX, XLS/XLSX, DOC/DOCX. CarveX does not recover Office containers;
+content is PPT/PPTX, XLS/XLSX, DOC/DOCX. Lazare does not recover Office containers;
 it only recovers the real JPEG/PNG images inside those containers.
 
 Therefore, the CFReDS experiment demonstrates:
 
-- CarveX correctly parses quick-formatted FAT32 and the unallocated space of a real
+- Lazare correctly parses quick-formatted FAT32 and the unallocated space of a real
   USB image;
-- CarveX runs stably on a 3.73 GiB image and returns structurally valid images;
-- CarveX does not mistake fake extensions for real formats, but also cannot claim
+- Lazare runs stably on a 3.73 GiB image and returns structurally valid images;
+- Lazare does not mistake fake extensions for real formats, but also cannot claim
   recall for the renamed Office files.
 
 ### 5.5. Assessment
@@ -375,7 +375,7 @@ Therefore, the CFReDS experiment demonstrates:
    fragmentation was simulated.
 6. Assessing "whether the recovered images are actually the case's target files"
    requires manual cross-checking with the NIST answer document and the original
-   file list; CarveX cannot read original file names.
+   file list; Lazare cannot read original file names.
 
 **Conclusion:** CFReDS RM#2 is a good test of FAT32 parsing, free-space scanning,
 and valid output generation on a real image. It is **not** an accuracy benchmark
@@ -404,9 +404,9 @@ statistics, not as TP or recall.
 5. **FAT32, not representative of NTFS.** For real NTFS testing, use the CFReDS PC
    image (5.05 GB compressed, 20 GB extracted) or another Windows image.
 6. **Not a JPEG/PNG/PDF benchmark.** The confidential files on RM#2 have changed
-   extensions and contain Office content, not the three formats CarveX supports.
+   extensions and contain Office content, not the three formats Lazare supports.
    Do not use the number of carved files on RM#2 to draw conclusions about
-   CarveX's accuracy.
+   Lazare's accuracy.
 7. **Limited container support.** Classic E01 reads were verified with
    generated fixtures, not `ewfacquire`/`ewfexport` output. Convert EWF2/Ex01,
    encrypted E01 and L01 images to raw first; no such conversion tool was
@@ -438,10 +438,10 @@ When there is no ground truth, record at minimum:
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 
 # Information
-./dist/carvex-linux-x86_64 info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd"
+./dist/lazare-linux-x86_64 info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd"
 
 # Unallocated scan
-./dist/carvex-linux-x86_64 scan \
+./dist/lazare-linux-x86_64 scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd" \
   -o ~/cfreds-data/recovered \
   --mode unallocated --json-report ~/cfreds-data/report.json

@@ -36,16 +36,16 @@ def main() -> int:
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
-        "name": "CarveX",
-        "documentNamespace": "https://example.invalid/carvex/spdx/cargo-lock",
+        "name": "Lazare",
+        "documentNamespace": "https://example.invalid/lazare/spdx/cargo-lock",
         "creationInfo": {"created": "1970-01-01T00:00:00Z", "creators": ["Tool: cargo-metadata"]},
-        "documentDescribes": ["SPDXRef-Package-carvex"],
+        "documentDescribes": ["SPDXRef-Package-lazare"],
         "packages": [],
         "relationships": [],
     }
     seen: set[str] = set()
     for package in packages:
-        ident = "SPDXRef-Package-carvex" if package["id"] == root else "SPDXRef-Package-" + hashlib.sha256(
+        ident = "SPDXRef-Package-lazare" if package["id"] == root else "SPDXRef-Package-" + hashlib.sha256(
             f"{package['name']}@{package['version']}@{package.get('source')}".encode()
         ).hexdigest()[:16]
         if ident in seen:
@@ -64,7 +64,7 @@ def main() -> int:
         if package["id"] != root:
             doc["relationships"].append(
                 {
-                    "spdxElementId": "SPDXRef-Package-carvex",
+                    "spdxElementId": "SPDXRef-Package-lazare",
                     "relationshipType": "DEPENDS_ON",
                     "relatedSpdxElement": ident,
                 }

@@ -68,7 +68,7 @@ fn scan(image_bytes: &[u8], extra: &[&str]) -> Value {
         report.to_str().unwrap(),
     ];
     args.extend_from_slice(extra);
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(&args)
         .output()
         .unwrap();
@@ -85,7 +85,7 @@ fn scan(image_bytes: &[u8], extra: &[&str]) -> Value {
         for file in files {
             let path = out.join(file["path"].as_str().unwrap());
             let bytes = fs::read(path).unwrap();
-            file["_bytes_sha256"] = Value::String(carvex::util::sha256_hex(&bytes));
+            file["_bytes_sha256"] = Value::String(lazare::util::sha256_hex(&bytes));
         }
     }
     report
@@ -105,7 +105,7 @@ fn d137_complete_files_are_byte_identical_and_verified() {
     let found = files(&report);
     assert_eq!(found.len(), FIXTURES.len(), "report: {report:#}");
     for ((name, kind), payload) in FIXTURES.iter().zip(&payloads) {
-        let hash = carvex::util::sha256_hex(payload);
+        let hash = lazare::util::sha256_hex(payload);
         let file = found
             .iter()
             .find(|f| f["sha256"] == hash.as_str())
@@ -213,7 +213,7 @@ fn d141_default_types_scan_every_supported_format() {
     let found = files(&report);
     assert_eq!(found.len(), FIXTURES.len(), "report: {report:#}");
     for ((name, kind), payload) in FIXTURES.iter().zip(&payloads) {
-        let hash = carvex::util::sha256_hex(payload);
+        let hash = lazare::util::sha256_hex(payload);
         let file = found
             .iter()
             .find(|file| file["sha256"] == hash.as_str())
@@ -241,8 +241,8 @@ fn d141_explicit_types_still_narrow_the_default() {
     );
 }
 
-fn verdict(kind: carvex::signatures::FileType, data: &[u8], at_limit: bool) -> String {
-    use carvex::signatures::{analyze_with_limits, Need, PdfEofMode, ValidationLimits};
+fn verdict(kind: lazare::signatures::FileType, data: &[u8], at_limit: bool) -> String {
+    use lazare::signatures::{analyze_with_limits, Need, PdfEofMode, ValidationLimits};
     match analyze_with_limits(
         kind,
         data,
@@ -265,7 +265,7 @@ fn verdict(kind: carvex::signatures::FileType, data: &[u8], at_limit: bool) -> S
 /// Every prefix of the first 2 KiB is checked, then a sample of the rest.
 #[test]
 fn d137_final_prefix_verdicts_are_stable() {
-    use carvex::signatures::FileType;
+    use lazare::signatures::FileType;
     for (name, kind) in FIXTURES {
         let kind = match kind {
             "docx" => FileType::Docx,

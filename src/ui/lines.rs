@@ -573,7 +573,7 @@ mod tests {
         banner_block("0.1.0", 80, &mut out);
         let text = plain(&out);
         assert!(text.ends_with("\n\n"), "{text:?}");
-        assert!(text.contains("CarveX v0.1.0"));
+        assert!(text.contains("Lazare v0.1.0"));
     }
 
     /// Every parameter of every `ESC [ ... m` sequence in `text`.
@@ -997,7 +997,7 @@ mod tests {
         banner_block("1.2.3", 100, &mut out);
         assert_eq!(style_of(&out, ".:::..'"), "\u{1b}[90m", "the noise is gray");
         assert_eq!(
-            style_of(&out, "|    C   A   R"),
+            style_of(&out, "|    L   A   Z"),
             "\u{1b}[32m",
             "the carved window is green"
         );

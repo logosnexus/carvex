@@ -1,6 +1,6 @@
 #![no_main]
 //! D-137: the ZIP/OOXML and SQLite analyzers and their decode validators.
-use carvex::signatures::{
+use lazare::signatures::{
     analyze_with_limits, validate_deep_detail, FileType, Need, PdfEofMode, ValidationLimits,
 };
 use libfuzzer_sys::fuzz_target;

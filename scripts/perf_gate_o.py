@@ -65,7 +65,7 @@ def bench(binary, image, args, workdir, expect_sha, reps=1, label=""):
         sys.executable,
         "-I",
         os.path.join(BENCH, "bench_o.py"),
-        "--carvex",
+        "--lazare",
         os.path.abspath(binary),
         "--image",
         os.path.abspath(image),
@@ -82,7 +82,7 @@ def bench(binary, image, args, workdir, expect_sha, reps=1, label=""):
     result, proc = run_json(cmd)
     if result.get("rc") != 0:
         raise SystemExit(
-            f"FAIL: {label}: carvex exited {result.get('rc')}: "
+            f"FAIL: {label}: lazare exited {result.get('rc')}: "
             f"{result.get('stderr_tail')}"
         )
     if proc.returncode != 0:
@@ -153,7 +153,7 @@ def load_thresholds():
 
 
 def image_paths(args, workdir, failures, notes):
-    e01 = args.image or os.environ.get("CARVEX_BENCH_E01")
+    e01 = args.image or os.environ.get("LAZARE_BENCH_E01")
     if not e01:
         return None, None
     if not os.path.isfile(e01):
@@ -191,7 +191,7 @@ def self_test_digest():
     import tempfile
 
     path = os.path.join(BENCH, "bench_o.py")
-    spec = importlib.util.spec_from_file_location("carvex_bench_o", path)
+    spec = importlib.util.spec_from_file_location("lazare_bench_o", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     with tempfile.TemporaryDirectory(prefix="digest-self-") as root:
@@ -216,13 +216,13 @@ def self_test_digest():
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--carvex", required=True, help="candidate binary")
+    ap.add_argument("--lazare", required=True, help="candidate binary")
     ap.add_argument(
         "--baseline-binary",
         default=None,
         help="parent binary for interleaved wall ratios (counters still gate)",
     )
-    ap.add_argument("--image", default=None, help="DeletedImage.e01 (or $CARVEX_BENCH_E01)")
+    ap.add_argument("--image", default=None, help="DeletedImage.e01 (or $LAZARE_BENCH_E01)")
     ap.add_argument("--raw-image", default=None, help="pre-derived DeletedImage.raw")
     ap.add_argument("--require", action="store_true", help="a missing image is a failure")
     ap.add_argument("--strict", action="store_true", help="gate wall ratios too")
@@ -231,8 +231,8 @@ def main() -> int:
     a = ap.parse_args()
 
     th = load_thresholds()
-    if not os.path.isfile(a.carvex):
-        print(f"FAIL: candidate binary not found: {a.carvex}")
+    if not os.path.isfile(a.lazare):
+        print(f"FAIL: candidate binary not found: {a.lazare}")
         return 1
     workdir = os.path.abspath(a.workdir)
     shutil.rmtree(workdir, ignore_errors=True)
@@ -279,15 +279,15 @@ def main() -> int:
     # the binary under test.  Warm the fixture and time the median of three
     # runs so the same-binary wall check measures the harness, not page-cache
     # state (the CI release gate saw 0.30x here before this change).
-    bench(a.carvex, fixture, args, os.path.join(synth_dir, "warm"), fixture_sha, 1, "O-SYNTH warm-up")
-    synth = bench(a.carvex, fixture, args, os.path.join(synth_dir, "cand"), fixture_sha, 3, "O-SYNTH")
+    bench(a.lazare, fixture, args, os.path.join(synth_dir, "warm"), fixture_sha, 1, "O-SYNTH warm-up")
+    synth = bench(a.lazare, fixture, args, os.path.join(synth_dir, "cand"), fixture_sha, 3, "O-SYNTH")
     check_digest("O-SYNTH", synth, st["expected_files"], expected_digest, failures, notes)
     synth2 = bench(
-        a.carvex, fixture, args, os.path.join(synth_dir, "self"), fixture_sha, 3, "O-SYNTH self"
+        a.lazare, fixture, args, os.path.join(synth_dir, "self"), fixture_sha, 3, "O-SYNTH self"
     )
     if synth2.get("digest") != synth.get("digest"):
         failures.append("O-SYNTH: digest differs between two runs of the same binary")
-    cnt = count(a.carvex, fixture, st["size_mib"] * 1024 * 1024, args, fixture_sha)
+    cnt = count(a.lazare, fixture, st["size_mib"] * 1024 * 1024, args, fixture_sha)
     if cnt.get("status") != "OK":
         notes.append(f"O-SYNTH: read counter SKIP ({cnt.get('reason')})")
     else:
@@ -314,7 +314,7 @@ def main() -> int:
             wall_ratio = synth2["wall_median_s"] / synth["wall_median_s"]
             if not 0.5 <= wall_ratio <= 2.0:
                 failures.append(f"self-check: wall ratio {wall_ratio:.2f} outside 0.5..2.0")
-        cnt2 = count(a.carvex, fixture, st["size_mib"] * 1024 * 1024, args, fixture_sha)
+        cnt2 = count(a.lazare, fixture, st["size_mib"] * 1024 * 1024, args, fixture_sha)
         same_reads = cnt2.get("read_bytes") == cnt.get("read_bytes")
         if not same_reads:
             failures.append(
@@ -366,7 +366,7 @@ def main() -> int:
             )
         args = ["--mode", "raw", "--no-fs", "--threads", "2", "--sync", "none"]
         se_e01 = bench(
-            a.carvex,
+            a.lazare,
             container,
             args,
             os.path.join(se_dir, "e01"),
@@ -383,7 +383,7 @@ def main() -> int:
             notes,
         )
         se_raw = bench(
-            a.carvex,
+            a.lazare,
             raw_twin,
             args,
             os.path.join(se_dir, "raw"),
@@ -405,14 +405,14 @@ def main() -> int:
                 f"{se['max_vmhwm_mib_t2']} MiB"
             )
         c_e01 = count(
-            a.carvex,
+            a.lazare,
             container,
             se["size_mib"] * 1024 * 1024,
             args,
             se["container_sha256"],
         )
         c_raw = count(
-            a.carvex,
+            a.lazare,
             raw_twin,
             se["size_mib"] * 1024 * 1024,
             args,
@@ -472,11 +472,11 @@ def main() -> int:
     e01, raw = image_paths(a, workdir, failures, notes)
     if e01 is None:
         for key in ("raw", "e01"):
-            print(f"SKIP: {th[key]['name']}: image not available (set CARVEX_BENCH_E01 or --image)")
+            print(f"SKIP: {th[key]['name']}: image not available (set LAZARE_BENCH_E01 or --image)")
         if a.require:
             failures.append("--require was given but the benchmark image is not available")
     else:
-        candidates = [(a.carvex, "candidate")]
+        candidates = [(a.lazare, "candidate")]
         if a.baseline_binary:
             candidates.insert(0, (a.baseline_binary, "baseline"))
         rounds = 2 if a.baseline_binary else 1
@@ -505,7 +505,7 @@ def main() -> int:
             notes,
         )
         c = count(
-            a.carvex, raw, th["raw"]["logical_bytes"], ["--mode", "raw", "--no-fs", "--threads", "1"], RAW_SHA
+            a.lazare, raw, th["raw"]["logical_bytes"], ["--mode", "raw", "--no-fs", "--threads", "1"], RAW_SHA
         )
         if c.get("status") == "OK":
             if c.get("rc") != 0:
@@ -550,7 +550,7 @@ def main() -> int:
             notes,
         )
         c = count(
-            a.carvex, e01, th["e01"]["logical_bytes"], ["--mode", "raw", "--no-fs", "--threads", "1"], E01_SHA
+            a.lazare, e01, th["e01"]["logical_bytes"], ["--mode", "raw", "--no-fs", "--threads", "1"], E01_SHA
         )
         if c.get("status") == "OK":
             if c.get("rc") != 0:
@@ -571,7 +571,7 @@ def main() -> int:
 
         # E01 two threads: identity and memory only.
         cand2 = bench(
-            a.carvex,
+            a.lazare,
             e01,
             ["--mode", "raw", "--no-fs", "--threads", "2"],
             os.path.join(workdir, "e01t2"),

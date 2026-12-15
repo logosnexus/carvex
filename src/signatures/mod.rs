@@ -1,7 +1,7 @@
 //! Signature definitions and structural validators.
 //!
 //! The registry below is the single source of truth for `--types`,
-//! `carvex signatures`, header search and extension naming.  Adding a format
+//! `lazare signatures`, header search and extension naming.  Adding a format
 //! means adding one [`FormatSpec`] and one validator module.
 
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
@@ -1614,7 +1614,7 @@ fn png_passes() -> [(u32, u32, u32, u32); 7] {
 /// Print the format registry.
 pub fn print_signatures() {
     crate::ui::out_line(format_args!(
-        "CarveX built-in signatures and structural validators\n"
+        "Lazare built-in signatures and structural validators\n"
     ));
     crate::ui::out_line(format_args!(
         "{:<6} {:<5} {:<28} {:<22} VALIDATION",

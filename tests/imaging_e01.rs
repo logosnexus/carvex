@@ -1,15 +1,15 @@
-//! D-138: `carvex image` writes an EWF-E01 image.
+//! D-138: `lazare image` writes an EWF-E01 image.
 //!
 //! The written files are checked three ways: an independent walk of the
 //! section chain written here from the published EWF specification (every
-//! descriptor, table and checksum), a conversion back to raw with carvex's
+//! descriptor, table and checksum), a conversion back to raw with lazare's
 //! own E01 reader, and a scan of the E01 that must find what the raw scan
 //! finds.
 
 mod common;
 
-use carvex::util::sha256_hex;
 use flate2::read::ZlibDecoder;
+use lazare::util::sha256_hex;
 use md5::{Digest, Md5};
 use serde_json::Value;
 use std::fs;
@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn run(args: &[&str]) -> Output {
@@ -26,7 +26,7 @@ fn run(args: &[&str]) -> Output {
         .args(args)
         .arg("--no-color")
         .output()
-        .expect("run carvex")
+        .expect("run lazare")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -55,7 +55,7 @@ fn pattern(len: usize, seed: u64) -> Vec<u8> {
 }
 
 fn md5_hex(data: &[u8]) -> String {
-    carvex::util::hex(&Md5::digest(data))
+    lazare::util::hex(&Md5::digest(data))
 }
 
 fn adler32(data: &[u8]) -> u32 {
@@ -183,7 +183,7 @@ fn walk(file: &[u8]) -> Walk {
             "hash" => {
                 assert_eq!(data.len(), 36);
                 assert_eq!(u32_at(data, 32), adler32(&data[..32]));
-                walk.md5 = carvex::util::hex(&data[..16]);
+                walk.md5 = lazare::util::hex(&data[..16]);
             }
             "done" => {
                 assert_eq!(next, pos, "done points at itself");
@@ -269,7 +269,7 @@ fn a_raw_source_becomes_an_e01_that_reads_back_with_its_hashes_and_case_fields()
     assert_eq!(doc["md5"], md5_hex(&padded));
     assert_eq!(doc["complete"], true);
 
-    // carvex reads its own E01 back to the same bytes.
+    // lazare reads its own E01 back to the same bytes.
     let back = dir.path().join("back.raw");
     let o = run(&["image", path(&e01), "-o", path(&back)]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));

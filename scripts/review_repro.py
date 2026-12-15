@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Reproduce the independent review findings R1-R8 against CarveX.
+"""Reproduce the independent review findings R1-R8 against Lazare.
 
 The scenarios are self-contained: every image is generated in a temporary
 directory from deterministic byte patterns (or, for R7, a copy of the
-repository NTFS benchmark image) and CarveX is invoked through its public CLI.
+repository NTFS benchmark image) and Lazare is invoked through its public CLI.
 Nothing is written into the source image.
 
 Usage:
-    python3 scripts/review_repro.py --carvex target/release/carvex --assert
+    python3 scripts/review_repro.py --lazare target/release/lazare --assert
     python3 scripts/review_repro.py --ntfs-image bench/images/all-deleted_ntfs.img \
         --xfail scripts/repro_xfail.txt --assert
 """
@@ -118,7 +118,7 @@ def truncated_jpeg_header() -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# CarveX invocation
+# Lazare invocation
 
 
 class ScanResult:
@@ -139,8 +139,8 @@ class ScanResult:
         return self.proc.stderr or ""
 
 
-def run_carvex(
-    carvex: Path,
+def run_lazare(
+    lazare: Path,
     image: Path,
     work: Path,
     extra: list[str] | None = None,
@@ -152,7 +152,7 @@ def run_carvex(
     shutil.rmtree(out, ignore_errors=True)
     report_path.unlink(missing_ok=True)
     cmd = [
-        str(carvex),
+        str(lazare),
         "scan",
         str(image),
         "-o",
@@ -175,13 +175,13 @@ def run_carvex(
 # Scenarios
 
 
-def case_r1(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r1(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-01: a PDF revision after an early %%EOF must not be lost."""
     filler = b" " * (2 * 1024 * 1024 - len(base_pdf()) - 512)
     doc = incremental(base_pdf() + filler)
     image = work / "r1.img"
     image.write_bytes(doc + b"\x00" * 4096)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     if not res.files:
@@ -196,7 +196,7 @@ def case_r1(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r2(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r2(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-01: incremental update crossing the initial 1 MiB read window."""
     base = base_pdf()
     target = 1024 * 1024 - 64 - len(base)
@@ -204,7 +204,7 @@ def case_r2(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     doc = incremental(base)
     image = work / "r2.img"
     image.write_bytes(doc + b"\x00" * 4096)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     got = [p for p in res.files if p.suffix == ".pdf"]
@@ -215,12 +215,12 @@ def case_r2(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r3(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r3(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-02: an embedded PDF must not cut the containing PDF short."""
     outer = pdf_with_embedded_pdf()
     image = work / "r3.img"
     image.write_bytes(outer + b"\x00" * 4096)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "pdf"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     got = [p for p in res.files if p.suffix == ".pdf"]
@@ -239,13 +239,13 @@ def _corpus_jpegs(corpus: Path) -> list[Path]:
     )
 
 
-def case_r4a(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r4a(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-05: a truncated JPEG head should still be salvaged."""
     source = _corpus_jpegs(corpus)[0].read_bytes()
     partial = source[: len(source) - len(source) // 3] + b"\x00" * 8192
     image = work / "r4a.img"
     image.write_bytes(b"\x00" * 65536 + partial + b"\x00" * 65536)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     got = [p for p in res.files if p.suffix in (".jpg", ".jpeg")]
@@ -257,7 +257,7 @@ def case_r4a(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r4b(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r4b(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-05: a PNG whose IEND is missing should keep its valid prefix."""
     pngs = sorted(p for p in (corpus / "png").glob("*.png") if p.stat().st_size > 4000)
     source = pngs[0].read_bytes()
@@ -267,7 +267,7 @@ def case_r4b(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     partial = source[:iend] + b"\x00" * 8192
     image = work / "r4b.img"
     image.write_bytes(b"\x00" * 65536 + partial + b"\x00" * 65536)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "png"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "png"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     got = [p for p in res.files if p.suffix == ".png"]
@@ -279,7 +279,7 @@ def case_r4b(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r4c(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r4c(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-04: a spliced JPEG is structurally complete but must not decode."""
     jpegs = _corpus_jpegs(corpus)
     a = jpegs[0].read_bytes()
@@ -293,8 +293,8 @@ def case_r4c(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     spliced = a[:cut] + b[tail:]
     image = work / "r4c.img"
     image.write_bytes(b"\x00" * 65536 + spliced + b"\x00" * 65536)
-    res = run_carvex(
-        carvex,
+    res = run_lazare(
+        lazare,
         image,
         work,
         ["--mode", "raw", "--no-fs", "--types", "jpeg", "--validate", "decode", "--min-score", "0"],
@@ -314,7 +314,7 @@ def case_r4c(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r5(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r5(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-06: 25,811 fake JPEG headers in 64 MiB must not take seconds."""
     size = 64 * 1024 * 1024
     data = bytearray(size)
@@ -324,8 +324,8 @@ def case_r5(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     image = work / "r5.img"
     image.write_bytes(data)
     start = time.monotonic()
-    res = run_carvex(
-        carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg", "--min-size", "1"]
+    res = run_lazare(
+        lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg", "--min-size", "1"]
     )
     elapsed = time.monotonic() - start
     if res.proc.returncode != 0:
@@ -337,12 +337,12 @@ def case_r5(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_r6(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r6(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-07: a header followed by a zero region must not produce 64 MiB."""
     data = truncated_jpeg_header() + b"\x00" * (64 * 1024 * 1024)
     image = work / "r6.img"
     image.write_bytes(data)
-    res = run_carvex(carvex, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg"])
+    res = run_lazare(lazare, image, work, ["--mode", "raw", "--no-fs", "--types", "jpeg"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()}"
     huge = [p for p in res.files if p.stat().st_size > 1024 * 1024]
@@ -365,7 +365,7 @@ def _ntfs_offsets(image: Path) -> tuple[int, int, int]:
     return part, bps, mft_lcn * spc * bps
 
 
-def case_r7(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r7(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-03: corrupt NTFS metadata must fall back, not crash."""
     if ntfs is None or not ntfs.is_file():
         return "SKIP: no NTFS image (pass --ntfs-image)"
@@ -375,7 +375,7 @@ def case_r7(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     with image.open("r+b") as f:
         f.seek(part + mft_byte)
         f.write(b"BAAD")
-    res = run_carvex(carvex, image, work, ["--mode", "auto", "--types", "jpeg"])
+    res = run_lazare(lazare, image, work, ["--mode", "auto", "--types", "jpeg"])
     if res.proc.returncode != 3:
         return f"expected exit 3 (warnings), got {res.proc.returncode}"
     if "raw scan" not in res.stderr:
@@ -403,7 +403,7 @@ def _volume_bytes(path: Path) -> bytes:
     raise RuntimeError(f"no partition found in {path.name}")
 
 
-def case_r8(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_r8(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """A-07 / S1: never skip a volume or a gap silently.
 
     MBR disk with a 1 MiB gap, a FAT32 partition and an NTFS partition, both
@@ -446,7 +446,7 @@ def case_r8(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return [v.get("scanned") for v in (res.report or {}).get("volumes") or []]
 
     # 1. Default (A-07 step 2): every volume and every gap is read.
-    res = run_carvex(carvex, image, work)
+    res = run_lazare(lazare, image, work)
     if res.proc.returncode != 0:
         return f"default run: expected exit 0, got {res.proc.returncode}: {res.stderr.strip()}"
     codes = set(re.findall(r"warning\[([A-Z_]+)\]", res.stderr))
@@ -469,7 +469,7 @@ def case_r8(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
             return f"default run: missing {sub}/ sub-directory"
 
     # 2. Historical behaviour is still available explicitly.
-    res2 = run_carvex(carvex, image, work, ["--partition", "largest", "--no-gaps"])
+    res2 = run_lazare(lazare, image, work, ["--partition", "largest", "--no-gaps"])
     if res2.proc.returncode != 3:
         return f"--partition largest --no-gaps: expected exit 3, got {res2.proc.returncode}"
     codes2 = set(re.findall(r"warning\[([A-Z_]+)\]", res2.stderr))
@@ -485,7 +485,7 @@ def case_r8(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return f"legacy run: expected 30 files, got {len(produced(res2))}"
 
     # 3. `--partition all --no-gaps` leaves only the gap unread.
-    res3 = run_carvex(carvex, image, work, ["--partition", "all", "--no-gaps"])
+    res3 = run_lazare(lazare, image, work, ["--partition", "all", "--no-gaps"])
     if res3.proc.returncode != 3:
         return f"--partition all --no-gaps: expected exit 3 (gap), got {res3.proc.returncode}"
     if "VOLUME_NOT_SCANNED" in res3.stderr:
@@ -498,7 +498,7 @@ def case_r8(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return f"--partition all --no-gaps: expected 60 files, got {len(produced(res3))}"
 
     # 4. The old `--include-gaps` flag is still accepted.
-    res4 = run_carvex(carvex, image, work, ["--partition", "all", "--include-gaps"])
+    res4 = run_lazare(lazare, image, work, ["--partition", "all", "--include-gaps"])
     if res4.proc.returncode != 0:
         return f"--include-gaps: expected exit 0, got {res4.proc.returncode}: {res4.stderr.strip()}"
     if "GAP_NOT_SCANNED" in res4.stderr:
@@ -552,7 +552,7 @@ def _make_png_bomb(width: int, height: int, inflated_bytes: int) -> bytes:
     return PNG_MAGIC + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", bytes(idat)) + PNG_IEND
 
 
-def case_x02(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x02(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-05: PNG decode inflation must be bounded."""
     img = work / "x02.img"
     # 16x16 grey, but craft IDAT that decompresses to 256 MiB of scanlines.
@@ -577,7 +577,7 @@ def case_x02(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     png = PNG_MAGIC + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", bytes(bomb)) + PNG_IEND
     img.write_bytes(b"\x00" * 4096 + png + b"\x00" * 4096)
     start = time.monotonic()
-    res = run_carvex(carvex, img, work, ["--mode", "raw", "--no-fs", "--types", "png", "--validate", "decode", "--min-score", "0"])
+    res = run_lazare(lazare, img, work, ["--mode", "raw", "--no-fs", "--types", "png", "--validate", "decode", "--min-score", "0"])
     elapsed = time.monotonic() - start
     if res.proc.returncode not in (0, 3):
         return f"exit {res.proc.returncode}: {res.stderr.strip()[:200]}"
@@ -591,7 +591,7 @@ def case_x02(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x04(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x04(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-07: PDF %%EOF evaluation should be near-linear/single-pass."""
     # 64 MiB with 4096 revision-like EOF markers
     size = 64 * 1024 * 1024
@@ -603,7 +603,7 @@ def case_x04(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     img = work / "x04.img"
     img.write_bytes(payload)
     start = time.monotonic()
-    res = run_carvex(carvex, img, work, ["--mode", "raw", "--no-fs", "--types", "pdf", "--threads", "1", "--min-size", "1"])
+    res = run_lazare(lazare, img, work, ["--mode", "raw", "--no-fs", "--types", "pdf", "--threads", "1", "--min-size", "1"])
     elapsed = time.monotonic() - start
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()[:200]}"
@@ -612,7 +612,7 @@ def case_x04(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x07(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x07(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-11: crafted E01 header must not cause huge allocation/abort."""
     # Minimal E01-like file with absurd sectors_per_chunk. Crafting a full valid
     # EWFv1 is involved; we build a minimal structure that the parser reads.
@@ -662,7 +662,7 @@ def case_x07(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     done_section = ewf_section(b"done", b"", 0)
     img.write_bytes(data + header_section + vol_section + done_section)
     start = time.monotonic()
-    res = run_cmd([str(carvex), "info", str(img), "--json"], timeout=30)
+    res = run_cmd([str(lazare), "info", str(img), "--json"], timeout=30)
     elapsed = time.monotonic() - start
     if res.proc.returncode < 0:
         return f"killed by signal {-res.proc.returncode} in {elapsed:.2f}s"
@@ -672,7 +672,7 @@ def case_x07(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x08(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x08(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-12: crafted VMDK grain tables must not explode memory."""
     # Reproduce v5-style: 128 GD entries all pointing to same 4MiB table.
     img = work / "x08.vmdk"
@@ -717,7 +717,7 @@ def case_x08(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     file_data[desc_off:desc_off + len(desc)] = desc
     img.write_bytes(file_data)
     start = time.monotonic()
-    res = run_cmd([str(carvex), "info", str(img), "--json"], timeout=30)
+    res = run_cmd([str(lazare), "info", str(img), "--json"], timeout=30)
     elapsed = time.monotonic() - start
     if res.proc.returncode < 0:
         return f"killed by signal {-res.proc.returncode} in {elapsed:.2f}s"
@@ -730,7 +730,7 @@ def case_x08(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return "SKIP: completed quickly; RSS not measured in this repro (needs RSS harness)"
 
 
-def case_x10(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x10(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-17: PNG bad CRC must not be reported as decoded/complete."""
     src = corpus / "png" / "png_02_rgb_800x600.png"
     if not src.exists():
@@ -753,7 +753,7 @@ def case_x10(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     img = work / "x10.img"
     img.write_bytes(b"\x00" * 4096 + bytes(data) + b"\x00" * 4096)
     for mode in ("structure", "decode"):
-        res = run_carvex(carvex, img, work, [
+        res = run_lazare(lazare, img, work, [
             "--mode", "raw", "--no-fs", "--types", "png", "--validate", mode,
             "--min-score", "0",
         ])
@@ -781,7 +781,7 @@ def case_x10(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x13(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x13(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-20: PDF EOL variants should not change validity class."""
     src = corpus / "pdf" / "pdf_03_text_2pages.pdf"
     if not src.exists():
@@ -804,7 +804,7 @@ def case_x13(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     for name, payload in variants.items():
         img = work / f"x13_{name}.img"
         img.write_bytes(b"\x00" * 4096 + payload + b"\x00" * 4096)
-        res = run_carvex(carvex, img, work / f"out_{name}", ["--mode", "raw", "--no-fs", "--types", "pdf", "--validate", "decode", "--min-score", "0"])
+        res = run_lazare(lazare, img, work / f"out_{name}", ["--mode", "raw", "--no-fs", "--types", "pdf", "--validate", "decode", "--min-score", "0"])
         if res.proc.returncode != 0:
             return f"{name}: exit {res.proc.returncode}"
         files = res.report.get("files", []) if res.report else []
@@ -823,7 +823,7 @@ def case_x13(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x18(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x18(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-24: raw image with VHD/VMDK-looking bytes should not be misdetected."""
     # Build a tiny raw file with 'conectix' at last sector start
     img = work / "x18.img"
@@ -835,19 +835,19 @@ def case_x18(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     last_sector = len(data) - 512
     data[last_sector:last_sector + 8] = b"conectix"
     img.write_bytes(data)
-    res = run_carvex(carvex, img, work, ["--mode", "raw", "--no-fs", "--types", "png", "--min-score", "0"])
+    res = run_lazare(lazare, img, work, ["--mode", "raw", "--no-fs", "--types", "png", "--min-score", "0"])
     if res.proc.returncode != 0:
         return f"raw mode exit {res.proc.returncode}: {res.stderr.strip()[:200]}"
     # Also test auto-detect (no --no-fs, no --input-format raw) - should not fail as VHD
     out2 = work / "auto"
     out2.mkdir()
-    res2 = run_cmd([str(carvex), "scan", str(img), "-o", str(out2), "--mode", "raw", "--no-fs", "--types", "png", "--min-score", "0", "--quiet", "--json-report", str(out2 / "report.json")], timeout=60)
+    res2 = run_cmd([str(lazare), "scan", str(img), "-o", str(out2), "--mode", "raw", "--no-fs", "--types", "png", "--min-score", "0", "--quiet", "--json-report", str(out2 / "report.json")], timeout=60)
     if res2.proc.returncode != 0:
         return f"auto/raw scan exit {res2.proc.returncode}: {res2.stderr.strip()[:200]}"
     return ""
 
 
-def case_x24(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x24(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-16: interleaved fragments must not be labelled complete/decoded."""
     jpegs = sorted((corpus / "jpeg").glob("*.jpg"))
     if len(jpegs) < 2:
@@ -864,7 +864,7 @@ def case_x24(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     blob = a1 + b1 + a2 + b2
     img = work / "x24.img"
     img.write_bytes(b"\x00" * 65536 + blob + b"\x00" * 65536)
-    res = run_carvex(carvex, img, work, ["--mode", "raw", "--no-fs", "--types", "jpeg", "--validate", "decode", "--min-score", "0"])
+    res = run_lazare(lazare, img, work, ["--mode", "raw", "--no-fs", "--types", "jpeg", "--validate", "decode", "--min-score", "0"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.stderr.strip()[:200]}"
     files = res.report.get("files", []) if res.report else []
@@ -883,7 +883,7 @@ def run_cmd(cmd: list[str], timeout: int = 60):
 
 
 
-def case_x01(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x01(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-08: --max-memory must bound working memory and not discard finished run."""
     # Build 120 small PNGs (smaller than v5 100x1MiB to keep test fast, but enough to exceed 16M)
     img = work / "x01.img"
@@ -895,7 +895,7 @@ def case_x01(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     img.write_bytes(b"".join(parts))
     out = work / "out"
     out.mkdir()
-    res = run_cmd([str(carvex), "scan", str(img), "-o", str(out), "--mode", "raw", "--no-fs", "--types", "png", "--max-memory", "16M", "--min-score", "0", "--quiet", "--json-report", str(out / "report.json")], timeout=120)
+    res = run_cmd([str(lazare), "scan", str(img), "-o", str(out), "--mode", "raw", "--no-fs", "--types", "png", "--max-memory", "16M", "--min-score", "0", "--quiet", "--json-report", str(out / "report.json")], timeout=120)
     if res.proc.returncode == 1:
         # Old behavior: exit 1, no report / 0 files
         if not (out / "report.json").exists():
@@ -909,7 +909,7 @@ def case_x01(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x03(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x03(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-06: JPEG SOF dimensions must not cause unbounded decode allocation."""
     src = next((corpus / "jpeg").glob("*.jpg"), None)
     if not src:
@@ -926,7 +926,7 @@ def case_x03(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     img.write_bytes(b"\x00"*4096 + bytes(data) + b"\x00"*4096)
     start = time.monotonic()
     try:
-        res = run_cmd([str(carvex), "scan", str(img), "-o", str(work/"out"), "--mode", "raw", "--no-fs", "--types", "jpeg", "--validate", "decode", "--min-score", "0", "--quiet", "--json-report", str(work/"out/report.json")], timeout=60)
+        res = run_cmd([str(lazare), "scan", str(img), "-o", str(work/"out"), "--mode", "raw", "--no-fs", "--types", "jpeg", "--validate", "decode", "--min-score", "0", "--quiet", "--json-report", str(work/"out/report.json")], timeout=60)
     except subprocess.TimeoutExpired:
         return "timeout (possible unbounded allocation/decode)"
     elapsed = time.monotonic() - start
@@ -943,10 +943,10 @@ def case_x03(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x05(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x05(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-09: all four work/output limits must produce a coded partial report."""
     help_proc = subprocess.run(
-        [str(carvex), "scan", "--help"], capture_output=True, text=True, timeout=30
+        [str(lazare), "scan", "--help"], capture_output=True, text=True, timeout=30
     )
     help_text = help_proc.stdout + help_proc.stderr
     needed = [
@@ -965,7 +965,7 @@ def case_x05(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     def check(name: str, extra: list[str], code: str, nondeterministic: bool = False) -> str | None:
         scen = work / f"x05_{name}"
         scen.mkdir(parents=True, exist_ok=True)
-        res = run_carvex(carvex, images[name], scen, extra, timeout=180)
+        res = run_lazare(lazare, images[name], scen, extra, timeout=180)
         if res.proc.returncode != 3:
             return f"{name}: exit {res.proc.returncode}, expected 3; stderr={res.stderr[:200]}"
         if res.report is None:
@@ -1033,7 +1033,7 @@ def case_x05(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
 
 
 
-def case_x09(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x09(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-13: VMDK descriptor must not read arbitrary files."""
     # Create a small outside file with a PNG signature
     secret = work / "secret.raw"
@@ -1045,7 +1045,7 @@ def case_x09(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     desc.write_text(f'# Disk DescriptorFile\nversion=1\nCID=123\nparentCID=ffffffff\ncreateType="monolithicFlat"\n\n# Extent description\nRW {sectors} FLAT "{secret}" 0\n')
     out = work / "out"
     out.mkdir()
-    res = run_cmd([str(carvex), "scan", str(desc), "-o", str(out), "--mode", "raw", "--types", "png", "--min-score", "0", "--quiet", "--json-report", str(out/"report.json")], timeout=60)
+    res = run_cmd([str(lazare), "scan", str(desc), "-o", str(out), "--mode", "raw", "--types", "png", "--min-score", "0", "--quiet", "--json-report", str(out/"report.json")], timeout=60)
     # It should reject or not carve secret content
     if res.proc.returncode == 0:
         report = json.loads((out/"report.json").read_text()) if (out/"report.json").exists() else {}
@@ -1055,7 +1055,7 @@ def case_x09(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x11(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x11(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-19: PDF validity must follow xref/trailer/catalog checks, not lexemes."""
     clean = base_pdf()
     match = re.search(
@@ -1076,8 +1076,8 @@ def case_x11(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     for name, payload, expected_validity, expected_validation in cases:
         img = work / f"x11-{name}.img"
         img.write_bytes(b"\x00" * 4096 + payload + b"\x00" * 4096)
-        res = run_carvex(
-            carvex,
+        res = run_lazare(
+            lazare,
             img,
             work / f"out-{name}",
             [
@@ -1107,7 +1107,7 @@ def case_x11(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x12(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x12(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-18: progressive JPEG decode should not be mislabeled decoded."""
     src = corpus / "jpeg" / "jpeg_10_progressive_1200x800.jpg"
     if not src.exists():
@@ -1119,7 +1119,7 @@ def case_x12(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     data = src.read_bytes()
     img = work / "x12.img"
     img.write_bytes(b"\x00"*4096 + data + b"\x00"*4096)
-    res = run_carvex(carvex, img, work/"out", ["--mode","raw","--no-fs","--types","jpeg","--validate","decode","--min-score","0"])
+    res = run_lazare(lazare, img, work/"out", ["--mode","raw","--no-fs","--types","jpeg","--validate","decode","--min-score","0"])
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}"
     for f in (res.report or {}).get("files", []):
@@ -1142,7 +1142,7 @@ def _pypdf_opens_pdf(path: Path) -> bool | None:
         return False
 
 
-def case_x14(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x14(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-21: repaired PDF must be validated and carry sha256_original."""
     src = corpus / "pdf" / "pdf_03_text_2pages.pdf"
     if not src.exists():
@@ -1152,8 +1152,8 @@ def case_x14(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     original_hash = sha256(cut)
     img = work / "x14.img"
     img.write_bytes(b"\x00" * 4096 + cut + b"\x00" * (1024 * 1024))
-    res = run_carvex(
-        carvex,
+    res = run_lazare(
+        lazare,
         img,
         work,
         [
@@ -1213,7 +1213,7 @@ def case_x14(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x19(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x19(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-26: unparsable volume in multi-volume disk must not be silent."""
     if not shutil.which("mkfs.vfat") or not shutil.which("mkntfs"):
         return "SKIP: mkfs.vfat/mkntfs missing"
@@ -1256,7 +1256,7 @@ def case_x19(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     full[p2off:p2off+len(nd)] = nd
     img.write_bytes(full)
     out = work/"out"; out.mkdir()
-    res = run_cmd([str(carvex), "scan", str(img), "-o", str(out), "--quiet", "--json-report", str(out/"report.json")], timeout=120)
+    res = run_cmd([str(lazare), "scan", str(img), "-o", str(out), "--quiet", "--json-report", str(out/"report.json")], timeout=120)
     if res.proc.returncode != 3:
         return f"exit {res.proc.returncode}, expected 3 (stderr={res.proc.stderr!r})"
     report = json.loads((out/"report.json").read_text()) if (out/"report.json").exists() else {}
@@ -1290,7 +1290,7 @@ def case_x19(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     single[single_off:single_off + len(nd)] = nd
     single_img = work / "x19_single.img"
     single_img.write_bytes(single)
-    info = run_cmd([str(carvex), "info", str(single_img)], timeout=60)
+    info = run_cmd([str(lazare), "info", str(single_img)], timeout=60)
     if info.proc.returncode != 1:
         return f"info exit {info.proc.returncode}, expected 1"
     if f"NTFS boot sector at byte {single_off}" not in info.proc.stderr or "$MFT" not in info.proc.stderr:
@@ -1324,7 +1324,7 @@ def _build_vmdk_sparse(data: bytes) -> bytes:
     return bytes(out)
 
 
-def case_x22(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x22(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-25: container reports must separate logical and physical identity."""
     pngs = sorted((corpus / "png").glob("*.png"))
     if not pngs:
@@ -1364,7 +1364,7 @@ def case_x22(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     stdin_work.mkdir()
     out = stdin_work / "out"
     proc = subprocess.run(
-        [str(carvex), "scan", "-", "-o", str(out), "--mode", "raw", "--no-fs",
+        [str(lazare), "scan", "-", "-o", str(out), "--mode", "raw", "--no-fs",
          "--types", "png", "--min-score", "0", "--quiet",
          "--json-report", str(stdin_work / "report.json")],
         input=payload, capture_output=True, timeout=60,
@@ -1385,8 +1385,8 @@ def case_x22(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     e01 = e01_work / "compressed.E01"
     _build_e01(e01, logical, 4096, compressed=True)
     physical = e01.stat().st_size
-    res = run_carvex(
-        carvex, e01, e01_work,
+    res = run_lazare(
+        lazare, e01, e01_work,
         ["--input-format", "e01", "--mode", "raw", "--no-fs", "--types", "png",
          "--min-score", "0"],
         timeout=60,
@@ -1407,8 +1407,8 @@ def case_x22(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     vmdk = vmdk_work / "sparse.vmdk"
     physical_bytes = _build_vmdk_sparse(logical)
     vmdk.write_bytes(physical_bytes)
-    res = run_carvex(
-        carvex, vmdk, vmdk_work,
+    res = run_lazare(
+        lazare, vmdk, vmdk_work,
         ["--input-format", "vmdk", "--mode", "raw", "--no-fs", "--types", "png",
          "--min-score", "0"],
         timeout=60,
@@ -1421,7 +1421,7 @@ def case_x22(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x23(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x23(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-15: parallel carve should not be much slower than 1 thread."""
     # Small S9-like 4M flood
     size = 4 * 1024 * 1024
@@ -1433,7 +1433,7 @@ def case_x23(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     def t(threads):
         out=work/f"out{threads}"; shutil.rmtree(out, ignore_errors=True); out.mkdir()
         t0=time.monotonic()
-        r=run_cmd([str(carvex),"scan",str(img),"-o",str(out),"--mode","raw","--no-fs","--types","jpeg","--quiet","--threads",str(threads)],timeout=120)
+        r=run_cmd([str(lazare),"scan",str(img),"-o",str(out),"--mode","raw","--no-fs","--types","jpeg","--quiet","--threads",str(threads)],timeout=120)
         return time.monotonic()-t0, r.proc.returncode
     t1,rc1=t(1)
     tn,rcn=t(0)
@@ -1443,7 +1443,7 @@ def case_x23(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return f"default {tn:.2f}s slower than 1 thread {t1:.2f}s"
     return ""
 
-def case_x06(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x06(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-10: one panicking candidate must not stop the rest of the scan."""
     jpegs = _corpus_jpegs(corpus)
     if len(jpegs) < 2:
@@ -1456,9 +1456,9 @@ def case_x06(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     panic_offset = len(first) + len(gap)
 
     env = dict(os.environ)
-    env["CARVEX_TEST_PANIC_AT_OFFSET"] = str(panic_offset)
-    res = run_carvex(
-        carvex,
+    env["LAZARE_TEST_PANIC_AT_OFFSET"] = str(panic_offset)
+    res = run_lazare(
+        lazare,
         image,
         work,
         ["--mode", "raw", "--no-fs", "--types", "jpeg", "--min-size", "1",
@@ -1508,7 +1508,7 @@ def _fat32_free_volume(total_sectors: int = 131072, spc: int = 8) -> tuple[bytea
     struct.pack_into("<I", boot, 0x20, total_sectors)
     struct.pack_into("<I", boot, 0x24, fat_sectors)
     struct.pack_into("<I", boot, 0x2C, 2)
-    boot[0x47:0x52] = b"CARVEX     "
+    boot[0x47:0x52] = b"LAZARE     "
     boot[0x52:0x57] = b"FAT32"
     boot[510:512] = b"\x55\xaa"
     image[0:bps] = boot
@@ -1537,12 +1537,12 @@ def _plant(image: bytearray, meta: dict, cluster: int, payload: bytes) -> None:
 
 
 def _x15_scan(
-    carvex: Path, work: Path, name: str, image: Path, extra: list[str], timeout: float = 180.0
+    lazare: Path, work: Path, name: str, image: Path, extra: list[str], timeout: float = 180.0
 ) -> tuple[ScanResult, float]:
     sub = work / name
     sub.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
-    result = run_carvex(carvex, image, sub, extra, timeout=timeout)
+    result = run_lazare(lazare, image, sub, extra, timeout=timeout)
     return result, time.perf_counter() - started
 
 
@@ -1567,7 +1567,7 @@ def _x15_signature(res: ScanResult) -> list[tuple]:
     )
 
 
-def case_x15(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x15(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-29: realistic B-06 recall without ordinary-image budget burn."""
     cluster = 4096
     jpeg = corpus / "jpeg" / "jpeg_01_baseline_640x480.jpg"
@@ -1607,7 +1607,7 @@ def case_x15(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     real_img = work / "x15_realistic.img"
     real_img.write_bytes(real)
 
-    res, _ = _x15_scan(carvex, work, "realistic", real_img, bgc_args)
+    res, _ = _x15_scan(lazare, work, "realistic", real_img, bgc_args)
     if res.report is None:
         return f"realistic: no JSON report (exit {res.proc.returncode}): {res.stderr[:200]}"
     codes = _x15_codes(res)
@@ -1639,7 +1639,7 @@ def case_x15(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     )
     bait_img = work / "x15_bait.img"
     bait_img.write_bytes(bait)
-    bait_res, _ = _x15_scan(carvex, work, "bait", bait_img, bgc_args)
+    bait_res, _ = _x15_scan(lazare, work, "bait", bait_img, bgc_args)
     if bait_res.report is None:
         return f"bait: no JSON report (exit {bait_res.proc.returncode})"
     bait_stitched = [
@@ -1665,10 +1665,10 @@ def case_x15(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     # warnings). Paired ratios cancel drift between the two command variants.
     for repeat in range(10):
         plain, plain_elapsed = _x15_scan(
-            carvex, work, f"ordinary_plain_{repeat}", ordinary_img, []
+            lazare, work, f"ordinary_plain_{repeat}", ordinary_img, []
         )
         with_bgc, bgc_elapsed = _x15_scan(
-            carvex, work, f"ordinary_bgc_{repeat}", ordinary_img, bgc_args
+            lazare, work, f"ordinary_bgc_{repeat}", ordinary_img, bgc_args
         )
         if repeat == 0:
             continue
@@ -1696,7 +1696,7 @@ def case_x15(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         )
 
     # 4. The result must not depend on the worker count.
-    single, _ = _x15_scan(carvex, work, "realistic_single", real_img, bgc_args + ["--threads", "1"])
+    single, _ = _x15_scan(lazare, work, "realistic_single", real_img, bgc_args + ["--threads", "1"])
     if single.report is None:
         return f"threads=1: no JSON report (exit {single.proc.returncode})"
     if _x15_signature(single) != _x15_signature(res):
@@ -1764,7 +1764,7 @@ def zlib_adler32(data: bytes) -> int:
     return (b << 16) | a
 
 
-def case_x16(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x16(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-22: a damaged E01 chunk must produce a report, not abort the run."""
     jpegs = sorted((corpus / "jpeg").glob("*.jpg"))
     if not jpegs:
@@ -1784,8 +1784,8 @@ def case_x16(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         return "SKIP: fixture layout changed"
     raw[corrupt] ^= 0xFF
     img.write_bytes(raw)
-    res = run_carvex(
-        carvex,
+    res = run_lazare(
+        lazare,
         img,
         work,
         ["--input-format", "e01", "--mode", "raw", "--no-fs", "--min-size", "1"],
@@ -1805,8 +1805,8 @@ def case_x16(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
             return "output overlapping unreadable bytes was labelled decoded"
 
     for policy, expected_exit in (("abort", 1), ("skip", 3)):
-        variant = run_carvex(
-            carvex,
+        variant = run_lazare(
+            lazare,
             img,
             work,
             [
@@ -1841,7 +1841,7 @@ def case_x16(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x17(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x17(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-23: an unallocated VMDK grain table must read as zeros."""
     if not shutil.which("qemu-img"):
         return "SKIP: qemu-img missing"
@@ -1850,11 +1850,11 @@ def case_x17(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x20(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x20(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-27: regions[] must be a faithful, non-overlapping coverage map."""
     if FAT32_IMAGE is None or not FAT32_IMAGE.is_file():
         return "SKIP: FAT32 fixture missing"
-    res = run_carvex(carvex, FAT32_IMAGE, work, [], timeout=120)
+    res = run_lazare(lazare, FAT32_IMAGE, work, [], timeout=120)
     if res.proc.returncode != 0:
         return f"exit {res.proc.returncode}: {res.proc.stderr!r}"
     if res.report is None:
@@ -1890,7 +1890,7 @@ def case_x20(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     # state (raw mode), and must preserve the same exact accounting.
     capped_work = work / "capped"
     capped_work.mkdir(exist_ok=True)
-    capped = run_carvex(carvex, FAT32_IMAGE, capped_work,
+    capped = run_lazare(lazare, FAT32_IMAGE, capped_work,
                         ["--mode", "raw", "--max-regions", "1"], timeout=120)
     if capped.proc.returncode != 0 or capped.report is None:
         return f"cap run failed: exit {capped.proc.returncode} {capped.proc.stderr!r}"
@@ -1908,7 +1908,7 @@ def case_x20(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     return ""
 
 
-def case_x21(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
+def case_x21(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-28: SIGINT must stop a scan with exit 4 and a partial report."""
     header = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"
     img = work / "x21.img"
@@ -1917,7 +1917,7 @@ def case_x21(carvex: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     out.mkdir()
     report = out / "report.json"
     proc = subprocess.Popen(
-        [str(carvex), "scan", str(img), "-o", str(out), "--mode", "raw",
+        [str(lazare), "scan", str(img), "-o", str(out), "--mode", "raw",
          "--no-fs", "--threads", "1", "--quiet", "--json-report", str(report)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -1991,7 +1991,7 @@ CASES = [
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     parser.add_argument("--ntfs-image", type=Path, default=None)
     parser.add_argument("--fat32-image", type=Path, default=None)
@@ -2008,9 +2008,9 @@ def main() -> int:
     global FAT32_IMAGE
     FAT32_IMAGE = args.fat32_image.resolve() if args.fat32_image else None
 
-    carvex = args.carvex.resolve()
-    if not carvex.is_file():
-        raise SystemExit(f"carvex binary not found: {carvex}")
+    lazare = args.lazare.resolve()
+    if not lazare.is_file():
+        raise SystemExit(f"lazare binary not found: {lazare}")
     corpus = args.corpus.resolve()
     if not corpus.is_dir():
         raise SystemExit(f"corpus not found: {corpus}")
@@ -2027,7 +2027,7 @@ def main() -> int:
         root = args.workdir.resolve()
         root.mkdir(parents=True, exist_ok=True)
     else:
-        temp = tempfile.TemporaryDirectory(prefix="carvex-repro-")
+        temp = tempfile.TemporaryDirectory(prefix="lazare-repro-")
         root = Path(temp.name)
 
     failures = 0
@@ -2038,7 +2038,7 @@ def main() -> int:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         try:
-            error = func(carvex, work, corpus, args.ntfs_image)
+            error = func(lazare, work, corpus, args.ntfs_image)
         except subprocess.TimeoutExpired:
             error = "timeout"
         except Exception as exc:  # fixture/run error is a failing case

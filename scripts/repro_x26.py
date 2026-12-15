@@ -103,7 +103,7 @@ def run_case(args: argparse.Namespace, image: Path, image_format: str) -> tuple[
     log = image.parent / f"log-{image.stem}.txt"
     log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     cmd = [
-        str(args.carvex.resolve()), "scan", str(image), "-o", str(out),
+        str(args.lazare.resolve()), "scan", str(image), "-o", str(out),
         "--mode", "raw", "--no-fs", "--quiet", "--input-format", image_format,
         "--json-report", str(report), "--max-candidates", "1000",
         "--time-budget", str(args.time_budget),
@@ -137,18 +137,18 @@ def run_case(args: argparse.Namespace, image: Path, image_format: str) -> tuple[
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--time-budget", type=int, default=5)
     parser.add_argument("--rlimit-mib", type=int, default=1024)
     parser.add_argument("--max-rss-mib", type=int, default=128)
     parser.add_argument("--max-seconds", type=float, default=7.0)
     parser.add_argument("--split-count", type=int, default=100_000)
     args = parser.parse_args()
-    if not args.carvex.is_file():
-        parser.error(f"binary not found: {args.carvex}")
+    if not args.lazare.is_file():
+        parser.error(f"binary not found: {args.lazare}")
 
     ok = True
-    with tempfile.TemporaryDirectory(prefix="carvex-x26-") as td:
+    with tempfile.TemporaryDirectory(prefix="lazare-x26-") as td:
         work = Path(td)
         fixtures = [
             ("vhd", build_vhd(work), "vhd"),

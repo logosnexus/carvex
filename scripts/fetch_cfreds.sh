@@ -78,13 +78,13 @@ fi
 cat <<EOF
 
 Next steps:
-  carvex info  <image>
-  carvex scan  <image> -o recovered-cfreds --mode unallocated \\
+  lazare info  <image>
+  lazare scan  <image> -o recovered-cfreds --mode unallocated \\
       --types jpeg,png,pdf --json-report cfreds-report.json
 
 Notes:
   - Work only on a copy of the image.
-  - CarveX reads raw/DD images; it does not open E01 directly.
+  - Lazare reads raw/DD images; it does not open E01 directly.
   - This dataset is for validation, not for measuring accuracy: the archive
-    does not include a per-file ground-truth manifest for CarveX's benchmark.
+    does not include a per-file ground-truth manifest for Lazare's benchmark.
 EOF

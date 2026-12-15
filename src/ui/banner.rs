@@ -23,7 +23,7 @@ pub(crate) const LOGO: [&str; 6] = [
     r".:::..'......:..::.:..:.'..:::....:.:..':.::.....'::...::.",
     r"..:....:::.:'.:.:..:'::':....:.::.....::'.:::.:.'..''..:..",
     r":.':.  .-----------------------------------.  '..:::..::.:",
-    r".:':.  |    C   A   R   V   E   X   //>    |  :::..:.:..:.",
+    r".:':.  |    L   A   Z   A   R   E   //>    |  :::..:.:..:.",
     r":'.::  '-----------------------------------'  :::':.:::..:",
     r"':'..::.::::.:::::.:'.:...::.....::'..:::.:''':'.::::.:::.",
 ];
@@ -35,7 +35,7 @@ const WINDOW_ROWS: Range<usize> = 2..5;
 const WINDOW_COLUMNS: Range<usize> = 7..44;
 
 /// One-line description shown under the logo.
-pub(crate) const TAGLINE: &str = "forensic file carving with structural validation";
+pub(crate) const TAGLINE: &str = "veni foras: forensic file carving with structural validation";
 
 /// The one-line notice printed with the banner.
 pub(crate) const DISCLAIMER: &str =
@@ -112,7 +112,7 @@ pub(crate) fn banner_lines(version: &str, width: usize) -> Vec<BannerLine> {
             lines.push(logo_line(row, text));
         }
     }
-    let title = format!("CarveX v{version}");
+    let title = format!("Lazare v{version}");
     let rest = format!("  -  {TAGLINE}");
     lines.push(vec![
         span(Role::Title, truncate_end(&title, limit)),
@@ -128,12 +128,12 @@ pub(crate) fn banner_lines(version: &str, width: usize) -> Vec<BannerLine> {
 /// The wordmark of the window banner, one raw literal per row (block and
 /// box-drawing characters).
 pub(crate) const WORDMARK: [&str; 6] = [
-    r" ██████╗ █████╗ ██████╗ ██╗   ██╗███████╗██╗  ██╗",
-    r"██╔════╝██╔══██╗██╔══██╗██║   ██║██╔════╝╚██╗██╔╝",
-    r"██║     ███████║██████╔╝██║   ██║█████╗   ╚███╔╝",
-    r"██║     ██╔══██║██╔══██╗╚██╗ ██╔╝██╔══╝   ██╔██╗",
-    r"╚██████╗██║  ██║██║  ██║ ╚████╔╝ ███████╗██╔╝ ██╗",
-    r" ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚══════╝╚═╝  ╚═╝",
+    r"██╗      █████╗ ███████╗ █████╗ ██████╗ ███████╗",
+    r"██║     ██╔══██╗╚══███╔╝██╔══██╗██╔══██╗██╔════╝",
+    r"██║     ███████║  ███╔╝ ███████║██████╔╝█████╗",
+    r"██║     ██╔══██║ ███╔╝  ██╔══██║██╔══██╗██╔══╝",
+    r"███████╗██║  ██║███████╗██║  ██║██║  ██║███████╗",
+    r"╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝",
 ];
 
 /// Every non-ASCII character the window banner prints. A test keeps the
@@ -157,10 +157,10 @@ const WINDOW_INDENT: &str = "    ";
 const WINDOW_TEXT_WIDTH: usize = 50;
 
 /// The tagline under the frame.
-const WINDOW_TAGLINE: &str = "carve · recover · restore";
+const WINDOW_TAGLINE: &str = "Lazare, veni foras";
 
 /// What the tool carves, shown flush right on the first text row. The exact
-/// list is in the run configuration and in `carvex signatures` (D-141).
+/// list is in the run configuration and in `lazare signatures` (D-141).
 const WINDOW_FORMATS: &str = "multi-format";
 
 /// The filesystems it reads, flush right on the second row. The design said
@@ -271,7 +271,7 @@ mod tests {
             window.starts_with('|') && window.ends_with('|'),
             "{window:?}"
         );
-        assert!(window.contains("C   A   R   V   E   X"), "{window:?}");
+        assert!(window.contains("L   A   Z   A   R   E"), "{window:?}");
     }
 
     #[test]
@@ -279,7 +279,7 @@ mod tests {
         let lines = banner_lines("1.2.3", 80);
         assert_eq!(lines.len(), LOGO.len() + 2);
         let text: Vec<String> = lines.iter().map(flat).collect();
-        assert!(text.iter().any(|l| l.contains("CarveX v1.2.3")));
+        assert!(text.iter().any(|l| l.contains("Lazare v1.2.3")));
         assert!(text.iter().any(|l| l.contains("authorized forensic")));
         assert!(text.iter().all(|l| l.is_ascii() && l.chars().count() < 80));
         // splitting into roles never loses or reorders a character
@@ -386,10 +386,7 @@ mod tests {
     fn the_text_rows_end_in_the_same_column_and_carry_the_version() {
         let rows = window(80);
         let (first, second) = (&rows[11], &rows[12]);
-        assert!(
-            first.starts_with("    carve \u{b7} recover \u{b7} restore"),
-            "{first:?}"
-        );
+        assert!(first.starts_with("    Lazare, veni foras"), "{first:?}");
         assert!(first.ends_with("multi-format"), "{first:?}");
         assert!(second.starts_with("    v9.8.7"), "{second:?}");
         assert!(second.ends_with("FAT/exFAT \u{b7} NTFS"), "{second:?}");
@@ -480,6 +477,6 @@ mod tests {
             );
         }
         let widest = WORDMARK.iter().map(|r| r.chars().count()).max().unwrap();
-        assert_eq!(widest, 50 - 1, "the wordmark is 49 columns wide");
+        assert_eq!(widest, 48, "the wordmark is 48 columns wide");
     }
 }

@@ -1,4 +1,4 @@
-//! D-132: `carvex image`, a read-error-tolerant raw copy.
+//! D-132: `lazare image`, a read-error-tolerant raw copy.
 //!
 //! Three kinds of evidence:
 //! * a clean copy is byte-identical and its SHA-256 is the hash of the file
@@ -11,12 +11,12 @@
 //!   can never be written over its own source, and a failed or refused run
 //!   leaves neither a partial image nor a temporary file.
 
-use carvex::image::RegionLog;
-use carvex::imaging::{image_to_file, ImageSpec, MIN_CHUNK};
-use carvex::io::ImageSource;
-use carvex::util::sha256_hex;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lazare::image::RegionLog;
+use lazare::imaging::{image_to_file, ImageSpec, MIN_CHUNK};
+use lazare::io::ImageSource;
+use lazare::util::sha256_hex;
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;
@@ -26,7 +26,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_carvex")
+    env!("CARGO_BIN_EXE_lazare")
 }
 
 fn run(args: &[&str]) -> Output {
@@ -34,7 +34,7 @@ fn run(args: &[&str]) -> Output {
         .args(args)
         .arg("--no-color")
         .output()
-        .expect("run carvex")
+        .expect("run lazare")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -98,7 +98,7 @@ fn a_clean_copy_is_identical_hashed_and_mapped() {
     assert_eq!(fs::read(&out).unwrap(), data);
 
     let doc = map_of(&map);
-    assert_eq!(doc["format"], "carvex-image-map");
+    assert_eq!(doc["format"], "lazare-image-map");
     assert_eq!(doc["version"], 1);
     assert_eq!(doc["size"], 700_001);
     assert_eq!(doc["complete"], true);
@@ -533,9 +533,9 @@ fn abort_publishes_nothing_and_leaves_no_temporary_file() {
 
 // ---- real read errors, injected under the actual reader ----
 
-/// Run `carvex image` under `strace`, failing the `pread64` calls selected by
+/// Run `lazare image` under `strace`, failing the `pread64` calls selected by
 /// `when` (strace's `when=` syntax). `None` when strace is unavailable or may
-/// not trace here; `CARVEX_REQUIRE_STRACE=1` turns that into a failure.
+/// not trace here; `LAZARE_REQUIRE_STRACE=1` turns that into a failure.
 #[cfg(target_os = "linux")]
 fn run_with_eio(when: &str, args: &[&str]) -> Option<(Output, String)> {
     let probe = Command::new("strace")
@@ -543,10 +543,10 @@ fn run_with_eio(when: &str, args: &[&str]) -> Option<(Output, String)> {
         .output();
     if !matches!(&probe, Ok(o) if o.status.success()) {
         assert!(
-            std::env::var_os("CARVEX_REQUIRE_STRACE").is_none(),
-            "CARVEX_REQUIRE_STRACE is set but strace cannot trace here"
+            std::env::var_os("LAZARE_REQUIRE_STRACE").is_none(),
+            "LAZARE_REQUIRE_STRACE is set but strace cannot trace here"
         );
-        eprintln!("SKIP: strace is missing or may not trace (set CARVEX_REQUIRE_STRACE=1 to fail)");
+        eprintln!("SKIP: strace is missing or may not trace (set LAZARE_REQUIRE_STRACE=1 to fail)");
         return None;
     }
     let log = tempfile::NamedTempFile::new().unwrap();
@@ -750,7 +750,7 @@ fn an_output_that_appears_during_the_copy_is_never_replaced_without_force() {
             force,
             sparse: false,
             chunk_size: MIN_CHUNK,
-            max_regions: carvex::imaging::MAX_REGIONS,
+            max_regions: lazare::imaging::MAX_REGIONS,
             interrupt: None,
             progress: Some(&intrude),
         });
@@ -812,7 +812,7 @@ proptest! {
             force: false,
             sparse,
             chunk_size: MIN_CHUNK * chunk_blocks,
-            max_regions: carvex::imaging::MAX_REGIONS,
+            max_regions: lazare::imaging::MAX_REGIONS,
             interrupt: None,
             progress: None,
         })

@@ -30,7 +30,7 @@ fn scan_with_args(name: &str, dir: &Path, extra: &[&str]) -> (Value, Vec<u8>) {
     fs::write(&image, bytes).unwrap();
     let out = dir.join(format!("out-{name}"));
     let report_path = dir.join(format!("report-{name}.json"));
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),

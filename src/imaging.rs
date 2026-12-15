@@ -1,6 +1,6 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 //! Read-error-tolerant copy of an evidence source to a raw image
-//! (`carvex image`, D-132).
+//! (`lazare image`, D-132).
 //!
 //! The source is opened through the same readers as `scan`, so an E01, VHD,
 //! VMDK, split raw file or block device is converted to one raw file. A range
@@ -36,7 +36,7 @@ pub const DEFAULT_RETRIES: u32 = 2;
 /// bound.
 pub const MAX_REGIONS: usize = 1 << 20;
 /// `format` of a map file.
-pub const MAP_FORMAT: &str = "carvex-image-map";
+pub const MAP_FORMAT: &str = "lazare-image-map";
 /// Layout version of a map file.
 pub const MAP_VERSION: u32 = 1;
 

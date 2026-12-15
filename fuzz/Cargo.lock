@@ -95,13 +95,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "carvex"
+name = "lazare"
 version = "0.3.2"
 dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
- "carvex-winio",
+ "lazare-winio",
  "clap",
  "crc32fast",
  "ctrlc",
@@ -120,16 +120,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "carvex-fuzz"
+name = "lazare-fuzz"
 version = "0.0.0"
 dependencies = [
- "carvex",
+ "lazare",
  "libfuzzer-sys",
  "tempfile",
 ]
 
 [[package]]
-name = "carvex-winio"
+name = "lazare-winio"
 version = "0.1.0"
 dependencies = [
  "windows-sys",

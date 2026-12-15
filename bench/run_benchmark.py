@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the CarveX recovery benchmark against Foremost, Scalpel and PhotoRec.
+"""Run the Lazare recovery benchmark against Foremost, Scalpel and PhotoRec.
 
 The benchmark uses the images and ground-truth manifests produced by
 ``bench/make_images.py``.  For every image/tool combination it runs the tool
@@ -47,7 +47,7 @@ DEFAULT_RESULTS_DIR = BENCH / "results"
 DEFAULT_WORK_DIR = BENCH / "work"
 DEFAULT_SCALPEL_CONFIG = BENCH / "scalpel.conf"
 DEFAULT_FOREMOST_CONFIG = BENCH / "foremost.conf"
-DEFAULT_CARVEX = ROOT / "target" / "release" / "carvex"
+DEFAULT_LAZARE = ROOT / "target" / "release" / "lazare"
 
 TARGET_TYPES = ("jpeg", "png", "pdf")
 EXT_TO_TYPE = {
@@ -64,7 +64,7 @@ PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 PDF_MAGIC = b"%PDF-"
 PDF_EOF = b"%%EOF"
 
-TOOL_ORDER = ["carvex-unallocated", "carvex-raw", "foremost", "scalpel", "photorec"]
+TOOL_ORDER = ["lazare-unallocated", "lazare-raw", "foremost", "scalpel", "photorec"]
 
 
 # ---------------------------------------------------------------------------
@@ -653,11 +653,11 @@ def build_command(
 ) -> tuple[list[str], Path, list[Path]]:
     """Return (command, cwd, output directories to scan after the run)."""
     tool = spec.tool_id
-    if tool.startswith("carvex"):
+    if tool.startswith("lazare"):
         out = run_dir / "out"
         prepare_dir(out)
         cmd = [
-            str(args.carvex),
+            str(args.lazare),
             "scan",
             str(case.image_path),
             "-o",
@@ -735,11 +735,11 @@ def build_command(
     raise ValueError(f"unknown tool: {tool}")
 
 
-def parse_carvex_report(report_path: Path) -> dict[str, Any]:
+def parse_lazare_report(report_path: Path) -> dict[str, Any]:
     try:
         return json.loads(report_path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"cannot read CarveX JSON report {report_path}: {exc}") from exc
+        raise RuntimeError(f"cannot read Lazare JSON report {report_path}: {exc}") from exc
 
 
 def run_one(
@@ -754,15 +754,15 @@ def run_one(
     prepare_dir(run_dir)
     log_path = results_dir / "logs" / case.stem / f"{spec.tool_id}-rep{rep}.log"
     report_path: Optional[Path] = None
-    if spec.tool_id.startswith("carvex"):
+    if spec.tool_id.startswith("lazare"):
         report_path = results_dir / "reports" / case.stem / f"{spec.tool_id}-rep{rep}.json"
         report_path.parent.mkdir(parents=True, exist_ok=True)
 
     cmd, cwd, output_dirs = build_command(spec, case, args, run_dir, report_path)
     execution = execute(cmd, cwd, log_path, args.timeout)
-    # CarveX exits 3 when it finished but left regions unscanned (A-07
+    # Lazare exits 3 when it finished but left regions unscanned (A-07
     # warnings); the carved output is still complete and scorable.
-    expected_codes = {0, 3} if spec.tool_id.startswith("carvex") else {0}
+    expected_codes = {0, 3} if spec.tool_id.startswith("lazare") else {0}
     ok = (
         execution["returncode"] in expected_codes
         and not execution["timed_out"]
@@ -782,10 +782,10 @@ def run_one(
             ok = False
             error = "PhotoRec produced no OUT* directory"
 
-    if spec.tool_id.startswith("carvex"):
+    if spec.tool_id.startswith("lazare"):
         if report_path is not None and report_path.exists():
             try:
-                report = parse_carvex_report(report_path)
+                report = parse_lazare_report(report_path)
                 tool_stats = {
                     "carve_time_ms": report.get("duration_ms"),
                     "bytes_scanned": report.get("bytes_scanned"),
@@ -799,7 +799,7 @@ def run_one(
                     error = str(exc)
         elif ok:
             ok = False
-            error = f"missing CarveX report: {report_path}"
+            error = f"missing Lazare report: {report_path}"
 
     if ok and not any(d.exists() for d in output_dirs):
         ok = False
@@ -814,7 +814,7 @@ def run_one(
 
     bytes_scanned = tool_stats.get("bytes_scanned")
     if not bytes_scanned:
-        bytes_scanned = case.image_size if not spec.tool_id.startswith("carvex") else 0
+        bytes_scanned = case.image_size if not spec.tool_id.startswith("lazare") else 0
 
     result = {
         "image": case.stem,
@@ -839,7 +839,7 @@ def run_one(
         "metrics": metrics,
         "outputs": output_detail,
         "log": str(log_path),
-        "carvex_report": str(report_path) if report_path else None,
+        "lazare_report": str(report_path) if report_path else None,
     }
     if not args.keep_outputs:
         remove_path(run_dir)
@@ -949,7 +949,7 @@ def aggregate_runs(runs: list[dict[str, Any]], spec: RunSpec, case: ImageCase) -
         else 0.0,
         "metric_variance": variance,
         "by_type": by_type,
-        "carvex_stats": next(
+        "lazare_stats": next(
             (r.get("tool_stats") for r in ok_runs if r.get("tool_stats")), {}
         ),
         **metrics,
@@ -1100,7 +1100,7 @@ def write_markdown(
     versions: dict[str, str],
 ) -> None:
     lines: list[str] = []
-    lines.append("# CarveX benchmark results")
+    lines.append("# Lazare benchmark results")
     lines.append("")
     lines.append(f"Generated: `{_dt.datetime.now().isoformat(timespec='seconds')}`")
     lines.append("")
@@ -1129,7 +1129,7 @@ def write_markdown(
     )
     lines.append("")
     lines.append(
-        "CarveX unallocated scans only free clusters from the FAT or NTFS "
+        "Lazare unallocated scans only free clusters from the FAT or NTFS "
         "`$Bitmap`; the raw rows and the other tools scan the whole image. "
         "All runtime figures are wall-clock medians of the repeated runs."
     )
@@ -1255,11 +1255,11 @@ def write_markdown(
     lines.append("")
     lines.append("```text")
     lines.append(
-        "carvex scan IMAGE -o OUT --mode unallocated --types jpeg,png,pdf "
+        "lazare scan IMAGE -o OUT --mode unallocated --types jpeg,png,pdf "
         f"--partition largest --no-gaps --min-score {args.min_score} --quiet"
     )
     lines.append(
-        "carvex scan IMAGE -o OUT --mode raw --no-fs --types jpeg,png,pdf "
+        "lazare scan IMAGE -o OUT --mode raw --no-fs --types jpeg,png,pdf "
         f"--partition largest --no-gaps --min-score {args.min_score} --quiet"
     )
     lines.append(
@@ -1302,15 +1302,15 @@ def write_markdown(
 def build_run_specs(args: argparse.Namespace) -> list[RunSpec]:
     specs: list[RunSpec] = []
     tools = set(args.tools)
-    if "carvex" in tools:
-        modes = [m.strip() for m in args.carvex_modes.split(",") if m.strip()]
+    if "lazare" in tools:
+        modes = [m.strip() for m in args.lazare_modes.split(",") if m.strip()]
         for mode in modes:
             if mode == "unallocated":
-                specs.append(RunSpec("carvex-unallocated", "CarveX", "unallocated", "unallocated"))
+                specs.append(RunSpec("lazare-unallocated", "Lazare", "unallocated", "unallocated"))
             elif mode == "raw":
-                specs.append(RunSpec("carvex-raw", "CarveX", "raw", "raw"))
+                specs.append(RunSpec("lazare-raw", "Lazare", "raw", "raw"))
             else:
-                raise SystemExit(f"invalid CarveX mode: {mode}")
+                raise SystemExit(f"invalid Lazare mode: {mode}")
     if "foremost" in tools:
         specs.append(RunSpec("foremost", "Foremost", "raw", "raw"))
     if "scalpel" in tools:
@@ -1377,7 +1377,7 @@ def build_smoke_image(corpus_dir: Path, out_dir: Path) -> Path:
     boot[0x40] = 0x80
     boot[0x42] = 0x29
     boot[0x43:0x47] = bytes.fromhex("c0ffee00")
-    boot[0x47:0x52] = b"CARVEXSMOKE"
+    boot[0x47:0x52] = b"LAZARESMOKE"
     boot[0x52:0x57] = b"FAT32"
     boot[510:512] = b"\x55\xAA"
     image[0:512] = boot
@@ -1452,7 +1452,7 @@ def build_smoke_image(corpus_dir: Path, out_dir: Path) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Benchmark CarveX against Foremost, Scalpel and PhotoRec",
+        description="Benchmark Lazare against Foremost, Scalpel and PhotoRec",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--images-dir", type=Path, default=DEFAULT_IMAGES_DIR)
@@ -1462,19 +1462,19 @@ def main() -> int:
     parser.add_argument("--fs", action="append", choices=["fat32", "ntfs"])
     parser.add_argument(
         "--tools",
-        default="carvex,foremost,scalpel,photorec",
-        help="comma-separated: carvex,foremost,scalpel,photorec",
+        default="lazare,foremost,scalpel,photorec",
+        help="comma-separated: lazare,foremost,scalpel,photorec",
     )
     parser.add_argument(
-        "--carvex-modes",
+        "--lazare-modes",
         default="unallocated,raw",
-        help="comma-separated CarveX modes: unallocated,raw",
+        help="comma-separated Lazare modes: unallocated,raw",
     )
-    parser.add_argument("--carvex", type=Path, default=DEFAULT_CARVEX)
+    parser.add_argument("--lazare", type=Path, default=DEFAULT_LAZARE)
     parser.add_argument("--scalpel-config", type=Path, default=DEFAULT_SCALPEL_CONFIG)
     parser.add_argument("--foremost-config", type=Path, default=DEFAULT_FOREMOST_CONFIG)
     parser.add_argument("--min-score", type=int, default=50)
-    parser.add_argument("--repair", action="store_true", help="pass --repair to CarveX")
+    parser.add_argument("--repair", action="store_true", help="pass --repair to Lazare")
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--chunk-size", default="")
     parser.add_argument("--reps", type=int, default=3)
@@ -1486,16 +1486,16 @@ def main() -> int:
     parser.add_argument(
         "--smoke",
         action="store_true",
-        help="build an 8 MiB synthetic FAT32 dev image, run CarveX only, one rep",
+        help="build an 8 MiB synthetic FAT32 dev image, run Lazare only, one rep",
     )
     args = parser.parse_args()
 
     smoke_root = None
     if args.smoke:
-        smoke_root = Path(tempfile.mkdtemp(prefix="carvex-smoke-"))
-        args.tools = "carvex"
+        smoke_root = Path(tempfile.mkdtemp(prefix="lazare-smoke-"))
+        args.tools = "lazare"
         args.reps = 1
-        args.carvex_modes = "unallocated,raw"
+        args.lazare_modes = "unallocated,raw"
         args.no_verify = False
         args.out = smoke_root / "results"
         args.work = smoke_root / "work"
@@ -1504,15 +1504,15 @@ def main() -> int:
     if args.reps < 1:
         raise SystemExit("--reps must be >= 1")
     args.tools = [t.strip() for t in args.tools.split(",") if t.strip()]
-    invalid_tools = sorted(set(args.tools) - {"carvex", "foremost", "scalpel", "photorec"})
+    invalid_tools = sorted(set(args.tools) - {"lazare", "foremost", "scalpel", "photorec"})
     if invalid_tools:
         raise SystemExit(f"invalid tools: {', '.join(invalid_tools)}")
     args.images_dir = args.images_dir.resolve()
     args.corpus_dir = args.corpus.resolve()
     args.scalpel_config = args.scalpel_config.resolve()
     args.foremost_config = args.foremost_config.resolve()
-    if "carvex" in args.tools:
-        args.carvex = check_executable(args.carvex.resolve(), "CarveX binary")
+    if "lazare" in args.tools:
+        args.lazare = check_executable(args.lazare.resolve(), "Lazare binary")
     for name, path in (("Scalpel config", args.scalpel_config), ("Foremost config", args.foremost_config)):
         if not path.is_file():
             raise SystemExit(f"{name} not found: {path}")
@@ -1559,11 +1559,11 @@ def main() -> int:
         raise SystemExit("refusing to use / as work directory")
 
     specs = build_run_specs(args)
-    # CarveX unallocated needs a supported filesystem.
+    # Lazare unallocated needs a supported filesystem.
     prepared: list[tuple[ImageCase, RunSpec]] = []
     for case in cases:
         for spec in specs:
-            if spec.tool_id == "carvex-unallocated" and case.fs not in ("fat32", "ntfs"):
+            if spec.tool_id == "lazare-unallocated" and case.fs not in ("fat32", "ntfs"):
                 print(f"skip {case.stem}: unsupported filesystem for unallocated scan", file=sys.stderr)
                 continue
             prepared.append((case, spec))
@@ -1571,8 +1571,8 @@ def main() -> int:
         raise SystemExit("no image/tool combinations selected")
 
     versions: dict[str, str] = {}
-    if "carvex" in args.tools:
-        versions["CarveX"] = tool_version([str(args.carvex), "--version"])
+    if "lazare" in args.tools:
+        versions["Lazare"] = tool_version([str(args.lazare), "--version"])
     if "foremost" in args.tools:
         versions["Foremost"] = tool_version(["foremost", "-V"])
     if "scalpel" in args.tools:

@@ -105,7 +105,7 @@ fn scan(image: &[u8], kind: &str, extra: &[&str]) -> Scan {
         report_path.to_str().unwrap().to_string(),
     ];
     args.extend(extra.iter().map(|s| s.to_string()));
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(&args)
         .output()
         .unwrap();

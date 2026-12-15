@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 
 /// Pointer used when nothing more specific applies.
 pub(crate) const GENERIC: &str =
-    "re-run with --debug for the full error chain; `carvex scan --help` lists every option";
+    "re-run with --debug for the full error chain; `lazare scan --help` lists every option";
 
 /// The fragments of an error message that have a more specific hint.
 const BY_MESSAGE: [(&str, &str); 9] = [
@@ -20,15 +20,15 @@ const BY_MESSAGE: [(&str, &str); 9] = [
     (
         "filesystem detection failed",
         "the image may hold no supported volume (FAT12/16/32, exFAT, NTFS); try --mode raw --no-fs, or inspect it \
-         with `carvex info <image>`",
+         with `lazare info <image>`",
     ),
     (
         "requires filesystem detection",
-        "drop --no-fs, or run `carvex info <image>` to see which volumes are detected",
+        "drop --no-fs, or run `lazare info <image>` to see which volumes are detected",
     ),
     (
         "requires at least one selected volume",
-        "run `carvex info <image>` to see the volumes, then pick one with --partition",
+        "run `lazare info <image>` to see the volumes, then pick one with --partition",
     ),
     (
         "exceeds --max-memory",
@@ -90,7 +90,7 @@ mod tests {
             anyhow::anyhow!("output directory 'x' is not empty (use --force to write anyway)");
         assert!(hint_for(&err).contains("--force"));
         let err = anyhow::anyhow!("--metadata requires at least one selected volume");
-        assert!(hint_for(&err).contains("carvex info"));
+        assert!(hint_for(&err).contains("lazare info"));
     }
 
     #[test]

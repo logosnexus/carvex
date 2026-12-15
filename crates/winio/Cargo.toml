@@ -1,10 +1,10 @@
 [package]
-name = "carvex-winio"
+name = "lazare-winio"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-authors = ["CarveX Project"]
-description = "Windows disk and volume geometry queries for carvex (the only unsafe code in the project)"
+authors = ["Lazare Project"]
+description = "Windows disk and volume geometry queries for lazare (the only unsafe code in the project)"
 license = "MIT"
 repository = "https://github.com/logosnexus/carvex"
 publish = false

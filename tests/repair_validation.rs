@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn sha256(data: &[u8]) -> String {
-    carvex::util::sha256_hex(data)
+    lazare::util::sha256_hex(data)
 }
 
 fn write_image(path: &Path, payload: &[u8]) {
@@ -32,7 +32,7 @@ fn scan_repaired_mode(payload: &[u8], name: &str, mode: &str) -> (Value, Vec<u8>
     let out = dir.path().join("out");
     let report_path = dir.path().join("report.json");
     let csv_path = dir.path().join("report.csv");
-    let proc = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),

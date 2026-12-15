@@ -1,10 +1,10 @@
 # Quick start: a safe first recovery
 
 This tutorial recovers deleted files from a disk image and verifies the result.
-It is written for CarveX 0.1.0 on Linux. On Windows, use the executable path in
-place of `carvex` and PowerShell equivalents for `sha256sum` and `jq`.
+It is written for Lazare 0.1.0 on Linux. On Windows, use the executable path in
+place of `lazare` and PowerShell equivalents for `sha256sum` and `jq`.
 
-> **Work on a copy.** CarveX opens images read-only, but the safest workflow is
+> **Work on a copy.** Lazare opens images read-only, but the safest workflow is
 > still a verified copy. Never scan the only copy of an exhibit, and record the
 > source hash before and after analysis.
 
@@ -12,7 +12,7 @@ place of `carvex` and PowerShell equivalents for `sha256sum` and `jq`.
 
 You need:
 
-- CarveX installed (see [Installation](INSTALL.md)).
+- Lazare installed (see [Installation](INSTALL.md)).
 - A raw/DD image, split raw set, E01 set, VHD, VMDK or stdin source that you
   are authorized to examine.
 - An empty output directory.
@@ -22,8 +22,8 @@ You need:
 Confirm the version:
 
 ```bash
-carvex --version
-# carvex 0.1.0
+lazare --version
+# lazare 0.1.0
 ```
 
 ## Step 1: Record and verify the source
@@ -44,14 +44,14 @@ If the image is an E01 set, keep every segment together:
 case.E01  case.E02  case.E03 ...
 ```
 
-CarveX opens the set from any segment and checks that the set is whole and from
+Lazare opens the set from any segment and checks that the set is whole and from
 one acquisition. Do not rename or remove a segment. Use any segment path
 wherever the commands below use `/work/disk-copy.img`.
 
 ## Step 2: Inspect the image
 
 ```bash
-carvex info /work/disk-copy.img
+lazare info /work/disk-copy.img
 ```
 
 The output identifies the filesystem, partition offset, cluster geometry, free
@@ -61,15 +61,15 @@ a report.
 
 If `info` reports an unsupported filesystem, the scan can still run in `raw`
 mode. Do not assume that an unsupported filesystem has no deleted files; it
-means CarveX cannot use allocation metadata to restrict the scan.
+means Lazare cannot use allocation metadata to restrict the scan.
 
 ## Step 3: Scan
 
-The default mode is `auto`: CarveX scans unallocated space when a supported
+The default mode is `auto`: Lazare scans unallocated space when a supported
 filesystem is detected, otherwise it scans the whole image as `raw`.
 
 ```bash
-carvex scan /work/disk-copy.img \
+lazare scan /work/disk-copy.img \
   -o /work/recovered \
   --manifest \
   --json-report /work/recovered-report.json \
@@ -80,16 +80,16 @@ Useful variations:
 
 ```bash
 # Only JPEG, PNG and PDF
-carvex scan /work/disk-copy.img -o /work/recovered-types --types jpeg,png,pdf
+lazare scan /work/disk-copy.img -o /work/recovered-types --types jpeg,png,pdf
 
 # Raw comparison scan of the whole image
-carvex scan /work/disk-copy.img -o /work/recovered-raw --mode raw --no-fs
+lazare scan /work/disk-copy.img -o /work/recovered-raw --mode raw --no-fs
 
 # Validate payload structure and decode where supported
-carvex scan /work/disk-copy.img -o /work/recovered-decode --validate decode
+lazare scan /work/disk-copy.img -o /work/recovered-decode --validate decode
 
 # Rebuild truncated PDF, PNG or JPEG output only when a deep proof passes
-carvex scan /work/disk-copy.img -o /work/recovered-repair --repair
+lazare scan /work/disk-copy.img -o /work/recovered-repair --repair
 ```
 
 A scan without `--types` checks every supported signature: JPEG, PNG, PDF,
@@ -132,7 +132,7 @@ Interpret the fields carefully:
 
 ## Step 5: Verify the output
 
-With `--manifest`, CarveX writes `SHA256SUMS` in the output directory:
+With `--manifest`, Lazare writes `SHA256SUMS` in the output directory:
 
 ```bash
 (cd /work/recovered && sha256sum -c SHA256SUMS)
@@ -142,7 +142,7 @@ Every checksum line should end in `OK`; the comment lines are ignored by
 `sha256sum`. The manifest also carries a comment line with the validity label
 for each file.
 
-Record the source hashes, the exact command line, the CarveX version and the
+Record the source hashes, the exact command line, the Lazare version and the
 `tool_info` block from the JSON report. These are the minimum facts needed to
 reproduce or review the run later.
 

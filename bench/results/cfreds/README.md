@@ -1,6 +1,6 @@
 # CFReDS RM#2 results
 
-Results of running CarveX 0.1.0 on the NIST CFReDS Data Leakage Case RM#2 image
+Results of running Lazare 0.1.0 on the NIST CFReDS Data Leakage Case RM#2 image
 on 17/11/2026. Full instructions and discussion are in
 [`docs/CFREDS.md`](../../../docs/CFREDS.md).
 
@@ -50,12 +50,12 @@ Reproduction commands:
 ```bash
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 
-./dist/carvex-linux-x86_64 scan \
+./dist/lazare-linux-x86_64 scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd' \
   -o ~/cfreds-data/recovered --mode unallocated --types jpeg,png,pdf \
   --json-report cfreds-report.json --csv-report cfreds-report.csv
 
-./dist/carvex-linux-x86_64 scan \
+./dist/lazare-linux-x86_64 scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd' \
   -o ~/cfreds-data/recovered-raw --mode raw --no-fs --types jpeg,png,pdf \
   --json-report cfreds-raw-report.json

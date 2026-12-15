@@ -384,7 +384,7 @@ pub fn init(config: Config) -> Result<()> {
     };
     let renderer = render::Renderer::new(settings, Arc::clone(&shared), log);
     std::thread::Builder::new()
-        .name("carvex-ui".to_string())
+        .name("lazare-ui".to_string())
         .spawn(move || renderer.run(&rx))
         .context("cannot start the display thread")?;
     let sink = Sink {

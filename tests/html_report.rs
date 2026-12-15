@@ -3,12 +3,12 @@
 
 mod common;
 
-use carvex::html::{self, HtmlOptions};
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use carvex::signatures::FileType;
 use common::{
     jpeg_with_cluster_split, png_1x1, png_with_cluster_split, scan_options, MemSource, JPEG_1X1,
 };
+use lazare::html::{self, HtmlOptions};
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::signatures::FileType;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -233,7 +233,7 @@ fn hostile_text_from_the_image_is_inert_in_every_field() {
         warning.code = hostile.to_string();
         warning.message = hostile.to_string();
     }
-    report.warnings.push(carvex::scan::Warning {
+    report.warnings.push(lazare::scan::Warning {
         code: hostile.to_string(),
         message: hostile.to_string(),
         file_type: None,
@@ -394,7 +394,7 @@ fn the_cli_writes_the_page_and_creates_its_directory() {
     let image = dir.path().join("card.img");
     std::fs::write(&image, raw_image(&photo_set())).unwrap();
     let page = dir.path().join("reports/case 1/index.html");
-    let output = Command::new(env!("CARGO_BIN_EXE_carvex"))
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args([
             "scan",
             image.to_str().unwrap(),

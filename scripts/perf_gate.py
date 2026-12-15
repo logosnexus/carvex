@@ -21,7 +21,7 @@ def run(cmd, cwd=None):
     return time.monotonic() - t0, p.returncode, p.stderr
 
 
-def scenario_s9_4m(carvex, work):
+def scenario_s9_4m(lazare, work):
     img = work / 'flood4m.img'
     data = bytearray(4 * 1024 * 1024)
     hdr = b'\xff\xd8\xff\xe0\x00\x00'
@@ -33,14 +33,14 @@ def scenario_s9_4m(carvex, work):
         out = work / f'out-s9-{i}'
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir()
-        t, rc, err = run([str(carvex), 'scan', str(img), '-o', str(out), '--mode', 'raw', '--no-fs', '--types', 'jpeg', '--quiet'])
+        t, rc, err = run([str(lazare), 'scan', str(img), '-o', str(out), '--mode', 'raw', '--no-fs', '--types', 'jpeg', '--quiet'])
         if rc != 0:
             return None, f'exit {rc}: {err[:200]}'
         times.append(t)
     return statistics.median(times), None
 
 
-def scenario_rand64m(carvex, work):
+def scenario_rand64m(lazare, work):
     img = work / 'rand64.img'
     img.write_bytes(os.urandom(64 * 1024 * 1024))
     times = []
@@ -48,7 +48,7 @@ def scenario_rand64m(carvex, work):
         out = work / f'out-rand-{i}'
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir()
-        t, rc, err = run([str(carvex), 'scan', str(img), '-o', str(out), '--mode', 'raw', '--no-fs', '--quiet'])
+        t, rc, err = run([str(lazare), 'scan', str(img), '-o', str(out), '--mode', 'raw', '--no-fs', '--quiet'])
         if rc != 0:
             return None, f'exit {rc}: {err[:200]}'
         times.append(t)
@@ -70,16 +70,16 @@ def load_baseline(path: Path) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--carvex', type=Path, default=Path('target/release/carvex'))
+    ap.add_argument('--lazare', type=Path, default=Path('target/release/lazare'))
     ap.add_argument('--thresholds', type=Path, default=Path('bench/perf/thresholds.toml'))
     ap.add_argument('--baseline', type=Path, default=Path('bench/perf/baseline-0.2.0.json'))
     ap.add_argument('--workdir', type=Path, default=None)
     ap.add_argument('--strict', action='store_true',
                     help='fail when a scenario exceeds its committed relative baseline ratio')
     args = ap.parse_args()
-    carvex = args.carvex.resolve()
-    if not carvex.is_file():
-        print(f'SKIPPED perf (carvex missing: {carvex})')
+    lazare = args.lazare.resolve()
+    if not lazare.is_file():
+        print(f'SKIPPED perf (lazare missing: {lazare})')
         return 0
     cfg = {}
     if args.thresholds.exists() and tomllib:
@@ -91,13 +91,13 @@ def main():
     if args.workdir:
         work = args.workdir.resolve(); work.mkdir(parents=True, exist_ok=True)
     else:
-        temp = tempfile.TemporaryDirectory(prefix='carvex-perf-'); work = Path(temp.name)
+        temp = tempfile.TemporaryDirectory(prefix='lazare-perf-'); work = Path(temp.name)
 
     failures = 0
     for name, fn in SCENARIOS.items():
         scfg = scenarios_cfg.get(name, {})
         xfail = bool(scfg.get('xfail', False))
-        median, err = fn(carvex, work)
+        median, err = fn(lazare, work)
         if err:
             print(f'FAIL perf {name}: {err}')
             if not xfail: failures += 1

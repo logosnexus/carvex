@@ -8,14 +8,14 @@
 
 mod common;
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, ScanReport};
-use carvex::signatures::{
+use common::{scan_options, MemSource};
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions, ScanReport};
+use lazare::signatures::{
     analyze_with_limits, validate_deep_detail, FileType, Need, PdfEofMode, ValidationDetail,
     ValidationLimits, ValidationMode,
 };
-use carvex::util::sha256_hex;
-use common::{scan_options, MemSource};
+use lazare::util::sha256_hex;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;

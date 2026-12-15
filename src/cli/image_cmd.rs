@@ -1,5 +1,5 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-//! `carvex image`: copy a source to one raw file and say what could not be
+//! `lazare image`: copy a source to one raw file and say what could not be
 //! read (D-132). The copy itself lives in [`crate::imaging`]; this module
 //! parses the options, opens the source and reports.
 
@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
-/// The container `carvex image` writes.
+/// The container `lazare image` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum OutputFormatArg {
     /// `e01` when the output is named *.E01, otherwise `raw`.
@@ -27,7 +27,7 @@ pub(super) enum OutputFormatArg {
     E01,
 }
 
-/// What `carvex image` does with a range the source cannot return.
+/// What `lazare image` does with a range the source cannot return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum ReadErrorPolicy {
     /// Write zeroes for the range, record it, and keep going.
@@ -38,7 +38,7 @@ pub(super) enum ReadErrorPolicy {
 
 #[derive(Parser)]
 #[command(
-    override_usage = "carvex image <SOURCE> -o <FILE> [--output-format raw|e01] [OPTIONS]",
+    override_usage = "lazare image <SOURCE> -o <FILE> [--output-format raw|e01] [OPTIONS]",
     disable_help_flag = true,
     after_help = "NOTE: this is one pass with a sector retry, not a data-recovery tool. A range \
 that stays unreadable is written as zeroes and listed in the map; for a failing disk use a \
@@ -47,9 +47,9 @@ Exit status: 0 complete, 3 complete but some ranges were unreadable, 4 interrupt
 written), 130 after a second interrupt (a third ends the process at once and can leave a \
 *.tmp* file), 1 error.\n\n\
 Examples:\n  \
-carvex image /dev/sdb -o disk.raw --map disk.map.json\n  \
-carvex image /dev/sdb -o disk.E01 --case-number 2026-17 --examiner \"J. Doe\"\n  \
-carvex image evidence.E01 -o evidence.raw --sparse"
+lazare image /dev/sdb -o disk.raw --map disk.map.json\n  \
+lazare image /dev/sdb -o disk.E01 --case-number 2026-17 --examiner \"J. Doe\"\n  \
+lazare image evidence.E01 -o evidence.raw --sparse"
 )]
 pub(super) struct ImageArgs {
     /// Disk, device or image to copy (`-` reads stdin; never modified)
@@ -217,7 +217,7 @@ fn interrupted_status(interrupt: &Interrupt) -> i32 {
     }
 }
 
-/// Run `carvex image`.
+/// Run `lazare image`.
 pub(super) fn image(args: ImageArgs) -> Result<i32> {
     ui::banner();
     let format = output_format(&args)?;
@@ -355,7 +355,7 @@ fn report(
     let map = ImageMap {
         format: imaging::MAP_FORMAT,
         version: imaging::MAP_VERSION,
-        tool: format!("carvex {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("lazare {}", env!("CARGO_PKG_VERSION")),
         source: &source,
         source_format: format,
         size: len,

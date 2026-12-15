@@ -3,14 +3,14 @@
 
 mod common;
 
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use carvex::signatures::FileType;
 use common::{scan_options, MemSource, JPEG_1X1};
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::signatures::FileType;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn run_raw(image: Vec<u8>, opts: &carvex::scan::ScanOptions) -> anyhow::Result<ScanReport> {
+fn run_raw(image: Vec<u8>, opts: &lazare::scan::ScanOptions) -> anyhow::Result<ScanReport> {
     let source = MemSource::new(image);
     let dir = tempfile::tempdir()?;
     let regions = Arc::new(Mutex::new(Vec::new()));

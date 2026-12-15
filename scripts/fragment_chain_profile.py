@@ -17,7 +17,7 @@ before planting. libpng writes 8 KiB chunks by default; Pillow writes about
 
 Usage:
     python3 scripts/fragment_chain_profile.py \
-        --carvex target/release/carvex --corpus bench/corpus \
+        --lazare target/release/lazare --corpus bench/corpus \
         --work target/frag_chain --seeds 2 --idat-chunk 8192 \
         --out bench/results/d131_png_chain_profile.json
 """
@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from review_repro import (  # noqa: E402
     _fat32_free_volume,
     _plant,
-    run_carvex,
+    run_lazare,
 )
 
 CLUSTER = 4096
@@ -156,10 +156,10 @@ def two_cuts_in_one_chunk(data: bytes, cuts: list[int]) -> bool:
     return False
 
 
-def scan_case(carvex: Path, image: Path, work: Path, extra: list[str], truth: str) -> dict:
+def scan_case(lazare: Path, image: Path, work: Path, extra: list[str], truth: str) -> dict:
     sub = work / f"run-{image.stem}-{len(extra)}"
     sub.mkdir(parents=True, exist_ok=True)
-    report = run_carvex(carvex, image, sub, BASE_ARGS + extra, timeout=120).report or {}
+    report = run_lazare(lazare, image, sub, BASE_ARGS + extra, timeout=120).report or {}
     files = report.get("files", [])
     stitched = [f for f in files if f.get("source") == "bgc"]
     return {
@@ -171,7 +171,7 @@ def scan_case(carvex: Path, image: Path, work: Path, extra: list[str], truth: st
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--carvex", type=Path, required=True)
+    ap.add_argument("--lazare", type=Path, required=True)
     ap.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--seeds", type=int, default=2)
@@ -195,9 +195,9 @@ def main() -> int:
                     cuts = build(image, target, pieces, rng, pool)
                     if cuts is None:
                         continue
-                    base = scan_case(args.carvex, image, args.work, [], truth)
+                    base = scan_case(args.lazare, image, args.work, [], truth)
                     chain = scan_case(
-                        args.carvex, image, args.work, ["--max-fragments", str(pieces)], truth
+                        args.lazare, image, args.work, ["--max-fragments", str(pieces)], truth
                     )
                     limit = kind == "png" and two_cuts_in_one_chunk(target, cuts)
                     rows.append(

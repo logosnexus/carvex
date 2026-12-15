@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a frozen, single-use "lockbox" benchmark dataset for CarveX.
+"""Build a frozen, single-use "lockbox" benchmark dataset for Lazare.
 
 This script creates a sealed evaluation set from seeds 1001-1020.  The
 resulting images, corpus, ground-truth manifests and logs must be treated as
@@ -34,7 +34,7 @@ DEFAULT_DEV_CORPUS = BENCH / "corpus"
 DEFAULT_OUT = BENCH / "lockbox"
 DEFAULT_SEEDS = "1001..1020"
 DEFAULT_PROFILE = "d1"
-PROTOCOL_NAME = "carvex-lockbox-v1"
+PROTOCOL_NAME = "lazare-lockbox-v1"
 
 # Balanced design: five seeds per scenario/filesystem cell.
 D1_DESIGN: Tuple[Tuple[int, int, str, str], ...] = (

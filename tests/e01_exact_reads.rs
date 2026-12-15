@@ -8,12 +8,12 @@
 //! reader asked for 32 KiB per compressed chunk whatever its stored length, so
 //! a 256 KiB image produced megabytes of container reads.
 
-use carvex::image::E01Image;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions};
-use carvex::signatures::FileType;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lazare::image::E01Image;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanOptions};
+use lazare::signatures::FileType;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -139,7 +139,7 @@ fn full_chunks(count: usize, last: usize) -> Vec<Vec<u8>> {
 }
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("carvex_h49_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lazare_h49_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

@@ -1,4 +1,4 @@
-//! Command-line entry point for CarveX.
+//! Command-line entry point for Lazare.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 // R2-02: the musl default allocator made parallel carving slower than one
@@ -8,14 +8,14 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    let code = match carvex::cli::run() {
+    let code = match lazare::cli::run() {
         Ok(code) => code,
         Err(err) => {
-            carvex::ui::fatal(&err);
+            lazare::ui::fatal(&err);
             1
         }
     };
     // Let the display thread print everything that is queued before exiting.
-    carvex::ui::shutdown();
+    lazare::ui::shutdown();
     std::process::exit(code);
 }

@@ -1,6 +1,6 @@
 //! Additional read-only image sources.
 //!
-//! `CarveX` historically read a single raw file.  This module keeps that path
+//! `Lazare` historically read a single raw file.  This module keeps that path
 //! byte-for-byte identical while adding the evidence containers requested by
 //! B-04.  Every implementation is an [`ImageSource`], so filesystem detection
 //! and carving never need to know which container was opened.
@@ -574,7 +574,7 @@ pub fn open_image_with_options(
 
 /// Like [`open_image_with_options`], and a raw, split, VHD or VMDK source
 /// tries a sector that fails to read up to `read_retries` more times before it
-/// is zero-filled and recorded (`carvex image --retries`, D-132). An E01 chunk
+/// is zero-filled and recorded (`lazare image --retries`, D-132). An E01 chunk
 /// that fails its checksum is deterministic and is not retried.
 pub fn open_image_with_read_retries(
     path: &Path,

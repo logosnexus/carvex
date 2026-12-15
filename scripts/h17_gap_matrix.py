@@ -8,7 +8,7 @@ bytes. Only the opt-in B-06 stage is enabled; all limits are left at defaults.
 
 Usage:
     python3 scripts/h17_gap_matrix.py \
-        --carvex target/release/carvex \
+        --lazare target/release/lazare \
         --corpus bench/corpus \
         --work target/h17-gap-matrix \
         --out bench/results/h17_gap_matrix.json
@@ -27,7 +27,7 @@ from review_repro import (
     _fat32_cluster_offset,
     _fat32_free_volume,
     _plant,
-    run_carvex,
+    run_lazare,
 )
 
 from fragment_profile import wilson
@@ -72,13 +72,13 @@ def build_image(corpus: Path, kind: str, other: bytes) -> tuple[bytearray, dict[
     return image, expected
 
 
-def scan(carvex: Path, work: Path, kind: str, image: bytearray) -> dict:
+def scan(lazare: Path, work: Path, kind: str, image: bytearray) -> dict:
     case_dir = work / kind
     case_dir.mkdir(parents=True, exist_ok=True)
     image_path = case_dir / f"s-b06-{kind}.img"
     image_path.write_bytes(image)
     started = time.perf_counter()
-    result = run_carvex(carvex, image_path, case_dir, BGC_ARGS)
+    result = run_lazare(lazare, image_path, case_dir, BGC_ARGS)
     wall = time.perf_counter() - started
     report = result.report or {}
     return {
@@ -100,12 +100,12 @@ def scan(carvex: Path, work: Path, kind: str, image: bytearray) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, default=Path("bench/corpus"))
     parser.add_argument("--work", type=Path, default=Path("target/h17-gap-matrix"))
     parser.add_argument("--out", type=Path, default=Path("bench/results/h17_gap_matrix.json"))
     args = parser.parse_args()
-    carvex = args.carvex.resolve()
+    lazare = args.lazare.resolve()
     corpus = args.corpus.resolve()
     work = args.work.resolve()
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +115,7 @@ def main() -> None:
     cases = []
     for kind in GAP_KINDS:
         image, expected = build_image(corpus, kind, other)
-        result = scan(carvex, work, kind, image)
+        result = scan(lazare, work, kind, image)
         hashes = {f["sha256"] for f in result["files"]}
         stitches = [f for f in result["files"] if f["source"] == "bgc"]
         exact = sum(1 for digest in expected.values() if digest in hashes)
@@ -134,7 +134,7 @@ def main() -> None:
 
     payload = {
         "fixture": "harness-ab725a6 Appendix A.2 S-B06 (64 MiB FAT32, 4 KiB clusters)",
-        "binary_sha256": sha256(carvex.read_bytes()),
+        "binary_sha256": sha256(lazare.read_bytes()),
         "command_options": BGC_ARGS,
         "gap_classes": {
             "zeros": "all-zero filler",

@@ -3,15 +3,15 @@
 
 mod common;
 
-use carvex::fs;
-use carvex::io::ImageSource;
-use carvex::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
-use carvex::signatures::{FileType, ValidationMode, Validity};
 use common::{
     chunk, fat32_first_free_offset_spc, fat32_volume_sectors_spc, scan_options, MemSource,
 };
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lazare::fs;
+use lazare::io::ImageSource;
+use lazare::scan::{run_scan, ScanContext, ScanInput, ScanMode, ScanReport};
+use lazare::signatures::{FileType, ValidationMode, Validity};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -108,7 +108,7 @@ fn volume(file: &[u8], layout: &Layout, decoy: &[u8], extra: &[(usize, &[u8])]) 
     image
 }
 
-fn scan(image: Vec<u8>, tweak: impl FnOnce(&mut carvex::scan::ScanOptions)) -> ScanReport {
+fn scan(image: Vec<u8>, tweak: impl FnOnce(&mut lazare::scan::ScanOptions)) -> ScanReport {
     let source = MemSource::new(image);
     let info = fs::detect(&source, source.len(), None, None).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -141,8 +141,8 @@ fn scan(image: Vec<u8>, tweak: impl FnOnce(&mut carvex::scan::ScanOptions)) -> S
     report
 }
 
-fn exact<'a>(report: &'a ScanReport, file: &[u8]) -> Option<&'a carvex::scan::CarvedFile> {
-    let hash = carvex::util::sha256_hex(file);
+fn exact<'a>(report: &'a ScanReport, file: &[u8]) -> Option<&'a lazare::scan::CarvedFile> {
+    let hash = lazare::util::sha256_hex(file);
     report.files.iter().find(|f| f.sha256 == hash)
 }
 
@@ -328,7 +328,7 @@ fn cli_requires_the_flags_the_chain_depends_on() {
     let image = dir.path().join("a.img");
     std::fs::write(&image, vec![0u8; 8192]).unwrap();
     let run = |args: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_carvex"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
             .args(["scan", image.to_str().unwrap(), "-o"])
             .arg(dir.path().join(format!("o{}", args.join("_").len())))
             .args(["--no-fs", "--quiet"])

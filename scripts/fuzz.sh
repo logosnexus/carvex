@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run CarveX fuzz targets for a fixed wall-clock budget (guide-v2 §4.1 G5).
+# Run Lazare fuzz targets for a fixed wall-clock budget (guide-v2 §4.1 G5).
 # Results are written as plain logs so the run can be audited without a GitHub
 # runner.  Usage: scripts/fuzz.sh [seconds-per-target] [target ...]
 set -euo pipefail

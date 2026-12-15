@@ -3,7 +3,7 @@
 //! Run with `cargo run --example gen_fuzz_seeds`. The generated files are
 //! deterministic and are committed under `fuzz/corpus/<target>/`.
 
-use carvex::image::fuzz_support::{
+use lazare::image::fuzz_support::{
     build_e01, build_vhd_dynamic, build_vhd_dynamic_with_hole, build_vhd_fixed, build_vmdk_flat,
     build_vmdk_sparse, build_vmdk_sparse_with_hole, hostile_e01_huge_chunk,
     hostile_vmdk_descriptor_x09, hostile_vmdk_x08, mixed_payload,

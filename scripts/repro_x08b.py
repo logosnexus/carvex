@@ -36,11 +36,11 @@ def build_descriptor(work: Path, sectors: int) -> Path:
     return desc
 
 
-def run(carvex: Path, desc: Path, out: Path, report: Path, args: argparse.Namespace) -> tuple[int, float, float, int]:
+def run(lazare: Path, desc: Path, out: Path, report: Path, args: argparse.Namespace) -> tuple[int, float, float, int]:
     log_path = out.parent / "child.log"
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     cmd = [
-        str(carvex), "scan", str(desc), "-o", str(out),
+        str(lazare), "scan", str(desc), "-o", str(out),
         "--mode", "raw", "--no-fs", "--quiet",
         "--json-report", str(report),
         "--max-candidates", "1000",
@@ -58,7 +58,7 @@ def run(carvex: Path, desc: Path, out: Path, report: Path, args: argparse.Namesp
     if pid == 0:
         try:
             limit_child()
-            os.execv(str(carvex), cmd)
+            os.execv(str(lazare), cmd)
         except BaseException:
             os._exit(127)
     _, status, usage = os.wait4(pid, 0)
@@ -77,23 +77,23 @@ def run(carvex: Path, desc: Path, out: Path, report: Path, args: argparse.Namesp
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--carvex", type=Path, required=True)
+    parser.add_argument("--lazare", type=Path, required=True)
     parser.add_argument("--sectors", type=int, default=ZERO_SECTORS)
     parser.add_argument("--time-budget", type=int, default=5)
     parser.add_argument("--rlimit-mib", type=int, default=1024)
     parser.add_argument("--max-rss-mib", type=int, default=128)
     parser.add_argument("--max-seconds", type=float, default=7.0)
     args = parser.parse_args()
-    carvex = args.carvex.resolve()
-    if not carvex.is_file():
-        parser.error(f"binary not found: {carvex}")
+    lazare = args.lazare.resolve()
+    if not lazare.is_file():
+        parser.error(f"binary not found: {lazare}")
 
-    with tempfile.TemporaryDirectory(prefix="carvex-x08b-") as td:
+    with tempfile.TemporaryDirectory(prefix="lazare-x08b-") as td:
         work = Path(td)
         desc = build_descriptor(work, args.sectors)
         out = work / "out"
         report = work / "report.json"
-        code, elapsed, rss_mib, log_bytes = run(carvex, desc, out, report, args)
+        code, elapsed, rss_mib, log_bytes = run(lazare, desc, out, report, args)
         valid_report = report.is_file()
         if valid_report:
             try:

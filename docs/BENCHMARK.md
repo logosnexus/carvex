@@ -1,6 +1,6 @@
 # Benchmark
 
-This page summarises how CarveX compares with established open-source carvers
+This page summarises how Lazare compares with established open-source carvers
 on a controlled corpus, how it behaved on a public forensic dataset, and how
 to reproduce every number. The frozen protocol is in
 [Benchmark protocol](BENCHMARK_PROTOCOL.md) and the per-image results are in
@@ -26,8 +26,8 @@ to reproduce every number. The frozen protocol is in
 |---|---|
 | Corpus | 30 synthetic files: 10 JPEG (baseline, progressive, EXIF thumbnail, grayscale, CMYK), 10 PNG (RGBA, grayscale, palette, interlaced, 1-bit), 10 PDF (multi-page, incremental update, scanned) |
 | Images | Four 64 MiB images with an MBR and a partition at 1 MiB: `all-deleted_fat32` and `all-deleted_ntfs` (30 of 30 files deleted), `mixed_fat32` and `mixed_ntfs` (20 deleted, 10 kept) |
-| Tools | CarveX, Foremost 1.5.7, Scalpel 1.60, PhotoRec 7.2 |
-| CarveX settings | `--min-score 50`, no `--repair`; `unallocated` and `raw` runs. The other tools scan the whole image. |
+| Tools | Lazare, Foremost 1.5.7, Scalpel 1.60, PhotoRec 7.2 |
+| Lazare settings | `--min-score 50`, no `--repair`; `unallocated` and `raw` runs. The other tools scan the whole image. |
 | Repetitions | 3 per configuration; times are medians on a 4-CPU machine with a warm cache |
 | Version | Measured with the November 2026 build numbered 0.1.0, before the version reset; the results are frozen (decision D-16) |
 
@@ -54,8 +54,8 @@ Pooled over the four images (100 deleted files).
 
 | Tool | Space | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **CarveX** | unallocated | **100** | **0** | **0** | **100.00%** | **100.00%** | **100.00%** |
-| CarveX | raw | 100 | 20 | 0 | 83.33% | 100.00% | 90.91% |
+| **Lazare** | unallocated | **100** | **0** | **0** | **100.00%** | **100.00%** | **100.00%** |
+| Lazare | raw | 100 | 20 | 0 | 83.33% | 100.00% | 90.91% |
 | PhotoRec | raw | 94 | 20 | 6 | 82.46% | 94.00% | 87.85% |
 | Foremost | raw | 78 | 78 | 22 | 50.00% | 78.00% | 60.94% |
 | Scalpel | raw | 78 | 88 | 22 | 46.99% | 78.00% | 58.65% |
@@ -64,8 +64,8 @@ Pooled over the four images (100 deleted files).
 
 | Tool | Space | Output | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **CarveX** | unallocated | 100 | **100** | **0** | **0** | **100.00%** | **100.00%** | **100.00%** |
-| CarveX | raw | 120 | 100 | 20 | 0 | 83.33% | 100.00% | 90.91% |
+| **Lazare** | unallocated | 100 | **100** | **0** | **0** | **100.00%** | **100.00%** | **100.00%** |
+| Lazare | raw | 120 | 100 | 20 | 0 | 83.33% | 100.00% | 90.91% |
 | PhotoRec | raw | 114 | 94 | 20 | 6 | 82.46% | 94.00% | 87.85% |
 | Foremost | raw | 156 | 94 | 62 | 6 | 60.26% | 94.00% | 73.44% |
 | Scalpel | raw | 166 | 92 | 74 | 8 | 55.42% | 92.00% | 69.17% |
@@ -77,8 +77,8 @@ images.
 
 | Tool | Total time (s) | Throughput (MiB/s) |
 |---|---:|---:|
-| CarveX unallocated | 0.443 | 577.3 |
-| CarveX raw | 0.535 | 478.8 |
+| Lazare unallocated | 0.443 | 577.3 |
+| Lazare raw | 0.535 | 478.8 |
 | Foremost | 1.500 | 170.7 |
 | PhotoRec | 1.539 | 166.4 |
 | Scalpel | 1.896 | 135.0 |
@@ -89,12 +89,12 @@ Throughput on large images is measured separately under the
 
 ## What the results mean
 
-- CarveX in `unallocated` mode recovered **100 of 100** deleted files exactly,
+- Lazare in `unallocated` mode recovered **100 of 100** deleted files exactly,
   with no false positives, including on the two mixed images. That is 30
   unique files in four contexts; the 95% Wilson interval is [96.3%, 100%] for
   100 of 100 and [88.6%, 100%] for 30 of 30, valid only under these corpus
   conditions.
-- CarveX in `raw` mode also recalled every file but produced exactly 20 false
+- Lazare in `raw` mode also recalled every file but produced exactly 20 false
   positives: the 20 files that were never deleted in the mixed images. That
   difference is the measured benefit of reading the filesystem.
 - Foremost and Scalpel have high usable recall but many false positives, and
@@ -125,7 +125,7 @@ random and embedded-header gaps.
 
 ## NIST CFReDS trial
 
-CarveX was run on image **RM#2** of the NIST CFReDS *Data Leakage Case*, a
+Lazare was run on image **RM#2** of the NIST CFReDS *Data Leakage Case*, a
 3.73 GiB dd image holding one quick-formatted 1 GiB FAT32 partition
 (2026-11-17, the pre-reset 0.1.0 build):
 
@@ -144,14 +144,14 @@ and `scripts/fetch_cfreds.sh` automates them.
 ## Reproducing the benchmark
 
 ```bash
-# 1. Build CarveX
+# 1. Build Lazare
 cargo build --release --locked
 
 # 2. Create the corpus (no root required)
 python3 bench/make_corpus.py
 
 # 3. Create the FAT32 and NTFS images (root required for loop mounts)
-sudo python3 bench/make_images.py --carvex target/release/carvex --force
+sudo python3 bench/make_images.py --lazare target/release/lazare --force
 
 # 4. Run 5 configurations x 4 images x 3 repetitions into a new directory.
 #    bench/results/final is frozen; do not overwrite it.

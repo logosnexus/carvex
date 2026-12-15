@@ -1,6 +1,6 @@
 # Part O performance engineering protocol (H-46)
 
-This page defines how CarveX measures the Part O throughput work. It is an
+This page defines how Lazare measures the Part O throughput work. It is an
 engineering protocol for regressions, not the research benchmark protocol of
 `docs/BENCHMARK_PROTOCOL.md` (that page describes the thesis comparison and is
 not modified by Part O). Absolute seconds never gate anything here; counters,
@@ -8,7 +8,7 @@ ratios and output identity do.
 
 ## 1. Identity first
 
-Every performance result is preceded by an output-identity check. CarveX is a
+Every performance result is preceded by an output-identity check. Lazare is a
 forensic tool: a faster scan that writes different bytes is a correctness bug,
 not a result.
 
@@ -56,7 +56,7 @@ Run by `scripts/perf_gate_o.py`:
 | `O-E01-T2` | `DeletedImage.e01` | same, 2 threads | identity and `VmHWM` ≤ 96 MiB |
 
 `O-SYNTH` needs no evidence image and runs on every gate. The image scenarios
-print `SKIP: image not available` when neither `CARVEX_BENCH_E01` nor
+print `SKIP: image not available` when neither `LAZARE_BENCH_E01` nor
 `--image` is set; `--require` turns that skip into a failure. The 67 MB image
 and its 250 MB raw twin stay outside the repository.
 
@@ -107,7 +107,7 @@ different encoder is not a performance result.
 
 ## 6. Interleaving and the baseline file
 
-`scripts/perf_gate_o.py --baseline-binary B --carvex C` runs B and C
+`scripts/perf_gate_o.py --baseline-binary B --lazare C` runs B and C
 alternately (rule 2). Counters are read from C only; wall speed-up is
 `median(B) / median(C)`. Without `--baseline-binary`, CI gates the counters and
 identity against `thresholds_o.toml`; the committed baseline file is the
@@ -119,15 +119,15 @@ reference, never a seconds threshold. `bench/perf/perf_gate.py`,
 
 ```bash
 # optional: put the evidence image outside the repository
-export CARVEX_BENCH_E01=/path/to/DeletedImage.e01
+export LAZARE_BENCH_E01=/path/to/DeletedImage.e01
 
 cargo build --release --locked
-python3 scripts/perf_gate_o.py --carvex target/release/carvex --self-check
+python3 scripts/perf_gate_o.py --lazare target/release/lazare --self-check
 
 # A/B against the parent (build 8d98a3c separately), all scenarios:
 python3 scripts/perf_gate_o.py \
-  --baseline-binary /path/to/8d98a3c/carvex \
-  --carvex target/release/carvex --image "$CARVEX_BENCH_E01"
+  --baseline-binary /path/to/8d98a3c/lazare \
+  --lazare target/release/lazare --image "$LAZARE_BENCH_E01"
 ```
 
 Do not run a benchmark during a build or another benchmark. Do not compare
