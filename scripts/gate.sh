@@ -136,7 +136,11 @@ fi
 # image plus carved output).
 REPRO_WORK="$(mktemp -d -p target)"
 trap 'rm -rf "$REPRO_WORK"' EXIT
-REPRO_ARGS=(--lazare target/release/lazare --corpus bench/corpus
+# D-143 (LZ-11): X06 needs the panic-injection seam, which only a
+# `test-hooks` build has; the release binary must not honour it (X06b).
+cargo build --locked --features test-hooks --target-dir target/hooks
+REPRO_ARGS=(--lazare target/release/lazare --lazare-hooks target/hooks/debug/lazare
+            --corpus bench/corpus
             --workdir "$REPRO_WORK" --assert --xfail scripts/repro_xfail.txt)
 if [ "${LAZARE_REQUIRE_IMAGES:-0}" = 1 ]; then
     REPRO_ARGS+=(--require-all)

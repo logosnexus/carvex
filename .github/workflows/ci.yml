@@ -269,6 +269,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      # D-143 (LZ-11): X06 injects a panic, which only a test-hooks build can.
+      - run: cargo build --locked --features test-hooks --target-dir target/hooks
       - name: Generate smoke fixture
         # The large bench/images/*.img fixtures are git-ignored. Use the same
         # no-root FAT32 fixture as the gate smoke test; R7/R8 still SKIP
@@ -286,6 +288,7 @@ jobs:
           REPRO_ROOT="$RUNNER_TEMP/lazare-repro"
           set -o pipefail
           python3 scripts/review_repro.py --lazare target/release/lazare \
+            --lazare-hooks target/hooks/debug/lazare \
             --corpus bench/corpus --workdir "$REPRO_ROOT/work" \
             --assert --xfail scripts/repro_xfail.txt \
             --fat32-image "$REPRO_ROOT/fixture/smoke_fat32.img" 2>&1 | tee repro.log

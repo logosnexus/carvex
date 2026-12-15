@@ -39,24 +39,31 @@ type WorkLimit = (u64, FileType, u64, u64);
 /// Offset, type and score of a candidate withheld by `--min-score` (H-02).
 type LowScored = (u64, FileType, u8);
 
-/// Test-only panic injection target. Production never sets this; it exists so
-/// panic containment can be exercised from integration tests and the Python
-/// repro harness without adding a visible CLI flag.
+/// Test-only panic injection target. It exists only in builds with the
+/// non-default `test-hooks` feature (D-143, LZ-11), so a release binary has no
+/// way to inject a panic, from the library or from the environment.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub static TEST_PANIC_AT_OFFSET: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Enable the hidden panic seam for one candidate offset. Passing `u64::MAX`
 /// disables it.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn set_test_panic_at_offset(offset: u64) {
     TEST_PANIC_AT_OFFSET.store(offset, Ordering::SeqCst);
 }
 
+#[cfg(feature = "test-hooks")]
 fn test_panic_probe(offset: u64, stage: &str) {
     if TEST_PANIC_AT_OFFSET.load(Ordering::SeqCst) == offset {
         panic!("test-only panic injected at offset {offset} during {stage}");
     }
 }
+
+#[cfg(not(feature = "test-hooks"))]
+#[inline(always)]
+fn test_panic_probe(_offset: u64, _stage: &str) {}
 
 fn panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
@@ -1759,6 +1766,11 @@ fn validate_scan_options(opts: &ScanOptions) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "test-hooks"))]
+#[inline(always)]
+fn apply_test_panic_offset() {}
+
+#[cfg(feature = "test-hooks")]
 fn apply_test_panic_offset() {
     if let Ok(value) = std::env::var("LAZARE_TEST_PANIC_AT_OFFSET") {
         if let Ok(offset) = value.parse::<u64>() {
@@ -6976,7 +6988,15 @@ fn stream_payload(
 }
 
 /// H-57: deterministic write-failure injection for the CLI test. It is inert
-/// unless both variables are set and the target matches the output path.
+/// unless both variables are set and the target matches the output path, and
+/// it exists only in builds with the `test-hooks` feature (D-143, LZ-11).
+#[cfg(not(feature = "test-hooks"))]
+#[inline(always)]
+fn injected_write_limit(_rel_path: &str) -> Option<u64> {
+    None
+}
+
+#[cfg(feature = "test-hooks")]
 fn injected_write_limit(rel_path: &str) -> Option<u64> {
     let target = std::env::var("LAZARE_TEST_WRITE_FAIL_FILE").ok()?;
     let after = std::env::var("LAZARE_TEST_WRITE_FAIL_AFTER")
