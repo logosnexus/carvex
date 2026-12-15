@@ -26,7 +26,7 @@ use serde::Serialize;
 use sha2::Digest;
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -4704,9 +4704,20 @@ fn gap_flag_bytes(count: u64) -> u64 {
     count.saturating_mul(3)
 }
 
+/// D-144 (LZ-16): head windows kept at once. Heads close together share a
+/// window, so a few cover a run of candidates without holding much memory.
+const GAP_FLAG_WINDOWS: usize = 4;
+
+/// A cached head window: the extent key, its first cluster offset and its
+/// cluster count.
+type GapFlagWindowKey = (GapFlagKey, u64, u64);
+
 #[derive(Default)]
 struct GapFlagCache {
     entries: HashMap<GapFlagKey, Arc<GapFlags>>,
+    /// D-144 (LZ-16): recently used head windows, oldest first. Their bytes
+    /// are part of `bytes` and released when a window is evicted.
+    windows: VecDeque<(GapFlagWindowKey, Arc<GapFlags>, u64)>,
     bytes: u64,
 }
 
@@ -4716,10 +4727,14 @@ impl GapFlagCache {
     /// cache is released to the shared budget when the fragment pass ends.
     ///
     /// D-143 (LZ-04): the flags are charged to the budget before they are
-    /// allocated. When the whole extent does not fit, only the clusters this
-    /// head can join (`head` to `head + span`) are computed, held by the
-    /// returned guard and not cached. When even those do not fit, the flags
-    /// are empty: gaps count as unexplained and tails are probed directly.
+    /// allocated. When the whole extent does not fit, a window around the
+    /// head is used instead. D-144 (LZ-16): that window starts at a
+    /// span-sized block boundary and covers two blocks, so every head in the
+    /// same block reuses it; the last few windows stay cached. When the
+    /// window does not fit either, only the clusters this head can join
+    /// (`head` to `head + span`) are computed, held by the returned guard and
+    /// not cached. When even those do not fit, the flags are empty: gaps
+    /// count as unexplained and tails are probed directly.
     fn flags<'b>(
         &mut self,
         ctx: &CandidateJoinsCtx<'b>,
@@ -4775,6 +4790,9 @@ impl GapFlagCache {
             }
             budget.release(want);
         }
+        if let Some(found) = self.window(source, budget, stop, request) {
+            return found;
+        }
         let first = head.saturating_sub(base) / cluster_size;
         let start = base.saturating_add(first.saturating_mul(cluster_size));
         let last = head.saturating_add(span).min(extent_end);
@@ -4792,6 +4810,80 @@ impl GapFlagCache {
             }
         }
         (Arc::new(GapFlags::empty(base, cluster_size)), None)
+    }
+
+    /// D-144 (LZ-16): the block-aligned window holding `head` and every
+    /// cluster up to `head + span`, from the cache or newly computed. A
+    /// complete window is cached, evicting the oldest past
+    /// [`GAP_FLAG_WINDOWS`]; one cut short by the deadline is returned with
+    /// its guard and not cached. `None` when it cannot be charged.
+    fn window<'b>(
+        &mut self,
+        source: &dyn ImageSource,
+        budget: &'b MemoryBudget,
+        stop: &Stop,
+        request: &GapFlagRequest,
+    ) -> Option<(Arc<GapFlags>, Option<BudgetGuard<'b>>)> {
+        let (base, cluster_size, extent_end) = request.key;
+        let block = request.span.div_ceil(cluster_size).max(1);
+        let last = extent_end.saturating_sub(base) / cluster_size;
+        let first = request.head.saturating_sub(base) / cluster_size / block * block;
+        if first > last {
+            return None;
+        }
+        let count = block
+            .saturating_mul(2)
+            .min(last.saturating_sub(first).saturating_add(1));
+        let start = base.checked_add(first.checked_mul(cluster_size)?)?;
+        let window_key = (request.key, start, count);
+        if let Some(index) = self.windows.iter().position(|(k, _, _)| *k == window_key) {
+            let entry = self.windows.remove(index)?;
+            let flags = Arc::clone(&entry.1);
+            self.windows.push_back(entry);
+            return Some((flags, None));
+        }
+        let want = gap_flag_bytes(count);
+        let mut reserved = budget
+            .try_reserve(want, "caching B-06 gap flags for nearby heads")
+            .unwrap_or(false);
+        if !reserved && !self.windows.is_empty() {
+            while let Some((_, _, held)) = self.windows.pop_front() {
+                self.release_window(budget, held);
+            }
+            reserved = budget
+                .try_reserve(want, "caching B-06 gap flags for nearby heads")
+                .unwrap_or(false);
+        }
+        if !reserved {
+            return None;
+        }
+        let Some(flags) =
+            gap_cluster_flags(source, start, cluster_size, count, stop, request.deadline)
+        else {
+            budget.release(want);
+            return None;
+        };
+        let flags = Arc::new(flags);
+        if flags.filler.len() as u64 != count {
+            // Cut short by the deadline: usable for this head only.
+            return Some((flags, Some(BudgetGuard::assume(budget, want))));
+        }
+        let held = flags.bytes().min(want);
+        budget.release(want - held);
+        if self.windows.len() >= GAP_FLAG_WINDOWS {
+            if let Some((_, _, old)) = self.windows.pop_front() {
+                self.release_window(budget, old);
+            }
+        }
+        self.bytes = self.bytes.saturating_add(held);
+        self.windows
+            .push_back((window_key, Arc::clone(&flags), held));
+        Some((flags, None))
+    }
+
+    fn release_window(&mut self, budget: &MemoryBudget, held: u64) {
+        self.bytes = self.bytes.saturating_sub(held);
+        budget.release(held);
     }
 }
 
@@ -8814,7 +8906,9 @@ mod h39_tests {
             span: 16 * CLUSTER,
             deadline: Instant::now() + Duration::from_secs(60),
         };
-        let budget = MemoryBudget::new(64 * 1024);
+        // Room for this head's clusters but not for a two-block window
+        // (D-144): the window is held by the guard and not cached.
+        let budget = MemoryBudget::new(gap_flag_bytes(17) + 8);
         let mut cache = GapFlagCache::default();
         let (flags, permit) = cache.fetch(&source, &budget, &stop, &request);
         assert_eq!(flags.start, 8 * CLUSTER);
@@ -8826,9 +8920,10 @@ mod h39_tests {
             permit.as_ref().map(BudgetGuard::held),
             Some(gap_flag_bytes(17))
         );
-        assert!(cache.entries.is_empty(), "a head window is not cached");
+        assert!(cache.entries.is_empty() && cache.windows.is_empty());
         drop(permit);
         assert_eq!(*budget.used.lock().unwrap(), 0);
+        let budget = MemoryBudget::new(64 * 1024);
 
         // No room even for the window: empty flags, nothing charged.
         let tiny = MemoryBudget::new(8);
@@ -8848,6 +8943,63 @@ mod h39_tests {
         assert_eq!(cache.bytes, first.bytes());
         assert_eq!(*budget.used.lock().unwrap(), cache.bytes);
         budget.release(cache.bytes);
+    }
+
+    /// D-144 (LZ-16): when the extent is too large to cache whole, heads in
+    /// the same span-sized block share one cached window instead of each
+    /// re-reading their clusters; the window cache stays bounded and charged.
+    #[test]
+    fn d144_nearby_heads_share_a_cached_window() {
+        const CLUSTER: u64 = 4096;
+        let source = CountingSource::new(vec![0u8; 256 * CLUSTER as usize]);
+        let stop = Stop::new(Instant::now(), Duration::ZERO, None);
+        let request = |head: u64| GapFlagRequest {
+            key: (0, CLUSTER, 4u64 << 40),
+            head,
+            span: 16 * CLUSTER,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        let budget = MemoryBudget::new(64 * 1024);
+        let mut cache = GapFlagCache::default();
+
+        let (first, permit) = cache.fetch(&source, &budget, &stop, &request(18 * CLUSTER));
+        assert!(permit.is_none(), "the window is cached, not guarded");
+        assert_eq!(first.start, 16 * CLUSTER, "aligned to the block");
+        assert_eq!(first.filler.len(), 32, "two blocks cover head + span");
+        assert!(first.filler(18 * CLUSTER) && first.filler(34 * CLUSTER));
+        let reads = source.reads.load(Ordering::SeqCst);
+        assert!(reads > 0);
+
+        // Another head in the same block: no new reads, same flags.
+        let (second, permit) = cache.fetch(&source, &budget, &stop, &request(31 * CLUSTER));
+        assert!(permit.is_none());
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(source.reads.load(Ordering::SeqCst), reads);
+
+        // Heads in later blocks add windows up to the bound; the oldest is
+        // evicted and its bytes released.
+        for block in 2..2 + GAP_FLAG_WINDOWS as u64 {
+            let _ = cache.fetch(&source, &budget, &stop, &request(block * 16 * CLUSTER));
+        }
+        assert_eq!(cache.windows.len(), GAP_FLAG_WINDOWS);
+        assert!(cache
+            .windows
+            .iter()
+            .all(|(_, flags, _)| !Arc::ptr_eq(flags, &first)));
+        assert_eq!(cache.bytes, GAP_FLAG_WINDOWS as u64 * gap_flag_bytes(32));
+        assert_eq!(*budget.used.lock().unwrap(), cache.bytes);
+
+        // A tighter budget evicts the cached windows before giving up on one.
+        let tight = MemoryBudget::new(gap_flag_bytes(32));
+        let mut cache = GapFlagCache::default();
+        let _ = cache.fetch(&source, &tight, &stop, &request(0));
+        let (flags, permit) = cache.fetch(&source, &tight, &stop, &request(64 * CLUSTER));
+        assert!(permit.is_none());
+        assert_eq!(flags.start, 64 * CLUSTER);
+        assert_eq!(cache.windows.len(), 1);
+        assert_eq!(*tight.used.lock().unwrap(), gap_flag_bytes(32));
+        budget.release(GAP_FLAG_WINDOWS as u64 * gap_flag_bytes(32));
+        assert_eq!(*budget.used.lock().unwrap(), 0);
     }
 
     /// H-39: keeping the best `limit` joins in a heap yields exactly the same
@@ -8883,6 +9035,7 @@ mod h39_tests {
     struct CountingSource {
         data: Vec<u8>,
         max_read_end: AtomicU64,
+        reads: AtomicU64,
     }
 
     impl CountingSource {
@@ -8890,6 +9043,7 @@ mod h39_tests {
             Self {
                 data,
                 max_read_end: AtomicU64::new(0),
+                reads: AtomicU64::new(0),
             }
         }
     }
@@ -8900,6 +9054,7 @@ mod h39_tests {
         }
 
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             let start = usize::try_from(offset)
                 .unwrap_or(usize::MAX)
                 .min(self.data.len());
