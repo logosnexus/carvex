@@ -2039,3 +2039,40 @@ proptest! {
         }
     }
 }
+
+/// D-143 (LZ-05): a metadata-only result is published through a private
+/// temporary file and a rename, so a symlink planted at its name is replaced,
+/// not followed.
+#[cfg(unix)]
+#[test]
+fn d143_metadata_result_does_not_follow_a_planted_symlink() {
+    let payload = png_1x1();
+    let image = fat_image(&payload, None, true, true);
+    let first = tempfile::tempdir().unwrap();
+    let scan = scan(&image, first.path(), true);
+    let row = metadata_rows(&scan.report)
+        .into_iter()
+        .find(|row| row["sha256"] == sha256(&payload))
+        .expect("deleted PNG row");
+    let name = row["path"].as_str().unwrap().to_string();
+    assert!(!name.is_empty(), "metadata row has no file: {row}");
+
+    let second = tempfile::tempdir().unwrap();
+    let victim = second.path().join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    let out = second.path().join("out");
+    fs::create_dir(&out).unwrap();
+    std::os::unix::fs::symlink(&victim, out.join(&name)).unwrap();
+    let rerun = scan_with(&image, second.path(), true, &["--force"]);
+    assert_eq!(
+        fs::read(&victim).unwrap(),
+        b"keep me",
+        "symlink was followed"
+    );
+    let published = fs::symlink_metadata(out.join(&name)).unwrap();
+    assert!(
+        published.file_type().is_file(),
+        "result is not a regular file"
+    );
+    assert!(rerun.files.iter().any(|f| sha256(f) == sha256(&payload)));
+}

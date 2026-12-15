@@ -49,6 +49,22 @@ pub fn create_private_temp(path: &Path) -> Result<(PathBuf, File)> {
     )
 }
 
+/// H-38/D-143: replace `final_path` with a finished temporary file.
+///
+/// `std::fs::rename` replaces an existing file atomically on POSIX and, through
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`, on Windows too. Removing the old
+/// file first would open a window in which a crash leaves neither copy and in
+/// which another process can plant an entry at the final name (LZ-07).
+pub fn publish_file(tmp: &Path, final_path: &Path) -> Result<()> {
+    std::fs::rename(tmp, final_path).with_context(|| {
+        format!(
+            "cannot rename '{}' to '{}'",
+            tmp.display(),
+            final_path.display()
+        )
+    })
+}
+
 fn open_create_new(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
