@@ -411,6 +411,33 @@ struct TableCache {
     bytes: u64,
 }
 
+impl TableCache {
+    /// Insert a freshly loaded table, or return the one another reader
+    /// inserted while this one was loading (D-143, LZ-08). The lock is not
+    /// held during the read, so two readers can load the same table; only a
+    /// real insert is counted and queued for eviction.
+    fn insert(&mut self, sector: u32, table: Vec<u32>, table_bytes: u64) -> Arc<Vec<u32>> {
+        if let Some(existing) = self.data.get(&sector) {
+            return Arc::clone(existing);
+        }
+        while !self.order.is_empty()
+            && (self.data.len() >= TABLE_CACHE_SLOTS
+                || self.bytes.saturating_add(table_bytes) > MAX_TABLE_CACHE_BYTES)
+        {
+            if let Some(old) = self.order.pop_front() {
+                if let Some(removed) = self.data.remove(&old) {
+                    self.bytes = self.bytes.saturating_sub((removed.len() * 4) as u64);
+                }
+            }
+        }
+        let table = Arc::new(table);
+        self.order.push_back(sector);
+        self.bytes = self.bytes.saturating_add(table_bytes);
+        self.data.insert(sector, Arc::clone(&table));
+        table
+    }
+}
+
 /// One hosted-sparse VMDK extent, addressed in sectors.
 struct VmdkSparse {
     file: RawFile,
@@ -574,21 +601,8 @@ impl VmdkSparse {
             table.push(u32::from_le_bytes(bytes));
         }
         table.resize(self.num_gte, 0);
-        let table = Arc::new(table);
         let mut cache = self.tables.lock().ok()?;
-        if cache.data.len() >= TABLE_CACHE_SLOTS
-            || cache.bytes + self.table_bytes as u64 > MAX_TABLE_CACHE_BYTES
-        {
-            if let Some(old) = cache.order.pop_front() {
-                if let Some(removed) = cache.data.remove(&old) {
-                    cache.bytes = cache.bytes.saturating_sub((removed.len() * 4) as u64);
-                }
-            }
-        }
-        cache.order.push_back(sector);
-        cache.bytes += self.table_bytes as u64;
-        cache.data.insert(sector, Arc::clone(&table));
-        Some(table)
+        Some(cache.insert(sector, table, self.table_bytes as u64))
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
@@ -674,6 +688,26 @@ impl VmdkSparse {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// D-143 (LZ-08): a table loaded twice by racing readers is cached and
+    /// counted once, and the second loader gets the cached copy.
+    #[test]
+    fn d143_table_cache_counts_a_racing_insert_once() {
+        let mut cache = TableCache::default();
+        let first = cache.insert(7, vec![1; 512], 2048);
+        let second = cache.insert(7, vec![2; 512], 2048);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(cache.bytes, 2048);
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(cache.data.len(), 1);
+        for sector in 100..100 + TABLE_CACHE_SLOTS as u32 {
+            cache.insert(sector, vec![0; 512], 2048);
+        }
+        assert_eq!(cache.data.len(), TABLE_CACHE_SLOTS);
+        assert_eq!(cache.order.len(), TABLE_CACHE_SLOTS);
+        assert_eq!(cache.bytes, 2048 * TABLE_CACHE_SLOTS as u64);
+        assert!(!cache.data.contains_key(&7));
+    }
 
     #[test]
     fn descriptor_tokens_respect_quotes() {
