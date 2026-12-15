@@ -234,7 +234,8 @@ jobs:
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
             runner=("$QEMU_AARCH64")
           fi
-          "${runner[@]}" "$bin" scan "$img" -o "$out" --mode raw --no-fs \
+          # macOS runs bash 3.2, where an empty "${runner[@]}" trips set -u.
+          ${runner[@]+"${runner[@]}"} "$bin" scan "$img" -o "$out" --mode raw --no-fs \
             --quiet --json-report "$out/report.json"
           test -f "$out/report.json"
       - name: Smoke scan (Windows)
