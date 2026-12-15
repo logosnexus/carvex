@@ -326,8 +326,15 @@ pub fn read_exact_at(
 }
 
 /// Read exactly `len` bytes at `offset`.
+///
+/// D-143 (LZ-03): the buffer is reserved fallibly, so a length the allocator
+/// cannot satisfy is a typed error instead of a process abort that
+/// `catch_unwind` cannot contain. Callers still bound `len` before calling.
 pub fn read_vec_at(source: &dyn ImageSource, offset: u64, len: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; len];
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .map_err(|_| anyhow::anyhow!("cannot allocate {len} bytes to read at offset {offset}"))?;
+    buf.resize(len, 0u8);
     read_exact_at(source, &mut buf, offset)
         .with_context(|| format!("cannot read {len} bytes at offset {offset}"))?;
     Ok(buf)
@@ -385,6 +392,16 @@ pub(crate) mod tests {
             buf[..n].copy_from_slice(&self.data[start..start + n]);
             Ok(n)
         }
+    }
+
+    /// D-143 (LZ-03): a length the allocator cannot provide is a typed
+    /// error, not an abort or a capacity-overflow panic.
+    #[test]
+    fn d143_read_vec_at_reports_an_impossible_length() {
+        let source = MemSource::new(vec![0u8; 16]);
+        let error = read_vec_at(&source, 0, usize::MAX).unwrap_err();
+        assert!(format!("{error:#}").contains("cannot allocate"));
+        assert_eq!(read_vec_at(&source, 4, 8).unwrap(), vec![0u8; 8]);
     }
 
     #[test]

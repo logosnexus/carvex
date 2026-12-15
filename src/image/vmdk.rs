@@ -8,9 +8,9 @@
 // H-11: hostile container fields must be handled with checked access.
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{le_u16, le_u32, le_u64};
+use super::{le_u16, le_u32, le_u64, ContainerLimits, OpenStopped};
 use crate::io::{read_vec_at, ImageSource, RawFile};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,16 @@ const MAX_GD_ENTRIES: usize = 1_048_576;
 const MAX_TABLE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 /// Number of distinct grain tables kept in the LRU cache.
 const TABLE_CACHE_SLOTS: usize = 16;
+/// D-143 (LZ-02): largest embedded descriptor read from a sparse extent.
+/// `VMware` writes 20 sectors (10 KiB); a text file listing extents needs far
+/// less than 1 MiB. The separate-descriptor path reads at most 64 KiB.
+const MAX_EMBEDDED_DESCRIPTOR: u64 = 1024 * 1024;
+/// Resident bytes per grain-directory entry while opening: the raw table, the
+/// decoded `Vec<u32>` and the distinct-table set used to bound the cache.
+const GD_BYTES_PER_ENTRY: u64 = 24;
+/// D-143: grain-directory entries summed over all sparse extents when the
+/// caller sets no byte budget; the E01 chunk-table ceiling (2^26).
+const MAX_GD_ENTRIES_NO_BUDGET: u64 = 1 << 26;
 
 // H-11: checked destination for zero-filled extents; a malformed range is a
 // typed error rather than a panic.
@@ -73,7 +83,18 @@ impl VmdkImage {
     /// directory.  The default (`false`) rejects absolute paths, `..` escapes
     /// and symlink escapes (H-13).
     pub fn open_with(path: &Path, allow_external: bool) -> Result<Self> {
-        let text = read_descriptor(path)?;
+        Self::open_with_limits(path, allow_external, &ContainerLimits::default())
+    }
+
+    /// Open under the caller's container limits (D-143, LZ-02): the
+    /// embedded descriptor and every grain directory are charged against
+    /// `limits.max_bytes` before they are read.
+    pub fn open_with_limits(
+        path: &Path,
+        allow_external: bool,
+        limits: &ContainerLimits,
+    ) -> Result<Self> {
+        let text = read_descriptor(path, limits)?;
         let lines = parse_descriptor(&text)?;
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         // A monolithicSparse extent embeds its descriptor and names itself in
@@ -88,7 +109,11 @@ impl VmdkImage {
         let mut extents = Vec::with_capacity(lines.len());
         let mut paths = Vec::with_capacity(lines.len());
         let mut len = 0u64;
+        let mut metadata = 0u64;
         for line in lines {
+            if limits.stopped() {
+                return Err(OpenStopped.into());
+            }
             let extent_len = line
                 .sectors
                 .checked_mul(SECTOR)
@@ -118,7 +143,7 @@ impl VmdkImage {
                     } else {
                         resolve(parent, &line.filename, allow_external)?
                     };
-                    let image = VmdkSparse::open(&resolved)?;
+                    let image = VmdkSparse::open(&resolved, limits, &mut metadata)?;
                     paths.push(resolved);
                     ExtentKind::Sparse(image)
                 }
@@ -214,7 +239,7 @@ struct ExtentLine {
     offset: u64,
 }
 
-fn read_descriptor(path: &Path) -> Result<String> {
+fn read_descriptor(path: &Path, limits: &ContainerLimits) -> Result<String> {
     let file = RawFile::open(path)?;
     let file_len = file.len();
     let head = read_vec_at(&file, 0, file_len.min(512) as usize)?;
@@ -229,16 +254,33 @@ fn read_descriptor(path: &Path) -> Result<String> {
             .context("VMDK descriptor offset overflow")?;
         let byte_len = sectors
             .checked_mul(SECTOR)
-            .context("VMDK descriptor size overflow")? as usize;
+            .context("VMDK descriptor size overflow")?;
         if byte_offset
-            .checked_add(byte_len as u64)
+            .checked_add(byte_len)
             .context("VMDK descriptor range overflow")?
             > file_len
         {
             bail!("VMDK embedded descriptor lies past the end of the file");
         }
+        // D-143 (LZ-02): the declared size is bounded by a fixed cap and the
+        // caller's budget before anything is allocated; the text copy below
+        // is counted too.
+        if byte_len > MAX_EMBEDDED_DESCRIPTOR {
+            bail!(
+                "VMDK embedded descriptor declares {byte_len} bytes (limit {MAX_EMBEDDED_DESCRIPTOR})"
+            );
+        }
+        limits.check_metadata(
+            "VMDK embedded descriptor",
+            byte_len.saturating_mul(2),
+            2 * MAX_EMBEDDED_DESCRIPTOR,
+        )?;
+        let byte_len = usize::try_from(byte_len).context("VMDK descriptor size overflow")?;
         let bytes = read_vec_at(&file, byte_offset, byte_len)?;
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        return Ok(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        });
     }
 
     let prefix_len = file_len.min(64 * 1024) as usize;
@@ -386,7 +428,9 @@ struct VmdkSparse {
 }
 
 impl VmdkSparse {
-    fn open(path: &Path) -> Result<Self> {
+    /// `metadata` accumulates the open-time bytes of every sparse extent of
+    /// one descriptor, so a split image is charged as a whole (D-143).
+    fn open(path: &Path, limits: &ContainerLimits, metadata: &mut u64) -> Result<Self> {
         let file = RawFile::open(path)?;
         let file_len = file.len();
         let header = read_vec_at(&file, 0, 512)?;
@@ -439,6 +483,12 @@ impl VmdkSparse {
         if gd_count_u64 > MAX_GD_ENTRIES as u64 {
             bail!("VMDK grain directory declares {gd_count_u64} entries (limit {MAX_GD_ENTRIES})");
         }
+        *metadata = metadata.saturating_add(gd_count_u64.saturating_mul(GD_BYTES_PER_ENTRY));
+        limits.check_metadata(
+            "VMDK grain directories",
+            *metadata,
+            MAX_GD_ENTRIES_NO_BUDGET * GD_BYTES_PER_ENTRY,
+        )?;
         let gd_count = gd_count_u64 as usize;
         let gd_bytes = gd_count
             .checked_mul(4)
@@ -455,7 +505,10 @@ impl VmdkSparse {
         }
         let raw_gd = read_vec_at(&file, gd_start, gd_bytes)?;
         let zeroed_grain = flags & FLAG_ZEROED_GRAIN != 0;
-        let mut directory = Vec::with_capacity(gd_count);
+        let mut directory: Vec<u32> = Vec::new();
+        directory
+            .try_reserve_exact(gd_count)
+            .map_err(|_| anyhow!("cannot allocate the VMDK grain directory"))?;
         let table_bytes = num_gte
             .checked_mul(4)
             .context("VMDK grain table size overflow")?;

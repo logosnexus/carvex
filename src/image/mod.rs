@@ -533,6 +533,32 @@ impl Default for ContainerLimits {
     }
 }
 
+impl ContainerLimits {
+    /// True once the caller's cooperative stop check fired.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| stop())
+    }
+
+    /// D-143 (LZ-01/LZ-02): VHD and VMDK metadata is charged against
+    /// `max_bytes` before it is read, as E01 chunk tables are (H-55). With no
+    /// byte budget, `fallback` is the absolute ceiling.
+    pub(crate) fn check_metadata(&self, what: &str, bytes: u64, fallback: u64) -> Result<()> {
+        let (limit, name) = if self.max_bytes == 0 {
+            (fallback, "the container metadata limit")
+        } else {
+            (self.max_bytes, "--max-memory")
+        };
+        if bytes > limit {
+            bail!(
+                "{what} needs {} (> {name} {})",
+                crate::util::human_size(bytes),
+                crate::util::human_size(limit)
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Options controlling how an image is opened (H-11, H-13, H-22).
 pub struct OpenOptions {
     /// Allow container extents that reference external files.
@@ -705,7 +731,8 @@ fn open_image_inner(
             (Box::new(image), len, paths)
         }
         InputFormat::Vhd => {
-            let image = VhdImage::open_with(path, options.vhd_sector_bitmap)?;
+            let image =
+                VhdImage::open_with_limits(path, options.vhd_sector_bitmap, &options.container)?;
             let len = image.len();
             let paths = image.source_paths();
             (
@@ -718,7 +745,11 @@ fn open_image_inner(
             )
         }
         InputFormat::Vmdk => {
-            let image = VmdkImage::open_with(path, options.allow_external_extents)?;
+            let image = VmdkImage::open_with_limits(
+                path,
+                options.allow_external_extents,
+                &options.container,
+            )?;
             let len = image.len();
             let paths = image.source_paths();
             (
