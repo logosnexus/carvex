@@ -4957,3 +4957,50 @@ decision, and the consequences.
   carved `partial` at that size; raise `--max-size` for video. The pinned
   default-scan digest of `DeletedImage.raw` (D-141) was not re-measured on
   this branch because the image is not available here.
+
+## D-143. Review of 0b9a2e6: budgets, atomic outputs and release hygiene (2026-12-15)
+
+- **Context:** an external review of commit `0b9a2e6` reported thirteen
+  findings (LZ-01…LZ-13). Each was checked on `main` before any change;
+  LZ-01 and LZ-02 were reproduced with crafted images that made
+  `info --max-memory 1M` abort on a 1.2 GB allocation, LZ-06 and LZ-10 from
+  the CLI, the rest by reading the code.
+- **Decision:**
+  1. **Container metadata is charged before it is read (LZ-01, LZ-02, LZ-03).**
+     `ContainerLimits::check_metadata` charges a VHD block allocation table,
+     a VMDK embedded descriptor and the VMDK grain directories against
+     `--max-memory` (or the container metadata limit) and honours the stop
+     check. A VHD reads only the BAT entries its disk size needs. A VMDK
+     embedded descriptor is capped at 1 MiB. `read_vec_at` uses
+     `try_reserve_exact`, so an impossible length is an error, not an abort.
+  2. **B-06 gap flags are reserved before they are built (LZ-04).** A whole
+     extent is cached only when the budget covers it; otherwise a bounded
+     window is reserved for the probe and dropped after it. Cache hits share
+     the flags through `Arc` instead of cloning them.
+  3. **A racing grain-table load is counted once (LZ-08).**
+  4. **Every output is a private temporary file plus a rename (LZ-05, LZ-06,
+     LZ-07).** Metadata-only results and the CSV report now use the same path
+     as carved files and the JSON report, so a symlink at the target is
+     replaced, not followed. `publish_file` (now in `util`) no longer removes
+     the old file first on any platform: `std::fs::rename` replaces it
+     atomically on Windows too. CSV text cells that start with `=`, `+`, `-`,
+     `@`, tab or CR get a leading apostrophe and are quoted.
+  5. **`ScanOptions::default()` has fragment recovery off (LZ-09)**, as the CLI
+     and D-30 describe; library callers opt in.
+  6. **Sizes are parsed exactly (LZ-10).** `parse_size` uses integer
+     arithmetic, keeps fractional sizes and rejects values above `u64::MAX`
+     instead of saturating to "no limit".
+  7. **Test hooks are a non-default `test-hooks` feature (LZ-11).** The panic
+     and write-failure seams and their environment variables are absent from
+     release builds; `cargo test --all-features` runs the tests that need
+     them, and `review_repro.py` X06 uses a separate hooks build while the new
+     X06b checks that the release binary ignores the variable.
+  8. **CI uses the pinned toolchain (LZ-12)**, the same pinned action as
+     `release.yml`, and stale `0.2.0` strings and the `example.invalid`
+     schema `$id` were corrected.
+- **Not changed:** LZ-13 (`src/scan.rs` is over 9,500 lines). Splitting it is
+  a pure refactor and CONTRIBUTING keeps refactors out of behaviour changes;
+  it is left for a separate change.
+- **Known effect:** a library caller that relied on the old default must set
+  `fragment_recovery: true`. A size such as `--max-memory 30000000000000000000`
+  is now an error. The Windows `.exe` in `dist/` was not rebuilt here.

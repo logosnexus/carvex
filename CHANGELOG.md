@@ -33,6 +33,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keeps it.
 - `--repair` rebuilds the directory of a cut PPTX or ZIP like DOCX and XLSX.
   MP4 and RAR repair is not supported: their candidates stay `partial`.
+- **Library:** `ScanOptions::default()` now leaves B-06 fragment recovery off,
+  matching `lazare scan` without `--fragment-recovery` (D-143, LZ-09).
+- Sizes such as `--max-memory` are parsed exactly; a value above
+  18446744073709551615 bytes is an error instead of meaning "no limit"
+  (D-143, LZ-10).
+- CSV report cells that start with `=`, `+`, `-`, `@`, a tab or a carriage
+  return get a leading `'` so spreadsheets do not run them as formulas
+  (D-143, LZ-06).
+- The panic and write-failure injection hooks (`LAZARE_TEST_PANIC_AT_OFFSET`,
+  `LAZARE_TEST_WRITE_FAIL_*`) are no longer in release builds; they need the
+  `test-hooks` feature (D-143, LZ-11).
+
+### Fixed
+
+- A VHD block allocation table, a VMDK embedded descriptor and VMDK grain
+  directories are charged to `--max-memory` before they are read; crafted
+  headers could make `info` or `scan` abort on a gigabyte allocation
+  (D-143, LZ-01, LZ-02, LZ-03).
+- B-06 gap flags are reserved against the memory budget before they are
+  allocated, and cache hits no longer copy them (D-143, LZ-04).
+- A VMDK grain table loaded by two threads at once is counted once in the
+  table cache (D-143, LZ-08).
+- Metadata-only results and the CSV report are written through a private
+  temporary file and a rename, so a symlink at the target is not followed;
+  reports are no longer deleted before the rename that replaces them
+  (D-143, LZ-05, LZ-06, LZ-07).
+- CI installs the pinned 1.100.0 toolchain, and stale "0.2.0" strings and the
+  report schema `$id` were corrected (D-143, LZ-12).
 
 ## [0.1.0] — 2026-12-15
 

@@ -4511,3 +4511,28 @@ Residual risk / next: MP4 frames and packed RAR data are not checked; the
         DeletedImage.raw default digest was not re-measured here; dist
         binaries rebuilt in a follow-up commit when the dist check asks.
 ```
+
+### Review of 0b9a2e6 — D-143 (2026-12-15)
+
+```text
+Task: owner: verify the 13 findings of the 0b9a2e6 review and fix those that exist.
+Branch: fix/review-0b9a2e6 (from main 0b9a2e6).
+Verified: LZ-01..LZ-12 confirmed on main (LZ-01/02 reproduced: `info
+        --max-memory 1M` aborted on a 1.2 GB allocation under ulimit -v;
+        LZ-06 symlink and LZ-10 overflow reproduced from the CLI; others by
+        reading). LZ-06's RAR formula example does not trigger as written
+        (the notes cell starts with "RAR"); the escape gap was closed anyway.
+        LZ-13 is true but is a refactor; left for a separate change.
+Change: src/image/{mod,vhd,vmdk}.rs, src/io.rs (metadata budgets), src/scan.rs
+        (gap flags, metadata writes, default, hooks), src/report.rs (CSV,
+        JSON publish), src/util.rs (publish_file, parse_size), Cargo.toml
+        (test-hooks feature), scripts/{review_repro.py,gate.sh}, CI workflow,
+        deny.toml, docs/report.schema.json, CONTRIBUTING, CHANGELOG, DECISIONS.
+New tests: regress_container_limits (5), metadata d143 symlink, cli_contract
+        d143 reports, lib d143 tests (read_vec_at, table cache, gap flags,
+        CSV escape, parse_size, default), review_repro X06b. Each red on
+        main except d143_vhd_reads_only_the_needed_entries (behaviour guard).
+Decision: D-143.
+Residual risk / next: LZ-13 (split src/scan.rs) as a pure refactor; the
+        Windows .exe in dist/ was not rebuilt (no MinGW here).
+```
