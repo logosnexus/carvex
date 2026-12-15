@@ -7,12 +7,20 @@
 // H-11: hostile container fields must be handled with checked access.
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
-use super::{be_u32, be_u64, ones_complement, VhdSectorBitmap};
+use super::{be_u32, be_u64, ones_complement, ContainerLimits, OpenStopped, VhdSectorBitmap};
 use crate::io::{read_vec_at, ImageSource, RawFile};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::io;
 
 const SECTOR: u64 = 512;
+/// D-143 (LZ-01): BAT entries kept when the caller sets no byte budget
+/// (`ContainerLimits::max_bytes == 0`), the same ceiling E01 uses for its
+/// chunk table. 2^26 entries of a 2 MiB block cover 128 TiB, far beyond the
+/// 2040 GiB a VHD can address.
+const MAX_BAT_ENTRIES: u64 = 1 << 26;
+/// Resident bytes per BAT entry while opening: the raw big-endian table and
+/// the decoded `Vec<u32>`.
+const BAT_BYTES_PER_ENTRY: u64 = 8;
 const FIXED: u32 = 2;
 const DYNAMIC: u32 = 3;
 const DIFFERENCING: u32 = 4;
@@ -43,6 +51,17 @@ impl VhdImage {
 
     /// Open a VHD with an explicit sector-bitmap policy (H-36, §9 Q15).
     pub fn open_with(path: &std::path::Path, sector_bitmap: VhdSectorBitmap) -> Result<Self> {
+        Self::open_with_limits(path, sector_bitmap, &ContainerLimits::default())
+    }
+
+    /// Open a VHD under the caller's container limits (D-143, LZ-01): the
+    /// block allocation table is charged against `limits.max_bytes` before it
+    /// is read, and only the entries the declared disk size needs are read.
+    pub fn open_with_limits(
+        path: &std::path::Path,
+        sector_bitmap: VhdSectorBitmap,
+        limits: &ContainerLimits,
+    ) -> Result<Self> {
         let file = RawFile::open(path)?;
         let file_len = file.len();
         if file_len < 2 * SECTOR {
@@ -112,19 +131,30 @@ impl VhdImage {
         {
             bail!("VHD block allocation table lies past the end of the file");
         }
-        let raw_bat = read_vec_at(&file, table_offset, table_bytes as usize)?;
-        let mut bat = Vec::with_capacity(entries);
-        for i in 0..entries {
+        // D-143 (LZ-01): the declared entry count is only an upper bound.
+        // Read the entries the disk size needs, after charging them to the
+        // caller's budget, so a hostile count cannot force an allocation.
+        let needed = current_size.div_ceil(block_size);
+        if (entries as u64) < needed {
+            bail!("VHD BAT has {entries} entries but {needed} are required");
+        }
+        limits.check_metadata(
+            "VHD block allocation table",
+            needed.saturating_mul(BAT_BYTES_PER_ENTRY),
+            MAX_BAT_ENTRIES * BAT_BYTES_PER_ENTRY,
+        )?;
+        if limits.stopped() {
+            return Err(OpenStopped.into());
+        }
+        let needed = usize::try_from(needed).context("VHD BAT entry count overflow")?;
+        let needed_bytes = needed.checked_mul(4).context("VHD BAT size overflow")?;
+        let raw_bat = read_vec_at(&file, table_offset, needed_bytes)?;
+        let mut bat: Vec<u32> = Vec::new();
+        bat.try_reserve_exact(needed)
+            .map_err(|_| anyhow!("cannot allocate the VHD block allocation table"))?;
+        for i in 0..needed {
             bat.push(be_u32(&raw_bat, i * 4, "VHD BAT entry")?);
         }
-        let needed = current_size.div_ceil(block_size) as usize;
-        if bat.len() < needed {
-            bail!(
-                "VHD BAT has {} entries but {needed} are required",
-                bat.len()
-            );
-        }
-        bat.truncate(needed);
 
         let bitmap_bytes = bitmap_size(block_size);
         Ok(Self {
