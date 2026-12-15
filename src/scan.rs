@@ -762,7 +762,9 @@ impl Default for ScanOptions {
             max_output: DEFAULT_MAX_OUTPUT,
             time_budget: Duration::from_secs(DEFAULT_TIME_BUDGET_SECS),
             max_regions: DEFAULT_MAX_REGIONS,
-            fragment_recovery: true,
+            // D-143 (LZ-09): B-06 is opt-in, as on the command line and in
+            // DECISIONS; library callers now get the same default.
+            fragment_recovery: false,
             max_gap: DEFAULT_MAX_GAP_CLUSTERS,
             max_frag_candidates: DEFAULT_MAX_FRAG_CANDIDATES,
             frag_time_limit: Duration::from_millis(DEFAULT_FRAG_TIME_LIMIT_MS),
@@ -8702,6 +8704,13 @@ pub fn announce_remaining_findings(report: &ScanReport) {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod h39_tests {
     use super::*;
+
+    /// D-143 (LZ-09): B-06 fragment recovery is opt-in for library callers,
+    /// as it is for `lazare scan` without `--fragment-recovery`.
+    #[test]
+    fn d143_fragment_recovery_is_off_by_default() {
+        assert!(!ScanOptions::default().fragment_recovery);
+    }
 
     /// H-39 P6: the footer pass must not read past the last head's usable
     /// window. A footer beyond it can never be joined, so scanning there only
