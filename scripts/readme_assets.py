@@ -241,9 +241,11 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
                     f'fill="{colour}" fill-opacity="0.10" stroke="{colour}" stroke-opacity="0.55" stroke-width="1.3"/>')
         body.append(g.text(label, x + 13, chips_y - 0.5, INTER_SB, size, colour))
         return x + wpx + 10
-    for label in ["JPEG", "PNG", "PDF", "DOCX", "XLSX", "SQLite"]:
+    # Formats on the first row, filesystems and containers on the second.
+    for label in ["JPEG", "PNG", "PDF", "DOCX", "XLSX", "PPTX", "SQLite", "MP4", "ZIP", "RAR"]:
         cx = chip(label, GREEN, cx)
-    cx += 14
+    chips_y += 44
+    cx = left
     for label in ["FAT12/16/32", "exFAT", "NTFS", "E01 · VHD · VMDK"]:
         cx = chip(label, BLUE, cx)
     if social:
@@ -251,7 +253,7 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
     return defs_extra, "".join(body)
 
 
-def write_banner(path: Path, w: int = 1280, h: int = 420, social: bool = False) -> str:
+def write_banner(path: Path, w: int = 1280, h: int = 464, social: bool = False) -> str:
     g = Glyphs()
     extra, body = banner_body(g, w, h, social)
     title = "Lazare - filesystem-aware file carving for digital forensics"
@@ -348,6 +350,7 @@ def build_demo_image(out: Path, tmp: Path) -> Path:
     must not be recovered from unallocated space.
     """
     corpus = ROOT / "bench" / "corpus"
+    fixtures = ROOT / "tests" / "fixtures"
     deleted = [
         ("jpeg/jpeg_09_small_320x240.jpg", None),
         ("jpeg/jpeg_04_grayscale_512x512.jpg", None),
@@ -358,6 +361,11 @@ def build_demo_image(out: Path, tmp: Path) -> Path:
         (None, make_docx()),
         (None, make_xlsx()),
         (None, make_sqlite(tmp)),
+        # D-142 formats: the committed test fixtures (tests/fixtures/make_d142.py).
+        (None, (fixtures / "d142_pptx.pptx").read_bytes()),
+        (None, (fixtures / "d142_h264.mp4").read_bytes()),
+        (None, (fixtures / "d142_deflate.zip").read_bytes()),
+        (None, (fixtures / "d142_rar5.rar").read_bytes()),
     ]
     kept = (corpus / "png/png_07_small_200x150.png").read_bytes()
 
