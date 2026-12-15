@@ -1,7 +1,6 @@
 use crate::scan::{CarvedFile, ScanReport};
-use crate::util::create_private_temp;
+use crate::util::{create_private_temp, publish_file};
 use anyhow::{Context, Result};
-use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -133,11 +132,30 @@ pub fn ndjson_lines(report: &ScanReport) -> Vec<String> {
 
 /// Write the CSV report.  Existing columns keep their order; new columns are
 /// appended so spreadsheets written for schema 1 can still read the prefix.
+///
+/// D-143 (LZ-06): the report is written to a private temporary file and
+/// renamed into place, like the JSON report, so an existing symlink at the
+/// report path is replaced rather than followed.
 pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
     ensure_parent(path)?;
-    let f = File::create(path)
-        .with_context(|| format!("cannot create CSV report '{}'", path.display()))?;
-    let mut w = BufWriter::new(f);
+    let (tmp, file) = create_private_temp(path)?;
+    let mut w = BufWriter::new(file);
+    let written = write_csv_rows(report, &mut w)
+        .and_then(|()| w.flush().map_err(anyhow::Error::from))
+        .with_context(|| format!("cannot write CSV report '{}'", tmp.display()));
+    drop(w);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = publish_file(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_csv_rows(report: &ScanReport, w: &mut impl Write) -> Result<()> {
     writeln!(
         w,
         "seq,type,offset,size,carved_size,sha256,status,score,width,height,repaired,path,notes,\
@@ -181,7 +199,6 @@ pub fn write_csv(report: &ScanReport, path: &Path) -> Result<()> {
             f.alternatives.map(|v| v.to_string()).unwrap_or_default()
         )?;
     }
-    w.flush()?;
     Ok(())
 }
 
@@ -205,17 +222,11 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    if path.exists() {
-        if let Err(error) = std::fs::remove_file(path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(error)
-                .with_context(|| format!("cannot replace report '{}'", path.display()));
-        }
-    }
-    if let Err(error) = std::fs::rename(&tmp, path) {
+    // D-143 (LZ-07): rename replaces the old report atomically on every
+    // platform; removing it first could lose both copies on a crash.
+    if let Err(error) = publish_file(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(error)
-            .with_context(|| format!("cannot rename '{}' to '{}'", tmp.display(), path.display()));
+        return Err(error);
     }
     Ok(())
 }
@@ -250,10 +261,37 @@ fn validation_text(f: &CarvedFile) -> &'static str {
     }
 }
 
+/// Quote a text cell for RFC 4180. D-143 (LZ-06): a cell that a spreadsheet
+/// would read as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a
+/// carriage return) gets a leading `'` and is quoted, the OWASP CSV-injection
+/// rule. Numeric columns are written without this function.
 fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+    let formula = s.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    if formula {
+        format!("\"'{}\"", s.replace('"', "\"\""))
+    } else if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_escape;
+
+    #[test]
+    fn d143_csv_cells_that_look_like_formulas_are_neutralised() {
+        assert_eq!(
+            csv_escape("=HYPERLINK(\"x\")"),
+            "\"'=HYPERLINK(\"\"x\"\")\""
+        );
+        for lead in ["+1", "-1", "@SUM(A1)", "\tx", "\rx"] {
+            let cell = csv_escape(lead);
+            assert!(cell.starts_with("\"'"), "{lead:?} -> {cell:?}");
+        }
+        assert_eq!(csv_escape("00001_jpg_0.jpg"), "00001_jpg_0.jpg");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("RAR =x"), "RAR =x");
     }
 }

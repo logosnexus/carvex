@@ -837,3 +837,55 @@ fn a_scan_refuses_a_report_that_is_a_hard_link_to_the_image() {
     assert_ne!(out.status.code(), Some(0));
     assert_eq!(fs::read(&image).unwrap(), before);
 }
+
+/// D-143 (LZ-06/LZ-07): both reports are published by a rename that replaces
+/// whatever is at the report path. A symlink there is replaced, not followed,
+/// and an existing report is overwritten in one step.
+#[cfg(unix)]
+#[test]
+fn d143_reports_replace_a_symlink_and_an_old_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let victim = dir.path().join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    let csv_path = dir.path().join("report.csv");
+    std::os::unix::fs::symlink(&victim, &csv_path).unwrap();
+    let json_path = dir.path().join("report.json");
+    fs::write(&json_path, b"old report").unwrap();
+    let out_dir = dir.path().join("out");
+    let out = run(&[
+        "scan",
+        image.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--mode",
+        "raw",
+        "--no-fs",
+        "--quiet",
+        "--json-report",
+        json_path.to_str().unwrap(),
+        "--csv-report",
+        csv_path.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        fs::read(&victim).unwrap(),
+        b"keep me",
+        "CSV followed a symlink"
+    );
+    assert!(fs::symlink_metadata(&csv_path)
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert!(fs::read_to_string(&csv_path)
+        .unwrap()
+        .starts_with("seq,type,"));
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    let leftovers: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
+}
