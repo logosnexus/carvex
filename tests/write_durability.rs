@@ -568,6 +568,101 @@ mod strace_order {
             }
         }
     }
+
+    /// D-144 (LZ-15): the JSON, CSV and HTML reports follow `--sync` like the
+    /// carved files: under `each` and `batch` each report is flushed before
+    /// its rename and its directory after; under `none` neither happens.
+    #[test]
+    fn reports_follow_the_sync_policy() {
+        if !strace_available() {
+            eprintln!("strace not available; skipping the report flush check");
+            return;
+        }
+        for mode in [SyncMode::Each, SyncMode::Batch, SyncMode::None] {
+            let dir = tempfile::tempdir().unwrap();
+            let image = dir.path().join("image.img");
+            fs::write(&image, jpeg_grid(2, 8192)).unwrap();
+            let reports = dir.path().join("reports");
+            fs::create_dir(&reports).unwrap();
+            let log = dir.path().join("trace.log");
+            let names = ["report.json", "report.csv", "report.html"];
+            let paths: Vec<String> = names
+                .iter()
+                .map(|name| reports.join(name).to_str().unwrap().to_string())
+                .collect();
+            let output = Command::new("strace")
+                .args(["-f", "-qq", "-o", log.to_str().unwrap()])
+                .args(["-e", "trace=openat,fsync,rename"])
+                .arg(env!("CARGO_BIN_EXE_lazare"))
+                .args(["scan", image.to_str().unwrap(), "-o"])
+                .arg(dir.path().join("out"))
+                .args(["--mode", "raw", "--no-fs", "--types", "jpeg", "--quiet"])
+                .args(["--json-report", &paths[0], "--csv-report", &paths[1]])
+                .args(["--html-report", &paths[2], "--sync"])
+                .arg(match mode {
+                    SyncMode::Each => "each",
+                    SyncMode::Batch => "batch",
+                    SyncMode::None => "none",
+                })
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{mode:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let log = fs::read_to_string(&log).unwrap();
+            let reports_dir = reports.to_str().unwrap().to_string();
+            let mut open: BTreeMap<i32, String> = BTreeMap::new();
+            let mut flushed: std::collections::HashSet<String> = Default::default();
+            let mut renamed: Vec<String> = Vec::new();
+            let mut dir_flushed_after: usize = 0;
+            for line in log.lines() {
+                let rest = line.trim_start().split_once(' ').map_or("", |(_, r)| r);
+                let rest = rest.trim_start();
+                if let Some(args) = rest.strip_prefix("openat(") {
+                    let path = args.split('"').nth(1).unwrap_or_default();
+                    if let Some(fd) = rest.rsplit_once("= ").and_then(|(_, fd)| fd.parse().ok()) {
+                        open.insert(fd, path.to_string());
+                    }
+                } else if let Some(args) = rest.strip_prefix("fsync(") {
+                    let fd = args.split(')').next().unwrap_or_default();
+                    if let Some(path) = fd.parse::<i32>().ok().and_then(|fd| open.get(&fd)) {
+                        if *path == reports_dir && !renamed.is_empty() {
+                            dir_flushed_after = renamed.len();
+                        }
+                        flushed.insert(path.clone());
+                    }
+                } else if let Some(args) = rest.strip_prefix("rename(") {
+                    let mut parts = args.split('"');
+                    let source = parts.nth(1).unwrap_or_default().to_string();
+                    let destination = parts.nth(1).unwrap_or_default().to_string();
+                    if !paths.contains(&destination) {
+                        continue;
+                    }
+                    let was_flushed = flushed.contains(&source);
+                    if mode == SyncMode::None {
+                        assert!(!was_flushed, "{mode:?}: report flushed: {line}");
+                    } else {
+                        assert!(was_flushed, "{mode:?}: report renamed before fsync: {line}");
+                    }
+                    renamed.push(destination);
+                }
+            }
+            assert_eq!(renamed.len(), 3, "{mode:?}: reports renamed: {renamed:?}");
+            if mode == SyncMode::None {
+                assert!(
+                    !flushed.contains(&reports_dir),
+                    "none flushed the report dir"
+                );
+            } else {
+                assert_eq!(
+                    dir_flushed_after, 3,
+                    "{mode:?}: report dir not flushed last"
+                );
+            }
+        }
+    }
 }
 
 /// H-58: the historical temp name was `<final>.tmp<pid>-<seq>`, and

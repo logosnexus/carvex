@@ -757,11 +757,11 @@ fn refuse_scan_outputs_over_backing_files(
 
 fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
     if let Some(path) = &args.json_report {
-        report::write_json(report, path, args.report_schema)?;
+        report::write_json_with_sync(report, path, args.report_schema, args.sync)?;
         ui::info(format_args!("JSON report: {}", path.display()));
     }
     if let Some(path) = &args.csv_report {
-        report::write_csv(report, path)?;
+        report::write_csv_with_sync(report, path, args.sync)?;
         ui::info(format_args!("CSV report : {}", path.display()));
     }
     if let Some(path) = &args.html_report {
@@ -774,6 +774,7 @@ fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
         };
         let html = crate::html::HtmlOptions {
             max_decode_memory: validator.min(args.max_memory),
+            sync: args.sync,
             ..crate::html::HtmlOptions::default()
         };
         let summary = crate::html::write_html_report(report, path, &html)?;
