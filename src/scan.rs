@@ -15,8 +15,8 @@ use crate::signatures::{
     ValidationDetail, ValidationLimits, ValidationMode, Validity, WorkMeter,
 };
 use crate::util::{
-    complement_extents, create_private_temp, hex, human_size, merge_extents, sha256_hex,
-    sha256_hex_with_suffix, unix_timestamp, Extent,
+    complement_extents, create_private_temp, hex, human_size, merge_extents, publish_file,
+    sha256_hex, sha256_hex_with_suffix, unix_timestamp, Extent,
 };
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
@@ -7014,22 +7014,6 @@ impl Write for FailingWriter<'_> {
     }
 }
 
-/// H-38: replace a finished temporary file with its final name. On POSIX
-/// `rename` replaces atomically; Windows needs the old file removed first.
-fn publish_file(tmp: &Path, final_path: &Path) -> Result<()> {
-    if cfg!(windows) && final_path.exists() {
-        fs::remove_file(final_path)
-            .with_context(|| format!("cannot replace '{}'", final_path.display()))?;
-    }
-    fs::rename(tmp, final_path).with_context(|| {
-        format!(
-            "cannot rename '{}' to '{}'",
-            tmp.display(),
-            final_path.display()
-        )
-    })
-}
-
 /// H-38: flush one directory entry table after the renames in a batch.
 #[cfg(unix)]
 fn sync_directory(dir: &Path) -> Result<()> {
@@ -7596,12 +7580,17 @@ fn metadata_seq_path(
                 physical,
                 kind.ext()
             );
-            fs::write(ctx.out_dir.join(&filename), data).with_context(|| {
-                format!(
-                    "cannot write metadata result '{filename}' to '{}'",
-                    ctx.out_dir.display()
-                )
-            })?;
+            // D-143 (LZ-05): the same private temporary file and rename as
+            // every other carved result, so a planted symlink or a crash
+            // never leaves a half-written or redirected metadata file.
+            write_file_atomic(&ctx.out_dir.join(&filename), data, ctx.opts.sync).with_context(
+                || {
+                    format!(
+                        "cannot write metadata result '{filename}' to '{}'",
+                        ctx.out_dir.display()
+                    )
+                },
+            )?;
             Ok((*state.seq, filename))
         }
     }
