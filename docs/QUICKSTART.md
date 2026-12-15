@@ -1,7 +1,7 @@
 # Quick start: a safe first recovery
 
 This tutorial recovers deleted files from a disk image and verifies the result.
-It is written for CarveX 0.3.2 on Linux. On Windows, use the executable path in
+It is written for CarveX 0.1.0 on Linux. On Windows, use the executable path in
 place of `carvex` and PowerShell equivalents for `sha256sum` and `jq`.
 
 > **Work on a copy.** CarveX opens images read-only, but the safest workflow is
@@ -23,7 +23,7 @@ Confirm the version:
 
 ```bash
 carvex --version
-# carvex 0.3.2
+# carvex 0.1.0
 ```
 
 ## Step 1: Record and verify the source

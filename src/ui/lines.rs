@@ -570,10 +570,10 @@ mod tests {
     #[test]
     fn the_banner_block_ends_with_a_blank_line() {
         let mut out = String::new();
-        banner_block("0.3.1", 80, &mut out);
+        banner_block("0.1.0", 80, &mut out);
         let text = plain(&out);
         assert!(text.ends_with("\n\n"), "{text:?}");
-        assert!(text.contains("CarveX v0.3.1"));
+        assert!(text.contains("CarveX v0.1.0"));
     }
 
     /// Every parameter of every `ESC [ ... m` sequence in `text`.

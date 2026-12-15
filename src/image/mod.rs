@@ -65,7 +65,7 @@ fn parser_panic_message(payload: &(dyn Any + Send)) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OnReadError {
-    /// Stop and fail (pre-0.3.0 behaviour).
+    /// Stop and fail at the first unreadable range.
     Abort,
     /// Treat the unreadable bytes as `0x00` and record the region.
     ZeroFill,

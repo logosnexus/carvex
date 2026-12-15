@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn a_narrow_terminal_gets_the_title_only() {
         for width in [20usize, 40, 58] {
-            let lines = banner_lines("0.3.1", width);
+            let lines = banner_lines("0.1.0", width);
             assert_eq!(lines.len(), 2, "width {width}");
             for line in &lines {
                 assert!(flat(line).chars().count() < width, "{:?}", flat(line));

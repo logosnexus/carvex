@@ -26,7 +26,7 @@ def extract(text: str, version: str) -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="version without a leading v, e.g. 0.3.1")
+    parser.add_argument("version", help="version without a leading v, e.g. 0.1.0")
     parser.add_argument("--changelog", type=Path, default=ROOT / "CHANGELOG.md")
     parser.add_argument("--check", action="store_true",
                         help="only check that the section exists")

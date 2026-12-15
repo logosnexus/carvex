@@ -198,7 +198,7 @@ repaired file records, is explained in [Reports and evidence](REPORTS.md).
 | Option | Writes |
 |---|---|
 | `--manifest` | `OUT/SHA256SUMS` with the hash and validity of each carved file. |
-| `--json-report FILE` | The schema-2 JSON report ([schema](report.schema.json)). `--report-schema 1` writes the legacy 0.1.0 shape. |
+| `--json-report FILE` | The schema-2 JSON report ([schema](report.schema.json)). `--report-schema 1` writes the older schema-1 shape. |
 | `--csv-report FILE` | One row per carved file. |
 | `--html-report FILE` | A self-contained review page with previews, grouped by camera and day. |
 | `--case-id`, `--examiner` | Case details stored in the report. |

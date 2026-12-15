@@ -1,11 +1,11 @@
 # Installation
 
-This page installs CarveX 0.3.2 from the GitHub release assets, verifies the
+This page installs CarveX 0.1.0 from the GitHub release assets, verifies the
 download, and builds from source when a prebuilt archive is not suitable.
 
 > **Canonical source:** <https://github.com/logosnexus/carvex>
 >
-> **Release:** 0.3.2
+> **Release:** 0.1.0
 >
 > **Audience:** forensic examiners, incident responders, and engineers setting
 > up a workstation or an analysis VM.
@@ -19,13 +19,13 @@ documents.
 
 | Target | Runtime | Archive |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` | glibc 2.28 or newer | `carvex-0.3.2-x86_64-unknown-linux-gnu.tar.gz` |
-| `x86_64-unknown-linux-musl` | static, no libc requirement | `carvex-0.3.2-x86_64-unknown-linux-musl.tar.gz` |
-| `aarch64-unknown-linux-musl` | static, ARM64 Linux | `carvex-0.3.2-aarch64-unknown-linux-musl.tar.gz` |
-| `x86_64-pc-windows-msvc` | 64-bit Windows | `carvex-0.3.2-x86_64-pc-windows-msvc.zip` |
-| `aarch64-apple-darwin` | macOS 11+ on Apple silicon | `carvex-0.3.2-aarch64-apple-darwin.tar.gz` |
-| `x86_64-apple-darwin` | macOS 11+ on Intel | `carvex-0.3.2-x86_64-apple-darwin.tar.gz` |
-| Debian `amd64` | Debian/Ubuntu, no runtime dependencies | `carvex_0.3.2-1_amd64.deb` |
+| `x86_64-unknown-linux-gnu` | glibc 2.28 or newer | `carvex-0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| `x86_64-unknown-linux-musl` | static, no libc requirement | `carvex-0.1.0-x86_64-unknown-linux-musl.tar.gz` |
+| `aarch64-unknown-linux-musl` | static, ARM64 Linux | `carvex-0.1.0-aarch64-unknown-linux-musl.tar.gz` |
+| `x86_64-pc-windows-msvc` | 64-bit Windows | `carvex-0.1.0-x86_64-pc-windows-msvc.zip` |
+| `aarch64-apple-darwin` | macOS 11+ on Apple silicon | `carvex-0.1.0-aarch64-apple-darwin.tar.gz` |
+| `x86_64-apple-darwin` | macOS 11+ on Intel | `carvex-0.1.0-x86_64-apple-darwin.tar.gz` |
+| Debian `amd64` | Debian/Ubuntu, no runtime dependencies | `carvex_0.1.0-1_amd64.deb` |
 
 The musl archives are the default for x86_64 Linux. They are fully static and
 do not depend on the host glibc. The gnu archive is linked against glibc 2.28
@@ -45,11 +45,11 @@ matching archive, verifies it against the release `SHA256SUMS`, checks
 `carvex --version`, and installs to `$HOME/.local/bin`.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.3.2/install.sh
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.1.0/install.sh
 less install.sh
-CARVEX_VERSION=0.3.2 bash install.sh
+CARVEX_VERSION=0.1.0 bash install.sh
 carvex --version
-# carvex 0.3.2
+# carvex 0.1.0
 ```
 
 Useful settings:
@@ -74,7 +74,7 @@ Set the archive name for the host, then download the archive and checksums from
 the release:
 
 ```bash
-version=0.3.2
+version=0.1.0
 target=x86_64-unknown-linux-musl   # or x86_64-unknown-linux-gnu
 archive="carvex-$version-$target.tar.gz"
 base="https://github.com/logosnexus/carvex/releases/download/v$version"
@@ -106,22 +106,22 @@ Extract and install:
 tar -xzf "$archive"
 sudo install -m 0755 carvex /usr/local/bin/carvex
 carvex --version
-# carvex 0.3.2
+# carvex 0.1.0
 ```
 
 ### Windows PowerShell
 
-Download `carvex-0.3.2-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the
+Download `carvex-0.1.0-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the
 release page, then compare the hash before extracting:
 
 ```powershell
-$archive = "carvex-0.3.2-x86_64-pc-windows-msvc.zip"
+$archive = "carvex-0.1.0-x86_64-pc-windows-msvc.zip"
 $expected = (Select-String -Path .\SHA256SUMS -Pattern "  $archive$").Line.Split()[0]
 $actual = (Get-FileHash .\$archive -Algorithm SHA256).Hash.ToLower()
 if ($actual -ne $expected) { throw "checksum mismatch" }
 Expand-Archive .\$archive -DestinationPath .\carvex
 .\carvex\carvex.exe --version
-# carvex 0.3.2
+# carvex 0.1.0
 ```
 
 To install for the current user:
@@ -142,7 +142,7 @@ and the source before running it.
 Download the `.deb` and `SHA256SUMS`, verify the checksum, then install:
 
 ```bash
-version=0.3.2
+version=0.1.0
 base="https://github.com/logosnexus/carvex/releases/download/v$version"
 deb="carvex_${version}-1_amd64.deb"
 curl -fsSLO "$base/$deb"
@@ -150,7 +150,7 @@ curl -fsSLO "$base/SHA256SUMS"
 grep "  $deb\$" SHA256SUMS | sha256sum -c -
 sudo apt install "./$deb"
 carvex --version
-# carvex 0.3.2
+# carvex 0.1.0
 ```
 
 The package installs `/usr/bin/carvex` plus the README and copyright under

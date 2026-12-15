@@ -98,7 +98,7 @@ The JSON report (schema 2, the default) is described by the published
 | `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |
 | `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. |
 
-`--report-schema 1` writes the legacy 0.1.0 shape and omits every schema-2
+`--report-schema 1` writes the older schema-1 shape and omits every schema-2
 field. Published fields are never renamed or retyped; new information is only
 added.
 

@@ -3,7 +3,7 @@
 #
 # Usage:
 #   ./install.sh
-#   CARVEX_VERSION=0.3.2 ./install.sh
+#   CARVEX_VERSION=0.1.0 ./install.sh
 #   CARVEX_LIBC=gnu ./install.sh          # Linux x86_64 only; glibc 2.28+
 #   CARVEX_INSTALL_DIR="$HOME/bin" ./install.sh
 #

@@ -42,6 +42,26 @@ figure was changed. The CI workflow was later fixed separately to replace the
 non-existent `rhysd/actionlint-action` reference with a pinned direct
 actionlint install.
 
+### Version reset and tag removal (2026-12-15)
+
+On 2026-12-15, at the repository owner's request, the version was reset to
+0.1.0 and the tags `protocol-v1`, `protocol-v1.1`, `v0.3.0` and `v0.3.1` were
+deleted from GitHub. No commit was rewritten: every commit named in this file
+is still in the history of `main`. The tag objects are recorded here so the
+freeze can still be checked against the commit dates:
+
+| Former tag | Tag object | Commit | Tagger date |
+|---|---|---|---|
+| `protocol-v1` | `c2b5cd265d63583382a24492d6578362497f254b` | `cbee72d26634be041e48f9256198c1ff344df82f` | 2026-11-19T09:34:51-05:00 |
+| `protocol-v1.1` | `f3efb130247049d7b9981d6d5a0bba1bf12b7099` | `32d1714338ef281916ab25d201c9e3687d467bbb` | 2026-11-19T09:43:26-05:00 |
+| `v0.3.0` | `271026578c532cfe4fb7e8600205558caa818c78` | `5480f1084f85cc91f68d94c76c703d1348a65b5e` | 2026-11-22T21:18:26-05:00 |
+| `v0.3.1` | `d44eb94caf9991396757bde8b563ee3b9ea34345` | `d5be769b93c5a9989cd53a69d7d662c10eb13996` | 2026-11-23T20:09:14-05:00 |
+
+Version numbers in this file, in `BENCHMARK_PROTOCOL.md`, `REPORT.md`,
+`PROGRESS.md`, `DECISIONS.md` and the archived harnesses (0.1.0 through 0.3.2)
+name builds from before the reset. They are kept as written because the
+digests in `bench/results/EVIDENCE.md` cover them.
+
 ## 2. Local gate
 
 Command: `scripts/gate.sh`

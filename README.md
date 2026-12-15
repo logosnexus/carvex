@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/logosnexus/carvex/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/logosnexus/carvex/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-3fb950.svg"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-3fb950.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <a href="https://www.rust-lang.org/"><img alt="MSRV: Rust 1.85" src="https://img.shields.io/badge/MSRV-1.85-orange.svg?logo=rust"></a>
   <a href="docs/INSTALL.md"><img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg"></a>
@@ -76,19 +76,19 @@ listed in `SHA256SUMS` and carries a GitHub build attestation.
 **Linux and macOS** (installer verifies the checksum before installing):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.3.2/install.sh
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.1.0/install.sh
 less install.sh                     # read it first
-CARVEX_VERSION=0.3.2 bash install.sh
+CARVEX_VERSION=0.1.0 bash install.sh
 carvex --version
 ```
 
 **Debian and Ubuntu:**
 
 ```bash
-sudo apt install ./carvex_0.3.2-1_amd64.deb
+sudo apt install ./carvex_0.1.0-1_amd64.deb
 ```
 
-**Windows:** download `carvex-0.3.2-x86_64-pc-windows-msvc.zip` from the
+**Windows:** download `carvex-0.1.0-x86_64-pc-windows-msvc.zip` from the
 [release page](https://github.com/logosnexus/carvex/releases), check it against
 `SHA256SUMS`, and run `carvex.exe` from the extracted folder.
 

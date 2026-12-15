@@ -29,9 +29,9 @@ to reproduce every number. The frozen protocol is in
 | Tools | CarveX, Foremost 1.5.7, Scalpel 1.60, PhotoRec 7.2 |
 | CarveX settings | `--min-score 50`, no `--repair`; `unallocated` and `raw` runs. The other tools scan the whole image. |
 | Repetitions | 3 per configuration; times are medians on a 4-CPU machine with a warm cache |
-| Version | Measured with CarveX 0.1.0; the results are frozen (decision D-16) |
+| Version | Measured with the November 2026 build numbered 0.1.0, before the version reset; the results are frozen (decision D-16) |
 
-The 0.2.0 carving behaviour was verified byte for byte against the published
+The carving behaviour of the later 0.2.0 build was verified byte for byte against the published
 ground truth on all four images (100 of 100 files matching SHA-256); later
 changes are tracked in the [changelog](../CHANGELOG.md) and the
 [validation evidence](VALIDATION.md).
@@ -127,7 +127,7 @@ random and embedded-header gaps.
 
 CarveX was run on image **RM#2** of the NIST CFReDS *Data Leakage Case*, a
 3.73 GiB dd image holding one quick-formatted 1 GiB FAT32 partition
-(2026-11-17, CarveX 0.1.0):
+(2026-11-17, the pre-reset 0.1.0 build):
 
 - The archive and image matched the SHA-1 and MD5 values published by NIST.
 - The `unallocated` scan of 1 020 MiB took 1.6 s and wrote 318 files (113 JPEG,

@@ -5,7 +5,7 @@ images and devices, scanning only unallocated space on FAT, exFAT and NTFS,
 and records the evidence for every file it writes. This page is the map of the
 documentation.
 
-> **Version:** 0.3.2 · **Source:** <https://github.com/logosnexus/carvex> ·
+> **Version:** 0.1.0 · **Source:** <https://github.com/logosnexus/carvex> ·
 > **Audience:** forensic examiners, incident responders, researchers and
 > engineers who recover or validate files from disk images.
 
@@ -85,6 +85,11 @@ Some documents are **frozen evidence**: their published figures are not edited
 when the tool changes, and newer results are added as dated sections. The
 [technical report](REPORT.md), [benchmark protocol](BENCHMARK_PROTOCOL.md) and
 [validation evidence](VALIDATION.md) state their own version and date.
+CarveX was reset to version 0.1.0 on 2026-12-15, so version numbers in those
+records (0.1.0 through 0.3.2) and the former `protocol-v1` tags name builds
+from before the reset; the
+[validation evidence](VALIDATION.md#version-reset-and-tag-removal-2026-12-15)
+lists the commits behind them.
 
 ## Images in the documentation
 

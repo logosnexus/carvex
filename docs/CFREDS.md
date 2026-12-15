@@ -213,6 +213,9 @@ for manual checks. For PDFs, `pypdf` can check the page count.
 
 ## 5. Trial run results
 
+> **Version note:** CarveX was reset to version 0.1.0 on 2026-12-15. The
+> "0.1.0" and "0.2.0" below are the November 2026 builds from before the reset.
+
 This section records results from the development environment. The figures are
 indicative only because the CFReDS dataset **does not include per-file ground
 truth** for CarveX's carving task; precision/recall cannot be computed
