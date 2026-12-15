@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.invalid/lazare/report-v2.schema.json",
+  "$id": "https://raw.githubusercontent.com/logosnexus/lazare/main/docs/report.schema.json",
   "title": "Lazare scan report",
-  "description": "Schema 2 (Lazare 0.2.0 plus additive H-16/H-21/H-22/H-25/H-26/H-27/H-28/H-29/H-04 fields). Schema 1 is the legacy shape produced by --report-schema 1: it omits schema_version, tool_info, input, argv, options, case_id, examiner, started_at, warnings, volumes, regions, unreadable_regions and interrupted, and removes the validation/validity/checks/allocated-source/sha256_original/alternatives and repair fields from files.",
+  "description": "Schema 2 (Lazare 0.1.0 plus additive H-16/H-21/H-22/H-25/H-26/H-27/H-28/H-29/H-04 fields). Schema 1 is the legacy shape produced by --report-schema 1: it omits schema_version, tool_info, input, argv, options, case_id, examiner, started_at, warnings, volumes, regions, unreadable_regions and interrupted, and removes the validation/validity/checks/allocated-source/sha256_original/alternatives and repair fields from files.",
   "type": "object",
   "required": [
     "schema_version",
