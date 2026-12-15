@@ -78,7 +78,7 @@ python3 bench/render_docs.py --check --lazare target/release/lazare
 - Use **absolute URLs** for external specifications, tools and datasets.
 - Link to a heading anchor when the reader needs a specific section, and verify
   that the anchor exists after renaming a heading.
-- Keep the canonical source link (<https://github.com/logosnexus/carvex>) in
+- Keep the canonical source link (<https://github.com/logosnexus/lazare>) in
   pages that describe installation or provenance.
 
 ## Safety and legal wording

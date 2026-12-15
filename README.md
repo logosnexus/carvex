@@ -1,12 +1,12 @@
 <p align="center">
-  <a href="https://github.com/logosnexus/carvex">
+  <a href="https://github.com/logosnexus/lazare">
     <img src="docs/assets/lazare-banner.svg" width="100%"
          alt="Lazare: filesystem-aware file carving and deleted-file recovery for digital forensics. Recovers JPEG, PNG, PDF, DOCX, XLSX and SQLite from FAT, exFAT, NTFS, E01, VHD and VMDK images.">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/logosnexus/carvex/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/logosnexus/carvex/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/logosnexus/lazare/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/logosnexus/lazare/actions/workflows/ci.yml/badge.svg"></a>
   <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-3fb950.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <a href="https://www.rust-lang.org/"><img alt="MSRV: Rust 1.85" src="https://img.shields.io/badge/MSRV-1.85-orange.svg?logo=rust"></a>
@@ -77,7 +77,7 @@ listed in `SHA256SUMS` and carries a GitHub build attestation.
 **Linux and macOS** (installer verifies the checksum before installing):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.1.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/lazare/v0.1.0/install.sh
 less install.sh                     # read it first
 LAZARE_VERSION=0.1.0 bash install.sh
 lazare --version
@@ -90,13 +90,13 @@ sudo apt install ./lazare_0.1.0-1_amd64.deb
 ```
 
 **Windows:** download `lazare-0.1.0-x86_64-pc-windows-msvc.zip` from the
-[release page](https://github.com/logosnexus/carvex/releases), check it against
+[release page](https://github.com/logosnexus/lazare/releases), check it against
 `SHA256SUMS`, and run `lazare.exe` from the extracted folder.
 
 **From source** (Rust 1.85 or newer):
 
 ```bash
-git clone https://github.com/logosnexus/carvex.git
+git clone https://github.com/logosnexus/lazare.git
 cd lazare
 cargo build --release --locked
 ./target/release/lazare --version

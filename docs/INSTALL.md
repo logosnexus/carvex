@@ -3,7 +3,7 @@
 This page installs Lazare 0.1.0 from the GitHub release assets, verifies the
 download, and builds from source when a prebuilt archive is not suitable.
 
-> **Canonical source:** <https://github.com/logosnexus/carvex>
+> **Canonical source:** <https://github.com/logosnexus/lazare>
 >
 > **Release:** 0.1.0
 >
@@ -45,7 +45,7 @@ matching archive, verifies it against the release `SHA256SUMS`, checks
 `lazare --version`, and installs to `$HOME/.local/bin`.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/logosnexus/carvex/v0.1.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/logosnexus/lazare/v0.1.0/install.sh
 less install.sh
 LAZARE_VERSION=0.1.0 bash install.sh
 lazare --version
@@ -77,7 +77,7 @@ the release:
 version=0.1.0
 target=x86_64-unknown-linux-musl   # or x86_64-unknown-linux-gnu
 archive="lazare-$version-$target.tar.gz"
-base="https://github.com/logosnexus/carvex/releases/download/v$version"
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
 curl -fsSLO "$base/$archive"
 curl -fsSLO "$base/SHA256SUMS"
 ```
@@ -97,7 +97,7 @@ grep "  $archive\$" SHA256SUMS | shasum -a 256 -c -
 Optionally verify the build provenance with an authenticated GitHub CLI:
 
 ```bash
-gh attestation verify "$archive" --repo logosnexus/carvex
+gh attestation verify "$archive" --repo logosnexus/lazare
 ```
 
 Extract and install:
@@ -143,7 +143,7 @@ Download the `.deb` and `SHA256SUMS`, verify the checksum, then install:
 
 ```bash
 version=0.1.0
-base="https://github.com/logosnexus/carvex/releases/download/v$version"
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
 deb="lazare_${version}-1_amd64.deb"
 curl -fsSLO "$base/$deb"
 curl -fsSLO "$base/SHA256SUMS"
@@ -190,7 +190,7 @@ Lazare requires Rust 1.85 or newer (MSRV). The repository's
 `rust-toolchain.toml` pins Rust 1.100.0 for reproducible build, test and lint.
 
 ```bash
-git clone https://github.com/logosnexus/carvex.git
+git clone https://github.com/logosnexus/lazare.git
 cd lazare
 cargo build --release --locked
 ./target/release/lazare --version

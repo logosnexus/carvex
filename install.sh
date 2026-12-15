@@ -11,7 +11,7 @@
 # binary is installed. Windows users should download the .zip release archive.
 set -euo pipefail
 
-REPO="${LAZARE_REPO:-logosnexus/carvex}"
+REPO="${LAZARE_REPO:-logosnexus/lazare}"
 VERSION="${LAZARE_VERSION:-}"
 INSTALL_DIR="${LAZARE_INSTALL_DIR:-$HOME/.local/bin}"
 VERIFY_ATTESTATION="${LAZARE_VERIFY_ATTESTATION:-0}"

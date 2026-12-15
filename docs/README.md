@@ -5,7 +5,7 @@ images and devices, scanning only unallocated space on FAT, exFAT and NTFS,
 and records the evidence for every file it writes. This page is the map of the
 documentation.
 
-> **Version:** 0.1.0 · **Source:** <https://github.com/logosnexus/carvex> ·
+> **Version:** 0.1.0 · **Source:** <https://github.com/logosnexus/lazare> ·
 > **Audience:** forensic examiners, incident responders, researchers and
 > engineers who recover or validate files from disk images.
 

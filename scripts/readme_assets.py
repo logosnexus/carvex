@@ -247,7 +247,7 @@ def banner_body(g: Glyphs, w: int, h: int, social: bool = False) -> str:
     for label in ["FAT12/16/32", "exFAT", "NTFS", "E01 · VHD · VMDK"]:
         cx = chip(label, BLUE, cx)
     if social:
-        body.append(g.text("github.com/logosnexus/carvex", left, h - 52, INTER_MD, 22, MUTED))
+        body.append(g.text("github.com/logosnexus/lazare", left, h - 52, INTER_MD, 22, MUTED))
     return defs_extra, "".join(body)
 
 

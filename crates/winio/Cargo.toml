@@ -6,7 +6,7 @@ rust-version = "1.85"
 authors = ["Lazare Project"]
 description = "Windows disk and volume geometry queries for lazare (the only unsafe code in the project)"
 license = "MIT"
-repository = "https://github.com/logosnexus/carvex"
+repository = "https://github.com/logosnexus/lazare"
 publish = false
 
 [target.'cfg(windows)'.dependencies]
