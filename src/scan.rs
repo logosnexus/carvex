@@ -807,35 +807,39 @@ pub fn partial_report(
     }
 }
 
+/// H-39, D-143, D-144: fragment recovery defaults and B-06 windows.
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-#[path = "scan/tests/h39.rs"]
-mod h39_tests;
+#[path = "scan/tests/fragments.rs"]
+mod fragments_tests;
 
+/// H-38: single-pass header discovery, interrupts and cleanup.
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-#[path = "scan/tests/h38.rs"]
-mod h38_tests;
+#[path = "scan/tests/single_pass.rs"]
+mod single_pass_tests;
 
+/// H-42: unreadable regions, warnings and the memory budget.
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-#[path = "scan/tests/h42.rs"]
-mod h42_tests;
+#[path = "scan/tests/budget.rs"]
+mod budget_tests;
 
+/// H-50: the zero-page header walk.
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
-#[path = "scan/tests/h50.rs"]
-mod h50_tests;
+#[path = "scan/tests/header_walk.rs"]
+mod header_walk_tests;
 
 /// D-121: the output-directory warning follows any group or world write bit
 /// again, and a directory the run creates is never wider than `0o755`.
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
-#[path = "scan/tests/d121.rs"]
-mod d121_tests;
+#[path = "scan/tests/output_dir_mode.rs"]
+mod output_dir_mode_tests;
 
 /// D-127: B-06 looks past a PDF carve for another footer.
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-#[path = "scan/tests/d127.rs"]
-mod d127_tests;
+#[path = "scan/tests/pdf_footer_reach.rs"]
+mod pdf_footer_reach_tests;
