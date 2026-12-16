@@ -38,7 +38,7 @@ dd if=/dev/zero of="$TMP/empty.img" bs=4096 count=1 status=none
 
 # D-144 (LZ-14): the commit embedded in a binary, read without running it.
 # The binary stores it as the marker string `lazare-build-commit=<commit>`
-# (src/scan.rs, build_commit); a binary built before D-144 has no marker.
+# (src/scan/model.rs, build_commit); a binary built before D-144 has no marker.
 embedded_commit() {
   grep -aoE 'lazare-build-commit=[0-9a-z]+' "$1" | sed 's/^lazare-build-commit=//' | sort -u
 }

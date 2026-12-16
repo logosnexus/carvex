@@ -1,0 +1,918 @@
+//! B-06 fragment recovery: joining a head fragment to a later tail
+//! (`--fragment-recovery`), plus its fuzz entry points.
+
+use super::*;
+
+mod gap;
+mod head;
+mod joins;
+
+pub(in crate::scan) use gap::*;
+pub(in crate::scan) use head::*;
+pub(in crate::scan) use joins::*;
+
+/// Hidden fuzz entry point for one B-06 join attempt. It derives bounded
+/// candidate offsets from the fuzz bytes and calls the production join path
+/// directly; unlike the scan pipeline it deliberately does not catch panics so
+/// libFuzzer can report parser defects.
+#[doc(hidden)]
+pub fn fuzz_fragment_join(data: &[u8]) {
+    use crate::image::fuzz_support::{bounded_u64, fragment_fuzz, MemSource};
+
+    let data = fragment_fuzz(data);
+    let source = MemSource::new(data.clone());
+    let len = source.len();
+    if len == 0 {
+        return;
+    }
+    let opts = ScanOptions {
+        types: FileType::all().to_vec(),
+        fragment_recovery: true,
+        max_size: data.len() as u64,
+        max_work_per_candidate: 1024 * 1024,
+        max_memory: 16 * 1024 * 1024,
+        ..ScanOptions::default()
+    };
+    let budget = Arc::new(MemoryBudget::new(opts.max_memory));
+
+    for (type_index, &kind) in FileType::all().iter().enumerate() {
+        let candidate = Candidate {
+            offset: 0,
+            extent_end: len,
+            extent_id: type_index,
+            kind,
+        };
+        for attempt in 0..4usize {
+            let base = 64 + (type_index * 4 + attempt) * 32;
+            let cut = bounded_u64(fuzz_u64_at(&data, base), 1, len);
+            let tail_start = bounded_u64(fuzz_u64_at(&data, base + 8), cut, len);
+            let footer_end = bounded_u64(fuzz_u64_at(&data, base + 16), tail_start, len);
+            let gap_clusters = fuzz_u64_at(&data, base + 24) % (DEFAULT_MAX_GAP_CLUSTERS + 1);
+            let join = FragmentJoin {
+                cut,
+                tail_start,
+                footer_end,
+                gap_clusters,
+                gap_matches: 0,
+                png_oracle: (fuzz_u64_at(&data, base + 28) & 1) == 1,
+            };
+            let _ = try_fragment_join(&source, &candidate, &join, &opts, &budget, None);
+        }
+    }
+}
+
+/// Hidden fuzz entry point for the H-30 PNG CRC oracle helpers.
+#[doc(hidden)]
+pub fn fuzz_png_crc_oracle(data: &[u8]) {
+    use crate::image::fuzz_support::fragment_fuzz;
+
+    let data = fragment_fuzz(data);
+    let Some(gap) = png_first_crc_gap(&data, data.len()) else {
+        let _ = png_chunk_header_plausible(&data);
+        return;
+    };
+    match gap {
+        PngCrcGap::Broken {
+            ctype,
+            data_start,
+            chunk_len,
+            stored_crc,
+            ..
+        } => {
+            let end = data_start.saturating_add(chunk_len).min(data.len());
+            let prefix = data.get(data_start..end).unwrap_or(&[]);
+            let stored = stored_crc.unwrap_or_else(|| fuzz_u64_at(&data, 0) as u32);
+            let _ = png_split_chunk_crc_ok(&ctype, prefix, &[], stored);
+            let _ = png_split_chunk_crc_ok(&ctype, &[], prefix, stored);
+        }
+        PngCrcGap::Boundary { last_chunk_end } => {
+            let _ = png_chunk_header_plausible(data.get(last_chunk_end..).unwrap_or(&[]));
+        }
+    }
+}
+
+fn fuzz_u64_at(data: &[u8], offset: usize) -> u64 {
+    let mut bytes = [0u8; 8];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = data.get(offset + i).copied().unwrap_or(0);
+    }
+    u64::from_le_bytes(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// B-06: bounded bifragment gap carving
+//
+// A stitch is attempted only between two volume-cluster-aligned fragments.
+// The head comes from a normal header candidate; the tail starts at a later
+// cluster boundary and ends at a format footer.  Every structurally complete
+// join must pass the deep validator before it is accepted, so a stitched file
+// can never be reported as verified on structural evidence alone.
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FragmentJoin {
+    /// Exclusive end of the head fragment (a cluster boundary).
+    pub(super) cut: u64,
+    /// Start of the tail fragment (a cluster boundary).
+    pub(super) tail_start: u64,
+    /// Exclusive end of the footer bytes.
+    pub(super) footer_end: u64,
+    /// Number of clusters skipped between the two fragments.
+    pub(super) gap_clusters: u64,
+    /// How many skipped clusters look like filler or another file's header.
+    pub(super) gap_matches: u64,
+    /// H-30: this gap was found by the PNG chunk-CRC/chunk-header oracle and
+    /// must be tried before the weaker filler/header-only candidates.
+    pub(super) png_oracle: bool,
+}
+
+impl FragmentJoin {
+    /// Clusters between the fragments with no simple filler/header signal.
+    /// Lower is better: a real split leaves filler, not ordinary file bytes.
+    fn unexplained_gap(&self) -> u64 {
+        self.gap_clusters.saturating_sub(self.gap_matches)
+    }
+}
+
+pub(super) struct JoinAttempt {
+    pub(super) data: Option<CarvedData>,
+    pub(super) deep_checked: bool,
+    pub(super) skipped_budget: Option<(u64, u64)>,
+    pub(super) work_limit: Option<WorkLimit>,
+}
+
+const MAX_FRAG_ALTERNATIVES: u64 = 16;
+const MAX_JOIN_ATTEMPTS_PER_HEAD: usize = 32;
+
+struct FragmentHeadClassification {
+    required: HashMap<(u64, FileType), bool>,
+    force: HashMap<(u64, FileType), bool>,
+    contiguous_hashes: HashMap<(u64, FileType), String>,
+    /// H-30: PNG heads whose already-read bytes contain a chunk-CRC oracle gap.
+    png_crc_heads: HashSet<(u64, FileType)>,
+}
+
+fn classify_fragment_heads(
+    source: &dyn ImageSource,
+    candidates: &[Candidate],
+    kept: &[CarvedData],
+    volumes: &[FsInfo],
+    opts: &ScanOptions,
+    stop: &Stop,
+) -> FragmentHeadClassification {
+    let mut required: HashMap<(u64, FileType), bool> = candidates
+        .iter()
+        .map(|cand| ((cand.offset, cand.kind), true))
+        .collect();
+    // A suspicious contiguous carve is still a B-06 head even if the legacy
+    // deep validator labels it `verified`: an interleaved splice can contain a
+    // valid selected revision and a valid startxref while its bytes are wrong.
+    let mut force: HashMap<(u64, FileType), bool> = candidates
+        .iter()
+        .map(|cand| ((cand.offset, cand.kind), true))
+        .collect();
+    for file in kept {
+        let key = (file.candidate.offset, file.candidate.kind);
+        let cluster_size =
+            volume_at(volumes, file.candidate.offset).map_or(0, |fs| fs.cluster_size);
+        let (needs_probe, forced) = if !file.fragments.is_empty()
+            || file.repaired
+            || !file.candidate.kind.supports_fragment_join()
+        {
+            (false, false)
+        } else if file.analysis.status(file.repaired) != Status::Complete {
+            (true, true)
+        } else {
+            let suspicious = contiguous_range_has_gap(
+                source,
+                cluster_size,
+                file.candidate.offset,
+                file.output_len,
+                stop,
+            ) || (file.candidate.kind == FileType::Pdf
+                && (contiguous_range_has_multiple_footers(
+                    source,
+                    file.candidate.kind,
+                    file.candidate.offset,
+                    file.output_len,
+                    stop,
+                ) || footer_follows_carve(
+                    source,
+                    &file.candidate,
+                    file.candidate.offset.saturating_add(file.output_len),
+                    stop,
+                )));
+            (suspicious, suspicious)
+        };
+        required.insert(key, needs_probe);
+        force.insert(key, forced);
+    }
+    // Reuse the digest already computed by the carve stage for unchanged
+    // contiguous outputs. Duplicate copies then need no second read, hash or
+    // decode, which keeps an ordinary image cheap while still deep-validating
+    // every distinct head.
+    let contiguous_hashes: HashMap<(u64, FileType), String> = kept
+        .iter()
+        .filter(|file| {
+            !file.repaired
+                && file.fragments.is_empty()
+                && matches!(
+                    file.payload,
+                    PayloadSpec::Range { offset, len }
+                        if offset == file.candidate.offset && len == file.output_len
+                )
+        })
+        .map(|file| {
+            (
+                (file.candidate.offset, file.candidate.kind),
+                file.sha256.clone(),
+            )
+        })
+        .collect();
+    let png_crc_heads = if opts.fragment_recovery {
+        candidates
+            .iter()
+            .filter(|cand| png_head_needs_crc_join(source, cand, opts))
+            .map(|cand| (cand.offset, cand.kind))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    FragmentHeadClassification {
+        required,
+        force,
+        contiguous_hashes,
+        png_crc_heads,
+    }
+}
+
+pub(super) struct FragmentScanState {
+    started: Instant,
+    panicked: HashSet<(u64, FileType)>,
+    successes: Vec<CarvedData>,
+    successful_keys: HashSet<(u64, FileType)>,
+    pub(super) seen_hashes: HashSet<String>,
+    pub(super) work_units: usize,
+    candidate_limit: bool,
+    time_limit: bool,
+    pub(super) work_limits: Vec<WorkLimit>,
+    validated_heads: HashMap<String, bool>,
+}
+
+impl FragmentScanState {
+    fn new(
+        started: Instant,
+        kept: &[CarvedData],
+        opts: &ScanOptions,
+        internal_errors: &[InternalError],
+    ) -> Self {
+        // A candidate that already panicked in the carve stage is not probed a
+        // second time; the single contained panic is enough evidence for the run.
+        let panicked = internal_errors
+            .iter()
+            .map(|error| (error.offset, error.file_type))
+            .collect();
+        let seen_hashes = if opts.dedupe_hashes {
+            kept.iter().map(|f| f.sha256.clone()).collect()
+        } else {
+            HashSet::new()
+        };
+        Self {
+            started,
+            panicked,
+            successes: Vec::new(),
+            successful_keys: HashSet::new(),
+            seen_hashes,
+            work_units: 0,
+            candidate_limit: false,
+            time_limit: false,
+            work_limits: Vec::new(),
+            validated_heads: HashMap::new(),
+        }
+    }
+
+    pub(super) fn work_budget(&self, opts: &ScanOptions) -> usize {
+        // H-29: work units are authoritative. One head probe and one join
+        // attempt each consume one unit of `--max-frag-candidates`. Wall-clock
+        // time is only a safety net and is reported as nondeterministic.
+        opts.max_frag_candidates
+    }
+
+    pub(super) fn work_exhausted(&mut self, budget: usize) -> bool {
+        if self.work_units >= budget {
+            self.candidate_limit = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn time_exhausted(&mut self, opts: &ScanOptions) -> bool {
+        if self.started.elapsed() >= opts.frag_time_limit {
+            self.time_limit = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// H-39: absolute deadline for the fragment stage. Inner loops consult it
+    /// so one head cannot overshoot the wall-clock safety net.
+    fn deadline(&self, opts: &ScanOptions) -> Instant {
+        self.started + opts.frag_time_limit
+    }
+}
+
+/// Shared inputs for the first B-06 pass. Mutable outputs stay explicit at
+/// the call site so work-budget and warning provenance remain auditable.
+#[derive(Clone, Copy)]
+struct FragmentProbeCtx<'a> {
+    source: &'a dyn ImageSource,
+    candidates: &'a [Candidate],
+    volumes: &'a [FsInfo],
+    opts: &'a ScanOptions,
+    budget: &'a Arc<MemoryBudget>,
+    stop: &'a Stop,
+    classification: &'a FragmentHeadClassification,
+}
+
+fn probe_fragment_heads<'a>(
+    ctx: &FragmentProbeCtx<'a>,
+    state: &mut FragmentScanState,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<Vec<(&'a Candidate, &'a FsInfo)>> {
+    let FragmentProbeCtx {
+        source,
+        candidates,
+        volumes,
+        opts,
+        budget,
+        stop,
+        classification,
+    } = *ctx;
+    let mut heads = Vec::new();
+    let work_budget = state.work_budget(opts);
+    // Pass one: classify heads. Footer scanning is deliberately deferred until
+    // at least one candidate fails deep validation, so an ordinary image never
+    // pays for the fragment footer index.
+    for cand in candidates {
+        if stop.check() {
+            break;
+        }
+        if state.work_exhausted(work_budget) {
+            break;
+        }
+        if state.time_exhausted(opts) {
+            break;
+        }
+        if state.panicked.contains(&(cand.offset, cand.kind)) {
+            continue;
+        }
+        if !cand.kind.supports_fragment_join() {
+            continue;
+        }
+        let Some(fs) = volume_at(volumes, cand.offset) else {
+            continue;
+        };
+        if !is_cluster_boundary(cand.offset, fs) {
+            continue;
+        }
+        let key = (cand.offset, cand.kind);
+        if !classification.required.get(&key).copied().unwrap_or(true)
+            && !classification.png_crc_heads.contains(&key)
+        {
+            continue;
+        }
+        let known_hash = classification.contiguous_hashes.get(&key);
+        let cached_probe = known_hash
+            .and_then(|hash| state.validated_heads.get(hash))
+            .copied()
+            .map(|deep_valid| HeadProbe {
+                deep_valid,
+                skipped_budget: None,
+                work_limit: None,
+            });
+        if cached_probe.is_none() {
+            state.work_units += 1;
+        }
+        let probe = match cached_probe {
+            Some(probe) => probe,
+            None => match catch_unwind(AssertUnwindSafe(|| {
+                deep_validate_head(
+                    source,
+                    cand,
+                    opts,
+                    budget,
+                    stop,
+                    &mut state.validated_heads,
+                    known_hash.map(String::as_str),
+                )
+            })) {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => {
+                    if opts.verbose {
+                        crate::ui::negative(format_args!(
+                            "B-06 head at {} failed: {e}",
+                            cand.offset
+                        ));
+                    }
+                    if e.to_string().contains("--max-memory") {
+                        return Err(e);
+                    }
+                    continue;
+                }
+                Err(payload) => {
+                    internal_errors.push(InternalError {
+                        offset: cand.offset,
+                        file_type: cand.kind,
+                        message: panic_message(payload.as_ref()),
+                    });
+                    continue;
+                }
+            },
+        };
+        if let Some((offset, needed)) = probe.skipped_budget {
+            warnings.push(Warning::new(
+                "CANDIDATE_SKIPPED_BUDGET",
+                format!(
+                    "B-06 head at byte {} needs {} which exceeds --max-memory {}",
+                    offset,
+                    human_size(needed),
+                    human_size(budget.limit())
+                ),
+            ));
+        }
+        if let Some(limit) = probe.work_limit {
+            state.work_limits.push(limit);
+        }
+        if probe.skipped_budget.is_some()
+            || probe.work_limit.is_some()
+            || (probe.deep_valid
+                && !classification.force.get(&key).copied().unwrap_or(false)
+                && !classification.png_crc_heads.contains(&key))
+        {
+            // A clean contiguous copy that deep-validates is not a fragmented
+            // head; a budget-limited probe cannot safely be classified either
+            // way. A suspicious splice remains a head even when deep validation
+            // accepts its selected revision.
+            continue;
+        }
+        heads.push((cand, fs));
+    }
+    Ok(heads)
+}
+
+fn scan_fragment_footers(
+    source: &dyn ImageSource,
+    extents: &[Extent],
+    heads: &[(&Candidate, &FsInfo)],
+    opts: &ScanOptions,
+    budget: &MemoryBudget,
+    state: &FragmentScanState,
+    warnings: &mut Vec<Warning>,
+) -> (HashMap<FileType, Vec<u64>>, bool) {
+    let mut found: HashMap<FileType, Vec<u64>> =
+        opts.types.iter().map(|&kind| (kind, Vec::new())).collect();
+    let mut footer_failed = false;
+    // H-39: bound the footer scan to the union of the heads' usable windows.
+    // A footer farther than `head + 2*max_size + max_gap*cluster` can never be
+    // joined to any head (see `has_plausible_footer`), so limiting the scan
+    // there preserves exactly the usable footer set.
+    let scan_end = heads
+        .iter()
+        .filter_map(|(cand, fs)| {
+            if fs.cluster_size == 0 {
+                return None;
+            }
+            Some(
+                cand.offset
+                    .saturating_add(opts.max_size.saturating_mul(2))
+                    .saturating_add(opts.max_gap.saturating_mul(fs.cluster_size))
+                    .saturating_add(64),
+            )
+        })
+        .max()
+        .unwrap_or(0);
+    if !heads.is_empty() && !state.time_limit {
+        match find_footers(source, extents, &opts.types, opts, budget, scan_end) {
+            Ok(footers) => found = footers,
+            Err(e) => {
+                warnings.push(Warning::new(
+                    "FRAGMENT_FOOTER_SCAN_FAILED",
+                    format!("fragment footer scan failed: {e}"),
+                ));
+                footer_failed = true;
+            }
+        }
+    }
+    (found, footer_failed)
+}
+
+/// Shared inputs for one head's bounded B-06 join attempts. Mutable outputs
+/// remain explicit so the attempt, warning and panic order is unchanged.
+#[derive(Clone, Copy)]
+pub(super) struct FragmentJoinCtx<'a> {
+    pub(super) source: &'a dyn ImageSource,
+    pub(super) cand: &'a Candidate,
+    pub(super) fs: &'a FsInfo,
+    found: &'a HashMap<FileType, Vec<u64>>,
+    pub(super) extents: &'a [Extent],
+    pub(super) opts: &'a ScanOptions,
+    pub(super) budget: &'a Arc<MemoryBudget>,
+    pub(super) stop: &'a Stop,
+    /// H-39: fragment-stage wall-clock safety net shared by the inner loops.
+    pub(super) frag_deadline: Instant,
+    /// H-39: shared gap flags for all heads in the same volume extent.
+    gap_flags: &'a RefCell<GapFlagCache>,
+}
+
+#[derive(Default)]
+struct JoinAttemptState {
+    work_budget: usize,
+    checks: u64,
+    alternatives: u64,
+    head_attempts: usize,
+    first_success: Option<CarvedData>,
+    oracle_results: Vec<(FragmentJoin, JoinAlternative)>,
+    oracle_hashes: HashSet<(u64, u64, String)>,
+}
+
+impl JoinAttemptState {
+    fn new(work_budget: usize) -> Self {
+        Self {
+            work_budget,
+            ..Self::default()
+        }
+    }
+
+    fn limit_reached(&self, ctx: &FragmentJoinCtx<'_>, state: &mut FragmentScanState) -> bool {
+        ctx.stop.check()
+            || state.work_exhausted(self.work_budget)
+            || self.head_attempts >= MAX_JOIN_ATTEMPTS_PER_HEAD
+            || state.time_exhausted(ctx.opts)
+    }
+
+    fn done(&self) -> bool {
+        self.alternatives >= MAX_FRAG_ALTERNATIVES
+            || self.head_attempts >= MAX_JOIN_ATTEMPTS_PER_HEAD
+    }
+}
+
+fn run_join_attempt(
+    ctx: &FragmentJoinCtx<'_>,
+    state: &mut FragmentScanState,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+    join: &FragmentJoin,
+    attempt: &mut JoinAttemptState,
+) -> Result<()> {
+    let FragmentJoinCtx {
+        source,
+        cand,
+        opts,
+        budget,
+        stop,
+        ..
+    } = *ctx;
+    state.work_units += 1;
+    attempt.head_attempts += 1;
+    let outcome = match catch_unwind(AssertUnwindSafe(|| {
+        try_fragment_join(source, cand, join, opts, budget, Some(stop))
+    })) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            if opts.verbose {
+                crate::ui::negative(format_args!("B-06 join at {} failed: {e}", cand.offset));
+            }
+            if e.to_string().contains("--max-memory") {
+                return Err(e);
+            }
+            return Ok(());
+        }
+        Err(payload) => {
+            internal_errors.push(InternalError {
+                offset: cand.offset,
+                file_type: cand.kind,
+                message: panic_message(payload.as_ref()),
+            });
+            return Ok(());
+        }
+    };
+    if outcome.deep_checked {
+        attempt.checks += 1;
+    }
+    if let Some(limit) = outcome.work_limit {
+        state.work_limits.push(limit);
+    }
+    if let Some((offset, needed)) = outcome.skipped_budget {
+        warnings.push(Warning::new(
+            "CANDIDATE_SKIPPED_BUDGET",
+            format!(
+                "B-06 candidate at byte {} needs {} which exceeds --max-memory {}",
+                offset,
+                human_size(needed),
+                human_size(budget.limit())
+            ),
+        ));
+    }
+    let Some(mut data) = outcome.data else {
+        return Ok(());
+    };
+    attempt.alternatives = attempt.alternatives.saturating_add(1);
+    if join.png_oracle && data.validity == Validity::Verified {
+        // Record the geometry keyed by the generated bytes, not by the
+        // cluster gap alone: a different cut and gap can produce the same
+        // output and must not count as a second solution.
+        let key = (join.cut, join.gap_clusters, data.sha256.clone());
+        if attempt.oracle_hashes.insert(key)
+            && attempt.oracle_results.len() < MAX_FRAG_ALTERNATIVES as usize
+        {
+            attempt.oracle_results.push((
+                *join,
+                JoinAlternative {
+                    cut: join.cut,
+                    tail_start: join.tail_start,
+                    gap_clusters: join.gap_clusters,
+                    sha256: data.sha256.clone(),
+                    validity: data.validity,
+                },
+            ));
+        }
+    }
+    if !state.seen_hashes.insert(data.sha256.clone()) {
+        return Ok(());
+    }
+    data.checks = Some(attempt.checks);
+    data.alternatives = Some(attempt.alternatives);
+    if attempt.first_success.is_none() {
+        attempt.first_success = Some(data);
+    }
+    Ok(())
+}
+
+fn attempt_head_joins(
+    ctx: &FragmentJoinCtx<'_>,
+    state: &mut FragmentScanState,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<Option<CarvedData>> {
+    let FragmentJoinCtx {
+        source,
+        cand,
+        fs,
+        found,
+        extents,
+        opts,
+        budget,
+        stop,
+        frag_deadline,
+        gap_flags,
+    } = *ctx;
+    let Some(footer_hits) = found.get(&cand.kind) else {
+        return Ok(None);
+    };
+    if !has_plausible_footer(cand, fs, footer_hits, opts) {
+        return Ok(None);
+    }
+    let joins = candidate_joins(
+        &CandidateJoinsCtx {
+            source,
+            cand,
+            fs,
+            extents,
+            opts,
+            budget: budget.as_ref(),
+            stop,
+            frag_deadline,
+            gap_flags,
+        },
+        footer_hits,
+    );
+    // H-30: a PNG CRC hit is only an oracle, not proof. Keep every distinct
+    // deep-validated `(cut, gap)` solution so two good-looking joins cannot be
+    // collapsed into a silent first-success `verified` result.
+    let oracle_joins = joins.iter().filter(|join| join.png_oracle).count();
+    let mut attempt = JoinAttemptState::new(state.work_budget(opts));
+    for join in joins {
+        if attempt.limit_reached(ctx, state) {
+            break;
+        }
+        run_join_attempt(ctx, state, warnings, internal_errors, &join, &mut attempt)?;
+        if attempt.done() {
+            break;
+        }
+    }
+    if oracle_joins > 0 {
+        return Ok(finish_oracle_join(
+            attempt.oracle_results,
+            attempt.first_success,
+            attempt.alternatives,
+            attempt.checks,
+        ));
+    }
+    match attempt.first_success {
+        Some(mut data) => {
+            data.alternatives = Some(attempt.alternatives);
+            Ok(Some(data))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Choose the single H-30 report row for one PNG head. A unique deep-validated
+/// `(cut, gap)` result remains `verified`; two or more are downgraded to
+/// `suspect` and keep equally ranked alternatives without guessing a winner.
+fn finish_oracle_join(
+    results: Vec<(FragmentJoin, JoinAlternative)>,
+    first_success: Option<CarvedData>,
+    alternatives: u64,
+    checks: u64,
+) -> Option<CarvedData> {
+    let mut results = results;
+    if results.is_empty() {
+        return None;
+    }
+    let unique = results.len() == 1;
+    let alternative_rows: Vec<JoinAlternative> =
+        results.iter().map(|(_, row)| row.clone()).collect();
+    // Ordered candidate generation is deterministic; do not guess a winner
+    // among equally deep-validated geometries.
+    results.sort_by_key(|(join, row)| {
+        (
+            join.cut,
+            join.gap_clusters,
+            join.tail_start,
+            row.sha256.clone(),
+        )
+    });
+    let (join, _) = results.remove(0);
+    let mut data = first_success?;
+    // H-30 never changes a result that was not deeply decoded. In particular,
+    // a structure-mode legacy join must keep its old `verified` contract.
+    if data.validation != Validation::Decoded || data.validity != Validity::Verified {
+        return Some(data);
+    }
+    data.join = Some(JoinEvidence {
+        method: "png_chunk_crc".to_string(),
+        cut: join.cut,
+        tail_start: join.tail_start,
+        gap_clusters: join.gap_clusters,
+        unique,
+    });
+    if !unique {
+        let count = alternative_rows.len();
+        data.join_alternatives = Some(alternative_rows);
+        data.validity = Validity::Suspect;
+        data.validation = Validation::Structure;
+        data.validation_checks.push(ValidationCheck::new(
+            "png_crc_join_ambiguous",
+            Some(false),
+            format!("{count} deep-validated PNG chunk-CRC joins"),
+        ));
+    }
+    data.checks = Some(checks);
+    data.alternatives = Some(alternatives);
+    Some(data)
+}
+
+fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warning>) {
+    if let Some(&(offset, kind, examined, limit)) = state.work_limits.first() {
+        warnings.push(Warning::new(
+            "WORK_LIMIT",
+            format!(
+                "{} B-06 probe(s)/join(s) exceeded --max-work-per-candidate {} bytes; first at byte {} ({}) examined {} bytes",
+                state.work_limits.len(),
+                limit,
+                offset,
+                kind.label(),
+                examined
+            ),
+        ));
+    }
+    if state.candidate_limit {
+        warnings.push(Warning::new(
+            "FRAGMENT_CANDIDATE_LIMIT",
+            "B-06 stopped after reaching the authoritative --max-frag-candidates work-unit budget",
+        ));
+    }
+    if state.time_limit {
+        warnings.push(Warning::new(
+            "FRAGMENT_TIME_LIMIT",
+            "B-06 stopped after reaching the wall-clock --frag-time-limit safety net",
+        ));
+    }
+}
+
+fn finalize_fragment_files(mut kept: Vec<CarvedData>, state: FragmentScanState) -> FragmentResult {
+    kept.retain(|f| {
+        let replaced = state
+            .successful_keys
+            .contains(&(f.candidate.offset, f.candidate.kind));
+        !replaced
+    });
+    kept.extend(state.successes);
+    kept.sort_by_key(|f| (f.candidate.offset, f.candidate.kind as u8));
+    FragmentResult {
+        files: kept,
+        nondeterministic_stop: state.time_limit,
+    }
+}
+
+/// Shared inputs for the whole B-06 pass. The owned `kept` vector and mutable
+/// diagnostics stay explicit so replacement and warning order are unchanged.
+#[derive(Clone, Copy)]
+pub(super) struct FragmentRecoveryCtx<'a> {
+    pub(super) source: &'a dyn ImageSource,
+    pub(super) candidates: &'a [Candidate],
+    pub(super) extents: &'a [Extent],
+    pub(super) volumes: &'a [FsInfo],
+    pub(super) opts: &'a ScanOptions,
+    pub(super) budget: &'a Arc<MemoryBudget>,
+    pub(super) stop: &'a Stop,
+}
+
+pub(super) fn recover_fragments(
+    ctx: &FragmentRecoveryCtx<'_>,
+    kept: Vec<CarvedData>,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<FragmentResult> {
+    let FragmentRecoveryCtx {
+        source,
+        candidates,
+        extents,
+        volumes,
+        opts,
+        budget,
+        stop,
+    } = *ctx;
+    let started = Instant::now();
+    if volumes.is_empty() {
+        warnings.push(Warning::new(
+            "FRAGMENT_RECOVERY_SKIPPED",
+            "B-06 needs a detected volume with cluster boundaries; no stitching attempted",
+        ));
+        return Ok(FragmentResult {
+            files: kept,
+            nondeterministic_stop: false,
+        });
+    }
+    let classification = classify_fragment_heads(source, candidates, &kept, volumes, opts, stop);
+    let mut state = FragmentScanState::new(started, &kept, opts, internal_errors);
+    let probe_ctx = FragmentProbeCtx {
+        source,
+        candidates,
+        volumes,
+        opts,
+        budget,
+        stop,
+        classification: &classification,
+    };
+    let heads = probe_fragment_heads(&probe_ctx, &mut state, warnings, internal_errors)?;
+    let gap_flags = RefCell::new(GapFlagCache::default());
+    let (found, footer_failed) =
+        scan_fragment_footers(source, extents, &heads, opts, budget, &state, warnings);
+
+    // Pass two: bounded join attempts for heads that actually failed deep
+    // validation. The work-unit budget stays authoritative across both passes.
+    if !footer_failed && !state.time_limit {
+        for (cand, fs) in heads {
+            if stop.check() {
+                break;
+            }
+            if state.work_exhausted(state.work_budget(opts)) {
+                break;
+            }
+            if state.time_exhausted(opts) {
+                break;
+            }
+            let join_ctx = FragmentJoinCtx {
+                source,
+                cand,
+                fs,
+                found: &found,
+                extents,
+                opts,
+                budget,
+                stop,
+                frag_deadline: state.deadline(opts),
+                gap_flags: &gap_flags,
+            };
+            let joined = match attempt_head_joins(&join_ctx, &mut state, warnings, internal_errors)?
+            {
+                Some(data) => Some(data),
+                None => {
+                    png_chain::attempt_png_chain(&join_ctx, &mut state, warnings, internal_errors)?
+                }
+            };
+            if let Some(data) = joined {
+                state.successful_keys.insert((cand.offset, cand.kind));
+                state.successes.push(data);
+            }
+        }
+    }
+
+    budget.release(gap_flags.borrow().bytes);
+    append_fragment_warnings(&state, warnings);
+    Ok(finalize_fragment_files(kept, state))
+}

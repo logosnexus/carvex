@@ -1,0 +1,533 @@
+//! B-06 head validation and one join attempt (`try_fragment_join`).
+
+use super::*;
+
+/// Deep-validation result for a candidate before it is used as a B-06 head.
+///
+/// H-29 makes the work-unit budget authoritative, so head selection is a
+/// counted work item like a join attempt. The probe never changes the normal
+/// carve output; it only decides whether the contiguous bytes already decode.
+#[derive(Debug)]
+pub(super) struct HeadProbe {
+    pub(in crate::scan) deep_valid: bool,
+    pub(in crate::scan) skipped_budget: Option<(u64, u64)>,
+    pub(in crate::scan) work_limit: Option<WorkLimit>,
+}
+
+fn head_probe_miss() -> HeadProbe {
+    HeadProbe {
+        deep_valid: false,
+        skipped_budget: None,
+        work_limit: None,
+    }
+}
+
+fn head_probe_skipped_budget(offset: u64, needed: u64) -> HeadProbe {
+    HeadProbe {
+        deep_valid: false,
+        skipped_budget: Some((offset, needed)),
+        work_limit: None,
+    }
+}
+
+fn head_probe_work_limit(cand: &Candidate, examined: u64, limit: u64) -> HeadProbe {
+    HeadProbe {
+        deep_valid: false,
+        skipped_budget: None,
+        work_limit: Some((cand.offset, cand.kind, examined, limit)),
+    }
+}
+
+fn head_quality_ok(analysis: &Analysis, bytes_len: usize, opts: &ScanOptions) -> bool {
+    analysis.end != 0
+        && analysis.end <= bytes_len
+        && analysis.complete
+        && analysis.score >= opts.min_score
+        && (analysis.end as u64) >= opts.min_size
+}
+
+fn head_deep_valid(detail: &ValidationDetail, analysis: &Analysis) -> bool {
+    detail.validation == Validation::Decoded
+        && Validity::from_legacy(detail.validation, analysis.status(false)) == Validity::Verified
+}
+
+/// H-30: a PNG head split inside a chunk fails deep validation but still has a
+/// strong candidate oracle. Probe only the bytes already read for the head; a
+/// matching gap marks this head as requiring a join attempt instead of being
+/// discarded as an ordinary truncated carve.
+pub(super) fn png_head_needs_crc_join(
+    source: &dyn ImageSource,
+    cand: &Candidate,
+    opts: &ScanOptions,
+) -> bool {
+    if !opts.fragment_recovery
+        || cand.kind != FileType::Png
+        || opts.validate != ValidationMode::Decode
+    {
+        return false;
+    }
+    let available = cand.extent_end.saturating_sub(cand.offset);
+    let span = available.min(opts.max_size).clamp(16, PNG_ORACLE_HEAD_CAP);
+    let Ok(len) = usize::try_from(span) else {
+        return false;
+    };
+    let mut head = vec![0u8; len];
+    if read_exact_at(source, &mut head, cand.offset).is_err() {
+        return false;
+    }
+    matches!(
+        png_first_crc_gap(&head, len),
+        Some(PngCrcGap::Broken { .. }) | Some(PngCrcGap::Boundary { .. })
+    )
+}
+
+/// Successful B-06 head analysis: quality gate, cache lookup and deep
+/// validation. Grouped to keep `deep_validate_head` below the A-10 limit.
+struct HeadValidationCtx<'a, 'b> {
+    cand: &'a Candidate,
+    opts: &'a ScanOptions,
+    budget: &'b MemoryBudget,
+    work: &'a mut WorkCounter,
+    work_limit: u64,
+    validated_heads: &'a mut HashMap<String, bool>,
+    known_hash: Option<&'a str>,
+    bytes: &'a [u8],
+    analysis: &'a Analysis,
+}
+
+fn finish_head_validation(ctx: HeadValidationCtx<'_, '_>) -> Result<HeadProbe> {
+    let HeadValidationCtx {
+        cand,
+        opts,
+        budget,
+        work,
+        work_limit,
+        validated_heads,
+        known_hash,
+        bytes,
+        analysis,
+    } = ctx;
+    if !head_quality_ok(analysis, bytes.len(), opts) {
+        return Ok(head_probe_miss());
+    }
+    let Some(carved) = bytes.get(..analysis.end) else {
+        return Ok(head_probe_miss());
+    };
+    let validated = analysis.end as u64;
+    let digest = known_hash.map_or_else(|| sha256_hex(carved), str::to_string);
+    if let Some(&deep_valid) = validated_heads.get(&digest) {
+        return Ok(HeadProbe {
+            deep_valid,
+            skipped_budget: None,
+            work_limit: None,
+        });
+    }
+    if !work.add(validated) {
+        return Ok(head_probe_work_limit(
+            cand,
+            work.used().saturating_add(validated),
+            work_limit,
+        ));
+    }
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
+    test_panic_probe(cand.offset, "bgc_head_validate");
+    let meter = work.meter();
+    let detail = validate_deep_detail_meter(cand.kind, carved, analysis, limits, Some(&meter));
+    work.absorb(&meter);
+    let Ok(detail) = detail else {
+        return Ok(head_probe_work_limit(cand, work.used(), work_limit));
+    };
+    let deep_valid = head_deep_valid(&detail, analysis);
+    validated_heads.insert(digest, deep_valid);
+    Ok(HeadProbe {
+        deep_valid,
+        skipped_budget: None,
+        work_limit: None,
+    })
+}
+
+pub(super) fn deep_validate_head(
+    source: &dyn ImageSource,
+    cand: &Candidate,
+    opts: &ScanOptions,
+    budget: &MemoryBudget,
+    stop: &Stop,
+    validated_heads: &mut HashMap<String, bool>,
+    known_hash: Option<&str>,
+) -> Result<HeadProbe> {
+    let available = cand.extent_end.saturating_sub(cand.offset);
+    let hard_limit = available.min(opts.max_size);
+    if hard_limit < 16 {
+        return Ok(head_probe_miss());
+    }
+    let work_limit = effective_max_work(opts);
+    let mut work = WorkCounter::new(work_limit);
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
+    let mut buf_len = hard_limit.min(64 * 1024);
+    let mut guard = match BudgetGuard::reserve_interruptible(
+        budget,
+        buf_len,
+        "deep-validating a B-06 head",
+        stop,
+    ) {
+        Ok(guard) => guard,
+        Err(BudgetWaitError::Interrupted) => return Ok(head_probe_miss()),
+        Err(BudgetWaitError::TooLarge(_)) => {
+            return Ok(head_probe_skipped_budget(cand.offset, buf_len));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    let len = usize::try_from(buf_len).unwrap_or(usize::MAX);
+    if bytes.try_reserve_exact(len).is_err() {
+        return Ok(head_probe_miss());
+    }
+    bytes.resize(len, 0u8);
+
+    loop {
+        if stop.check() {
+            return Ok(head_probe_miss());
+        }
+        let Some(dst) = bytes.get_mut(..buf_len as usize) else {
+            return Ok(head_probe_miss());
+        };
+        read_exact_at(source, dst, cand.offset)
+            .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
+        let read_len = buf_len;
+        if !work.add(read_len) {
+            return Ok(head_probe_work_limit(
+                cand,
+                work.used().saturating_add(read_len),
+                work_limit,
+            ));
+        }
+        let at_limit = buf_len >= hard_limit;
+        test_panic_probe(cand.offset, "bgc_head_analyze");
+        let meter = work.meter();
+        let need = match bytes.get(..buf_len as usize) {
+            Some(read_bytes) => analyze_with_limits_meter(
+                cand.kind,
+                read_bytes,
+                at_limit,
+                opts.pdf_eof,
+                limits,
+                Some(&meter),
+            ),
+            None => return Ok(head_probe_miss()),
+        };
+        work.absorb(&meter);
+        match need {
+            Need::Reject(_) => return Ok(head_probe_miss()),
+            Need::WorkLimit => {
+                return Ok(head_probe_work_limit(cand, work.used(), work_limit));
+            }
+            Need::More => {
+                if at_limit {
+                    return Ok(head_probe_miss());
+                }
+                let next = buf_len.saturating_mul(2).min(hard_limit);
+                if next <= buf_len {
+                    return Ok(head_probe_miss());
+                }
+                if next > budget.limit() {
+                    return Ok(head_probe_skipped_budget(cand.offset, next));
+                }
+                drop(bytes);
+                guard.release();
+                guard = match BudgetGuard::reserve_interruptible(
+                    budget,
+                    next,
+                    "growing a B-06 head buffer",
+                    stop,
+                ) {
+                    Ok(guard) => guard,
+                    Err(BudgetWaitError::Interrupted) => return Ok(head_probe_miss()),
+                    Err(BudgetWaitError::TooLarge(_)) => {
+                        return Ok(head_probe_skipped_budget(cand.offset, next));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                bytes = Vec::new();
+                let next_len = usize::try_from(next).unwrap_or(usize::MAX);
+                if bytes.try_reserve_exact(next_len).is_err() {
+                    return Ok(head_probe_miss());
+                }
+                bytes.resize(next_len, 0u8);
+                buf_len = next;
+            }
+            Need::Analyzed(analysis) => {
+                return finish_head_validation(HeadValidationCtx {
+                    cand,
+                    opts,
+                    budget,
+                    work: &mut work,
+                    work_limit,
+                    validated_heads,
+                    known_hash,
+                    bytes: &bytes,
+                    analysis: &analysis,
+                });
+            }
+        }
+    }
+}
+
+pub(in crate::scan) fn join_none() -> JoinAttempt {
+    JoinAttempt {
+        data: None,
+        deep_checked: false,
+        skipped_budget: None,
+        work_limit: None,
+    }
+}
+
+pub(in crate::scan) fn join_skipped_budget(offset: u64, total: u64) -> JoinAttempt {
+    JoinAttempt {
+        data: None,
+        deep_checked: false,
+        skipped_budget: Some((offset, total)),
+        work_limit: None,
+    }
+}
+
+pub(in crate::scan) fn join_work_limit(
+    cand: &Candidate,
+    examined: u64,
+    limit: u64,
+    deep_checked: bool,
+) -> JoinAttempt {
+    JoinAttempt {
+        data: None,
+        deep_checked,
+        skipped_budget: None,
+        work_limit: Some((cand.offset, cand.kind, examined, limit)),
+    }
+}
+
+fn junction_analysis(
+    analysis: &Analysis,
+    bytes_len: usize,
+    tail_len: u64,
+    min_score: u8,
+    head_len: u64,
+) -> Option<(usize, u64)> {
+    if !analysis.complete || analysis.end == 0 || analysis.end > bytes_len {
+        return None;
+    }
+    if analysis.score < min_score {
+        return None;
+    }
+    match analysis.end.checked_sub(head_len as usize) {
+        Some(v) if v > 0 && v as u64 <= tail_len => Some((analysis.end, v as u64)),
+        _ => None,
+    }
+}
+
+/// Inputs to one B-06 stitch record, grouped for H-22 without changing the
+/// order in which fragment notes, hashes and validation checks are assembled.
+struct JoinedCarvedSpec<'a> {
+    cand: &'a Candidate,
+    join: &'a FragmentJoin,
+    analysis: Analysis,
+    bytes: &'a [u8],
+    detail: ValidationDetail,
+    validation: Validation,
+    status: Status,
+    validity: Validity,
+    head_len: u64,
+    used_tail: u64,
+}
+
+fn joined_carved_data(spec: JoinedCarvedSpec<'_>) -> CarvedData {
+    let JoinedCarvedSpec {
+        cand,
+        join,
+        mut analysis,
+        bytes,
+        detail,
+        validation,
+        status,
+        validity,
+        head_len,
+        used_tail,
+    } = spec;
+    analysis.notes.push(format!(
+        "B-06 deep-validated 2 fragments with a {} cluster gap",
+        join.gap_clusters
+    ));
+    let confidence = analysis.score;
+    let sha256 = sha256_hex(bytes);
+    let fragments = vec![
+        Fragment {
+            offset: cand.offset,
+            len: head_len,
+        },
+        Fragment {
+            offset: join.tail_start,
+            len: used_tail,
+        },
+    ];
+    let output_len = analysis.end as u64;
+    let ValidationDetail {
+        notes: validation_notes,
+        checks: detail_checks,
+        validated_bytes,
+        ..
+    } = detail;
+    let mut validation_checks =
+        base_validity_checks(cand.kind, validation, status, &validation_notes);
+    validation_checks.extend(detail_checks);
+    CarvedData {
+        candidate: cand.clone(),
+        tail_trimmed_bytes: 0,
+        payload: PayloadSpec::Join {
+            fragments: fragments.clone(),
+        },
+        output_len,
+        analysis,
+        sha256,
+        sha256_original: None,
+        repaired: false,
+        repair_suffix: Vec::new(),
+        repair_replacement: None,
+        recovered_rows: None,
+        total_rows: None,
+        validation,
+        validity,
+        validation_notes,
+        validated_bytes,
+        validation_checks,
+        fragments,
+        checks: None,
+        confidence: Some(confidence),
+        alternatives: None,
+        join: None,
+        join_alternatives: None,
+    }
+}
+
+pub(in crate::scan) fn try_fragment_join(
+    source: &dyn ImageSource,
+    cand: &Candidate,
+    join: &FragmentJoin,
+    opts: &ScanOptions,
+    budget: &MemoryBudget,
+    stop: Option<&Stop>,
+) -> Result<JoinAttempt> {
+    let head_len = join.cut.saturating_sub(cand.offset);
+    let tail_len = join.footer_end.saturating_sub(join.tail_start);
+    if head_len == 0 || tail_len == 0 {
+        return Ok(join_none());
+    }
+    let total = match head_len.checked_add(tail_len) {
+        Some(v) if v <= opts.max_size => v,
+        _ => return Ok(join_none()),
+    };
+    let _guard = match stop {
+        Some(stop) => match BudgetGuard::reserve_interruptible(
+            budget,
+            total,
+            "allocating a B-06 stitch buffer",
+            stop,
+        ) {
+            Ok(guard) => guard,
+            Err(BudgetWaitError::Interrupted) => return Ok(join_none()),
+            Err(BudgetWaitError::TooLarge(_)) => {
+                return Ok(join_skipped_budget(cand.offset, total));
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => match BudgetGuard::reserve(budget, total, "allocating a B-06 stitch buffer") {
+            Ok(guard) => guard,
+            Err(_) => return Ok(join_skipped_budget(cand.offset, total)),
+        },
+    };
+    let work_limit = effective_max_work(opts);
+    let mut work = WorkCounter::new(work_limit);
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
+    if !work.add(total) {
+        return Ok(join_work_limit(
+            cand,
+            work.used().saturating_add(total),
+            work_limit,
+            false,
+        ));
+    }
+    let capacity = usize::try_from(total).unwrap_or(usize::MAX);
+    let mut bytes = vec![0u8; capacity];
+    let Some(head_buf) = bytes.get_mut(..head_len as usize) else {
+        return Ok(join_none());
+    };
+    read_exact_at(source, head_buf, cand.offset)
+        .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
+    let Some(tail_buf) = bytes.get_mut(head_len as usize..total as usize) else {
+        return Ok(join_none());
+    };
+    read_exact_at(source, tail_buf, join.tail_start)
+        .with_context(|| format!("cannot read B-06 tail at {}", join.tail_start))?;
+
+    let meter = work.meter();
+    let need =
+        analyze_with_limits_meter(cand.kind, &bytes, true, opts.pdf_eof, limits, Some(&meter));
+    work.absorb(&meter);
+    let analysis = match need {
+        Need::Analyzed(analysis) => analysis,
+        Need::WorkLimit => {
+            return Ok(join_work_limit(cand, work.used(), work_limit, false));
+        }
+        _ => return Ok(join_none()),
+    };
+    let Some((end, used_tail)) =
+        junction_analysis(&analysis, bytes.len(), tail_len, opts.min_score, head_len)
+    else {
+        return Ok(join_none());
+    };
+    bytes.truncate(end);
+    let validated = end as u64;
+    if !work.add(validated) {
+        return Ok(join_work_limit(
+            cand,
+            work.used().saturating_add(validated),
+            work_limit,
+            true,
+        ));
+    }
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(budget.limit()));
+    let meter = work.meter();
+    let detail = validate_deep_detail_meter(cand.kind, &bytes, &analysis, limits, Some(&meter));
+    work.absorb(&meter);
+    let Ok(detail) = detail else {
+        return Ok(join_work_limit(cand, work.used(), work_limit, true));
+    };
+    // H-29 supersedes the stage-1 PDF exception from E-1 for B-06: a stitch
+    // is emitted only when the authoritative honesty label is `verified`.
+    let status = analysis.status(false);
+    let validation = detail.validation;
+    let validity = Validity::from_legacy(validation, status);
+    if validity != Validity::Verified {
+        return Ok(JoinAttempt {
+            data: None,
+            deep_checked: true,
+            skipped_budget: None,
+            work_limit: None,
+        });
+    }
+    let data = joined_carved_data(JoinedCarvedSpec {
+        cand,
+        join,
+        analysis,
+        bytes: &bytes,
+        detail,
+        validation,
+        status,
+        validity,
+        head_len,
+        used_tail,
+    });
+    Ok(JoinAttempt {
+        data: Some(data),
+        deep_checked: true,
+        skipped_budget: None,
+        work_limit: None,
+    })
+}
