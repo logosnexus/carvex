@@ -78,8 +78,6 @@ the best starting point for users.
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release history and behaviour changes. |
 | [`PROGRESS.md`](PROGRESS.md) | Engineering log with dated evidence. |
 | [`REVIEW_RESPONSE.md`](REVIEW_RESPONSE.md) | Responses to external review findings. |
-| [`guide.md`](guide.md) | Internal engineering harness; not user documentation. |
-| `harness-*.md`, `addition-harness-*.md` | Archived review harnesses, kept for history. |
 | [`bench/results/EVIDENCE.md`](../bench/results/EVIDENCE.md) | SHA-256 manifest of validation artefacts. |
 
 Some documents are **frozen evidence**: their published figures are not edited

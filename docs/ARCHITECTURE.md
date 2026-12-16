@@ -1,8 +1,7 @@
 # Architecture
 
 This document describes the **current structure of the source code** (0.1.0).
-The decisions *why* are in [`DECISIONS.md`](DECISIONS.md); business requirements
-are in `guide.md`.
+The decisions *why* are in [`DECISIONS.md`](DECISIONS.md).
 
 ## 1. Overview
 
