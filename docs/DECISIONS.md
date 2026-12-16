@@ -5119,3 +5119,66 @@ decision, and the consequences.
   tagged after D-146 is the first with an RPM. Historical records that name
   `dist/` (DECISIONS, PROGRESS, VALIDATION, the harness files, `guide.md`)
   are left as written.
+
+## D-147. Production hygiene for CI, release, packaging and the tree (2026-12-16)
+
+- **Context:** the owner asked for the review findings on `main` d497d1d to be
+  fixed to production standard. CI jobs had no time limits or concurrency,
+  ran the gate steps twice, built release binaries eight times per push,
+  installed cargo-fuzz in 18 jobs and re-ran all of CI on the nightly
+  schedule. Some actions were pinned by tag, the toolchain version was
+  written in nine places and actionlint was downloaded unchecked. A tag
+  could be published before CI passed, the x86_64 macOS binary was never
+  run, and no SBOM was shipped. The crates.io package was 28.9 MB (limit
+  10 MB) and `lazare-winio` was `publish = false`, so `lazare` could not be
+  published. Fuzz fixture builders were compiled into release builds. About
+  1.9 MB of archived review harnesses and a set of unreferenced logs and
+  one-off scripts sat in the tree. Wall-clock ratio checks failed on loaded
+  runners (X15 on c3851ff).
+- **Decision:**
+  1. Every workflow job has `timeout-minutes`; CI and fuzz cancel superseded
+     runs except on `main`. Actions are pinned by commit SHA, the Rust setup
+     is one composite action that reads `rust-toolchain.toml`, test
+     dependencies are another, and actionlint 1.7.12 is checked against its
+     SHA-256. Dependabot proposes Cargo and Actions updates weekly.
+  2. `scripts/gate.sh --ci` skips the steps CI already runs as jobs (fmt,
+     clippy, tests, docs, actionlint, cargo-deny, MSRV, coverage, fuzz).
+     cargo-audit is dropped in favour of cargo-deny's advisory check. The
+     review reproduction uses the smoke FAT32 fixture when the bench image is
+     missing. With `LAZARE_TIMING_ADVISORY=1` the X15 and X23 wall-clock
+     checks print an advisory instead of failing; CI sets it, local runs do
+     not.
+  3. Fuzzing moves to `fuzz.yml` with a dated nightly and cargo-fuzz 0.13.2.
+     New inputs go to `fuzz/corpus-cache/<target>` (git-ignored) and are
+     carried between nightly runs with `actions/cache`; the checked-in seeds
+     stay read-only. The five targets without seeds get seeds from the D-137
+     and D-142 fixtures and the FAT32 and NTFS corpora.
+  4. `release.yml` publishes only a commit with a successful `ci` run, runs
+     the x86_64 macOS binary under Rosetta 2 and fails if Rosetta is missing,
+     and attaches `lazare-<version>.spdx.json` (listed in `SHA256SUMS`,
+     attested).
+  5. `Cargo.toml` gets an `include` list (76 files), a description of every
+     format and container, and `[workspace.lints]` (adding `cast_lossless`
+     and `redundant_clone`, whose warnings are fixed). `lazare-winio` is
+     publishable. `image::fuzz_support`, `scan::fuzz_fragment_join` and
+     `scan::fuzz_png_crc_oracle` are built only for tests and the new
+     `fuzzing` feature.
+  6. The harness files, `docs/guide.md`, logs and baselines nothing cites and
+     six one-off scripts are removed. Files in the H-32 evidence manifest and
+     the scripts that produced them stay so the manifest still verifies.
+  7. Test files are named after what they check, the ticket stays in the
+     doc-comment, and the remaining `mod.rs` files use the `name.rs` layout.
+  8. The crate docs state that the library has no stable API; the CLI and its
+     JSON report are the supported interface.
+- **Not done:** history is not rewritten (the 31 MB of old `dist/` binaries
+  stay in git) because that changes every commit hash and the `v0.1.0` tag;
+  it needs its own decision. The numeric-cast lints that can truncate
+  (`cast_possible_truncation`, about 180 sites) stay staged, as H-34 planned.
+  The edition stays 2021. cargo-auditable is not used because its support for
+  the zigbuild targets is unverified; the SBOM covers the dependency list.
+  Private vulnerability reporting must be switched on in the repository
+  settings for the SECURITY.md channel to work.
+- **Consequences:** one CI run per push costs fewer runner minutes and cannot
+  hang; a release needs CI green first. The crate can be published once
+  `lazare-winio` is published. Library callers that used `fuzz_support`
+  must enable the `fuzzing` feature.
