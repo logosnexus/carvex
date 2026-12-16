@@ -4641,3 +4641,18 @@ Residual risk / next: history rewrite (item 14) and the truncating cast
         lints are open; private vulnerability reporting must be enabled in
         the repository settings.
 ```
+
+
+### History rewrite and 0.1.0 re-release — D-148 (2026-12-16)
+
+```text
+Task: owner decision: do review item 14 (drop dist/ from history), remove the
+        0.1.0 release and tag, tag 0.1.0 again, merge D-147 into main.
+Change: CHANGELOG 0.1.0 section re-dated and the post-build changes folded in;
+        main fast-forwarded to the D-147 branch; history rewritten with
+        git filter-repo --path dist/ --invert-paths on all refs; old release
+        and tag deleted; v0.1.0 re-tagged on the rewritten main.
+Backup: git bundle of all refs (8 branches, tag v0.1.0 -> 6afaaee) and the
+        0.1.0 release notes and assets, saved outside the repository.
+Decision: D-148.
+```

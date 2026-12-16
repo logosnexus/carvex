@@ -5182,3 +5182,31 @@ decision, and the consequences.
   hang; a release needs CI green first. The crate can be published once
   `lazare-winio` is published. Library callers that used `fuzz_support`
   must enable the `fuzzing` feature.
+
+## D-148. Rewrite history without `dist/` and re-release 0.1.0 (2026-12-16)
+
+- **Context:** D-146 stopped committing prebuilt binaries but kept them in
+  history: about 31 MB of the 69 MB repository were old `dist/carvex-*` and
+  `dist/lazare-*` binaries that every clone downloads. D-147 left the rewrite
+  for a separate decision because it changes every commit hash and the
+  `v0.1.0` tag. The owner decided to rewrite the history, withdraw the 0.1.0
+  release of 2026-12-15, and tag 0.1.0 again on the new `main` with D-147.
+- **Decision:**
+  1. Before the rewrite, every branch and tag was saved in a git bundle, with
+     the 0.1.0 release's notes and nine assets, outside the repository.
+  2. `main` is fast-forwarded to the D-147 branch, then `git filter-repo
+     --path dist/ --invert-paths` rewrites every branch and the tag; commit
+     messages that cite old short hashes are mapped to the new ones where
+     filter-repo can. Branches are force-pushed.
+  3. The 0.1.0 GitHub release and the old `v0.1.0` tag are deleted. Once CI
+     passes on the new `main`, `v0.1.0` is tagged there and the release
+     workflow publishes it with the RPM and SBOM.
+  4. `CHANGELOG.md` keeps one 0.1.0 section, dated 2026-12-16, and lists the
+     changes made after the first Lazare 0.1.0 build at its end.
+- **Consequences:** clones are about 31 MB smaller. Every commit hash changes,
+  so the hashes quoted in older records (PROGRESS, DECISIONS, VALIDATION,
+  CI run logs) name the pre-rewrite history, which is kept in the backup
+  bundle. Existing clones and forks must re-clone or reset. Anyone who
+  downloaded the first Lazare 0.1.0 assets has binaries that differ from the
+  new release; their checksums are in the backup. Large evidence tarballs in
+  `bench/results/` stay in history (H-32).
