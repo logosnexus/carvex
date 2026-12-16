@@ -36,3 +36,6 @@ fuzz/coverage/
 
 # Local remediation harness (never committed)
 /harness.md
+
+# Release assets built locally or by the release workflow (D-146)
+/dist/

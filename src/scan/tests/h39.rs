@@ -144,7 +144,7 @@ fn d143_gap_flags_are_charged_before_allocation() {
 }
 
 /// D-144 (LZ-14): the report's commit comes from the marker string that
-/// `scripts/check_dist.sh` reads out of a binary it cannot run.
+/// can be read out of a binary that cannot be run on the host.
 #[test]
 fn d144_build_commit_comes_from_the_marker() {
     let marker = format!("lazare-build-commit={}\0", build_commit());

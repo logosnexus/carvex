@@ -214,7 +214,7 @@ def main() -> int:
                 errors.append(f"{item}: linked {hid} has no existing test/control")
 
     # R2-06: flag obvious CI-run status contradictions in current-state docs.
-    ci_docs = [ROOT / "docs/PROGRESS.md", ROOT / "docs/VALIDATION.md", ROOT / "CHANGELOG.md", ROOT / "dist/README.md"]
+    ci_docs = [ROOT / "docs/PROGRESS.md", ROOT / "docs/VALIDATION.md", ROOT / "CHANGELOG.md"]
     run_status: dict[str, set[str]] = {}
     for doc in ci_docs:
         if not doc.exists():

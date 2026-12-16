@@ -363,18 +363,6 @@ jobs:
             --mode raw --no-fs --types jpeg --max-candidates 500 --quiet \
             --json-report target/musl-scan/report.json
           test -f target/musl-scan/report.json
-      - name: Execute committed dist musl binary
-        run: |
-          BIN=dist/lazare-linux-x86_64
-          chmod +x "$BIN"
-          IMG=target/ci-smoke/smoke_fat32.img
-          "$BIN" --version
-          "$BIN" info "$IMG"
-          rm -rf target/musl-dist-scan && mkdir -p target/musl-dist-scan
-          "$BIN" scan "$IMG" -o target/musl-dist-scan \
-            --mode raw --no-fs --types jpeg --max-candidates 500 --quiet \
-            --json-report target/musl-dist-scan/report.json
-          test -f target/musl-dist-scan/report.json
 
   windows-packaged:
     name: Windows packaged binary smoke
@@ -404,19 +392,6 @@ jobs:
             --json-report target\windows-scan\report.json
           if (-not (Test-Path target\windows-scan\report.json)) {
             throw "no report written by packaged Windows binary"
-          }
-      - name: Execute committed dist Windows exe
-        shell: pwsh
-        run: |
-          .\dist\lazare-windows-x86_64.exe --version
-          .\dist\lazare-windows-x86_64.exe info target\ci-smoke\smoke_fat32.img
-          if (Test-Path target\windows-dist-scan) { Remove-Item -Recurse -Force target\windows-dist-scan }
-          New-Item -ItemType Directory -Path target\windows-dist-scan | Out-Null
-          .\dist\lazare-windows-x86_64.exe scan target\ci-smoke\smoke_fat32.img -o target\windows-dist-scan `
-            --mode raw --no-fs --types jpeg --max-candidates 500 --quiet `
-            --json-report target\windows-dist-scan\report.json
-          if (-not (Test-Path target\windows-dist-scan\report.json)) {
-            throw "no report written by committed Windows dist binary"
           }
       - uses: actions/upload-artifact@v4
         with:
