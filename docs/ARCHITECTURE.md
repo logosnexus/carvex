@@ -18,7 +18,7 @@ The decisions *why* are in [`DECISIONS.md`](DECISIONS.md).
     free extent)  write files → report)
 ```
 
-The source layer is selected once by `open_image()` in `src/image/mod.rs`; the
+The source layer is selected once by `open_image()` in `src/image.rs`; the
 default raw path opens the same `RawFile` as before B-04. The additional
 containers are read-only `ImageSource` implementations, so detection and carving
 are unchanged.
@@ -41,10 +41,10 @@ according to the degree of completeness of the evidence.
 | `src/io.rs` | `trait ImageSource { len, read_at }`; `RawFile` (pread by offset, no pointer sharing between threads); `sha256_source` for `--hash-image`. |
 | `src/image/*` | Read-only B-04 sources: concatenated raw segments, classic EWF-E01, fixed/dynamic VHD, flat/sparse VMDK and a stdin spool; `open_image()`/``InputFormat`` selection and `SourceIdentity` for change detection. |
 | `src/util.rs` | `Extent` (offset+len) + addition/subtraction/merge/complement with overflow checking; `parse_size`, `human_size`, `file_identity`. |
-| `src/fs/mod.rs` | MBR/GPT/superfloppy detection; `Partition`, `VolumeSet`, `PartitionSel`, `Region`/`RegionKind`; `detect` (historical, 1 volume) and `detect_all` (complete); `select_volumes`, `gap_regions`, `regions()`. |
+| `src/fs.rs` | MBR/GPT/superfloppy detection; `Partition`, `VolumeSet`, `PartitionSel`, `Region`/`RegionKind`; `detect` (historical, 1 volume) and `detect_all` (complete); `select_volumes`, `gap_regions`, `regions()`. |
 | `src/fs/fat32.rs`, `src/fs/ntfs.rs` | Read BPB/FAT table (FAT12/16/32; a FAT12/16 volume needs a media descriptor in its first FAT entry); boot sector + `$MFT` + `$Bitmap` (fixup, runlist; `$ATTRIBUTE_LIST` extension records, D-128); returns `FsInfo` with `free_extents`. |
 | `src/fs/exfat.rs`, `src/fs/backup.rs` | exFAT boot sector, allocation bitmap and deleted entry sets (D-128); backup boot sectors (FAT32 sector 6, exFAT sector 12, NTFS last sector), tried only when the primary sector identifies nothing. Both are part of ordinary detection since D-133 (probe order: NTFS, FAT32, exFAT, FAT12/16). |
-| `src/signatures/mod.rs` | Format registry (`FileType`), `ValidationMode` modes (`structure`/`decode`), `PdfEofMode`, scoring and `Validation`/`Status` structures. |
+| `src/signatures.rs` | Format registry (`FileType`), `ValidationMode` modes (`structure`/`decode`), `PdfEofMode`, scoring and `Validation`/`Status` structures. |
 | `src/signatures/{jpeg,png,pdf}.rs` | Per-format analyzers: walk the structure sequentially, select the correct footer, write `notes`/`score`; `quick_reject` for cheap candidates. |
 | `src/signatures/pdf_validate.rs` | Bounded structural PDF validation for `--validate decode`: cross-reference graph, trailer, object headers and catalog chain. |
 | `src/signatures/repair.rs`, `src/signatures/repair_image.rs` | `--repair`: repair planning and revalidation (PDF xref/trailer rebuild, ZIP directory) and validated PNG/JPEG crops; a file is labelled `repaired` only after the rebuilt bytes pass the deep validator. |
@@ -54,7 +54,7 @@ according to the degree of completeness of the evidence.
 | `src/scan/{options,budget,model}.rs` | `ScanOptions` and the default limits; the time, work and memory budgets; the report data model (`ScanReport`, `CarvedFile`, `Warning`, `ToolInfo`). |
 | `src/scan/{plan,candidates}.rs` | Input validation, extent plan, lazy task list and worker pool; the parallel header search and `--save-session`/`--resume`. |
 | `src/scan/{carve,repair}.rs` | Carving one candidate (buffer growth, analysis, validation); `--repair` and the validation detail. |
-| `src/scan/fragments/` | B-06 fragment recovery: `mod.rs` orchestration and fuzz entry points, `gap.rs` footers and gap evidence, `joins.rs` join candidates and the PNG CRC oracle, `head.rs` head validation and `try_fragment_join`. |
+| `src/scan/fragments/` | B-06 fragment recovery: `src/scan/fragments.rs` orchestration and fuzz entry points, `gap.rs` footers and gap evidence, `joins.rs` join candidates and the PNG CRC oracle, `head.rs` head validation and `try_fragment_join`. |
 | `src/scan/{filter,output,metadata,summary}.rs` | Post-filter (suppression, warnings); file writing, `--sync`, output limit and manifest; the deleted-metadata pass; console summary through `crate::ui`. Unit tests of the scan module are in `src/scan/tests/`. |
 | `src/scan/interrupt.rs` | Cooperative Ctrl-C state for one scan: the first interrupt stops after the current work and writes a partial report. |
 | `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |

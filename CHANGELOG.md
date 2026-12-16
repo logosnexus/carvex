@@ -28,6 +28,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   requirements, is listed in `SHA256SUMS` and attested; the release workflow
   installs and runs it in Fedora and Rocky Linux 9 containers before
   publishing.
+- **SBOM release asset (D-147).** Releases attach
+  `lazare-<version>.spdx.json`, the SPDX bill of materials of the build,
+  listed in `SHA256SUMS` and attested with the binaries.
+- **Release checks (D-147).** A tag is published only when the `ci`
+  workflow passed on that commit, and the x86_64 macOS binary is run under
+  Rosetta 2 before it is packaged.
 
 ### Changed
 
@@ -56,12 +62,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `write_csv_with_sync`.
 - Under a tight `--max-memory`, B-06 gap flags for nearby fragment heads are
   computed once and shared instead of re-read for every head (D-144, LZ-16).
-- Both binaries in `dist/` were rebuilt; the Windows `.exe` now has the
-  D-142 and D-143 changes and no test hooks (D-144, LZ-14).
 - **Internal:** `src/scan.rs` was split into one submodule per scan stage
   (`src/scan/`). Nothing a user or a library caller sees changed: options,
   output, reports, exit codes and the `lazare::scan::` paths are the same
   (D-145, LZ-13).
+- **Library:** `image::fuzz_support`, `scan::fuzz_fragment_join` and
+  `scan::fuzz_png_crc_oracle` are only built with the new `fuzzing` feature
+  (or in tests), so release binaries no longer contain them (D-147).
+- The crates.io package holds only the sources (76 files instead of 549
+  files and 28.9 MB), and `lazare-winio` is publishable (D-147).
+- **Internal:** CI jobs have time limits and cancel superseded runs, actions
+  are pinned by commit, the toolchain is read from `rust-toolchain.toml`
+  only, fuzzing runs in its own workflow with a cached corpus, and
+  Dependabot proposes weekly updates (D-147).
 
 ### Fixed
 
@@ -81,12 +94,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report schema `$id` were corrected (D-143, LZ-12).
 - CSV report cells whose first non-blank character is `=`, `+`, `-` or `@`
   are neutralised too (D-144, LZ-17).
-- `scripts/check_dist.sh` no longer passes a stale `.exe` when wine is
-  missing: it reads the binary's embedded commit and rejects test hooks
-  (D-144, LZ-14).
 
 ### Removed
 
+- **Archived review harnesses and orphaned records (D-147).** `docs/guide.md`,
+  the `docs/*harness*.md` files, gate logs and baselines that nothing cites,
+  and six one-off scripts were removed; files in the evidence manifest stay.
 - **The committed `dist/` binaries (D-146).** The repository no longer keeps
   prebuilt Linux and Windows binaries; the release assets are the only
   binaries the project publishes. `scripts/check_dist.sh`, its gate step and
@@ -139,3 +152,6 @@ published under the name CarveX was withdrawn and replaced by this one.
   `docs/`. `bench/render_docs.py` (gate G9) checks the generated option table
   in `docs/USAGE.md` and the test count in `CONTRIBUTING.md`, and
   `scripts/readme_assets.py` regenerates the images.
+
+[Unreleased]: https://github.com/logosnexus/lazare/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/logosnexus/lazare/releases/tag/v0.1.0

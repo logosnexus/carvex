@@ -40,7 +40,7 @@ and explanation gives context.
 
 | Document | Task |
 |---|---|
-| [Installation](INSTALL.md) | Install release archives or the `.deb`; verify checksums and attestations; build from source. |
+| [Installation](INSTALL.md) | Install release archives, the `.deb` or the `.rpm`; verify checksums and attestations; build from source. |
 | [CFReDS dataset](CFREDS.md) | Download, verify and scan the NIST CFReDS Data Leakage Case images. |
 | [Performance measurement](PERFORMANCE.md) | Reproduce throughput and memory measurements without changing output. |
 

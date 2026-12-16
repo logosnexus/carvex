@@ -4,6 +4,14 @@
 //! The library is deliberately small and dependency-light so that the parsers
 //! can be audited and fuzzed independently from the command-line front end.
 //! The binary entry point lives in `src/main.rs`; all real work happens here.
+//!
+//! # Stability
+//!
+//! This library is the implementation of the `lazare` command, not a
+//! supported API: public items may change or disappear in any release,
+//! including patch releases, and errors are plain [`anyhow::Error`] values.
+//! Integrate through the command line and its versioned JSON report
+//! (`docs/report.schema.json`) instead (D-147).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
