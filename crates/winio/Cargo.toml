@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/logosnexus/lazare"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_IO",
     "Win32_System_Ioctl",
