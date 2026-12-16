@@ -4595,8 +4595,17 @@ Change: release.yml (cargo-generate-rpm build, dnf install/run/remove in
         .gitignore /dist/; README, docs/INSTALL.md, docs/CFREDS.md,
         CONTRIBUTING.md, CHANGELOG; build-commit marker comments.
 New tests: none in cargo; the release workflow's RPM install-and-run step.
-Evidence: see the branch CI run and the release workflow dry run
-        (workflow_dispatch, publish=false) recorded in D-146's PR/branch notes.
+Evidence: release workflow dry run 49701193673 (workflow_dispatch,
+        publish=false) on 2bdff4f: all six builds and prepare succeeded,
+        publish skipped; the musl job built lazare-0.1.0-1.x86_64.rpm (no
+        requirements besides rpmlib features, zstd payload), installed it with
+        dnf in fedora:latest and rockylinux/rockylinux:9, ran --version and a
+        raw scan and removed it. The first dry run (49700165167) failed only
+        at the removal check, which read bash's command cache; fixed in
+        2bdff4f. CI run 49701196899 on 2bdff4f: 33/33 success. CI run
+        49700162140 on c3851ff failed only at X15 (B-06/plain timing ratio
+        1.200 > 1.10 on 21 ms vs 28 ms medians), with no code change; it
+        passed on the next run.
 Decision: D-146.
 Residual risk / next: the publish job only runs on a real tag; the RPM is
         unsigned; 0.1.0 has no RPM.
