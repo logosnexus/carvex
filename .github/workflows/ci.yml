@@ -216,7 +216,7 @@ jobs:
       - name: Install musl linker
         run: |
           set -euo pipefail
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             if sudo apt-get update && sudo apt-get install -y musl-tools; then
               exit 0
             fi
