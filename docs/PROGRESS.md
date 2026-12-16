@@ -4653,3 +4653,26 @@ Change: main fast-forwarded to the D-147 branch; history rewritten with
 Backup: git bundle of all branches, saved outside the repository.
 Decision: D-148.
 ```
+
+
+### Repository cleanup and docs refresh — D-150 (2026-12-16)
+
+```text
+Task: owner request: sweep the repository for leftovers, update outdated
+        docs, clean up branches.
+Change: 19 one-off scripts removed; fuzz.sh, gate.sh, coverage.sh,
+        check-msrv.sh, review_repro.py and the bench image manifests fixed;
+        README, INSTALL, CHANGELOG, DEPENDENCIES, ARCHITECTURE, HOW_IT_WORKS,
+        PERFORMANCE, USAGE, REPORTS, UI, QUICKSTART, LIMITATIONS, CFREDS and
+        the evidence notes updated; report schema gains warnings[].count and
+        stats.cleanup_failed; --repair help lists DOCX/XLSX/PPTX/ZIP.
+Tests: emitted_report_matches_the_published_schema checks stats with its
+        optional key; no new tests (691 listed).
+Evidence: cargo test --all-features: 681 passed, 0 failed, 10 ignored;
+        clippy --workspace --all-targets --all-features -D warnings clean;
+        cargo doc clean; render_docs --check GREEN (66 options, 691 tests);
+        release_notes.py --check 0.1.0 and check_status.py GREEN.
+Backup: a bundle of every branch, saved outside the repository before any
+        deletion.
+Decision: D-150.
+```
