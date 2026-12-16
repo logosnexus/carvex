@@ -625,7 +625,7 @@ mod tests {
         let mut interlaced = png.clone();
         interlaced[8 + 8 + 12] = 1;
         assert!(decode_png(&interlaced, DEFAULT_PREVIEW_MEMORY).is_none());
-        let mut illegal = png.clone();
+        let mut illegal = png;
         illegal[8 + 8 + 8] = 4; // 4-bit truecolour does not exist
         assert!(decode_png(&illegal, DEFAULT_PREVIEW_MEMORY).is_none());
     }

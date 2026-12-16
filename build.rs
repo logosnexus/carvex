@@ -99,8 +99,7 @@ fn git_commit() -> Option<String> {
         .args(["status", "--porcelain", "--untracked-files=no"])
         .output()
         .ok()
-        .map(|o| o.status.success() && !o.stdout.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
     if dirty {
         Some(format!("{sha}-dirty"))
     } else {

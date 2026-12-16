@@ -515,7 +515,7 @@ mod tests {
                     cluster_size: 512,
                     cluster_base: 0,
                 }],
-                ..ok.clone()
+                ..ok
             },
         ] {
             assert!(load(&path, &image(), len(), &change).is_err(), "{change:?}");

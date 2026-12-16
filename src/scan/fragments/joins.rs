@@ -293,12 +293,12 @@ fn png_boundary_joins(
             {
                 continue;
             }
-            let len = u32::from_be_bytes(
+            let len = u64::from(u32::from_be_bytes(
                 header
                     .get(0..4)
                     .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
                     .unwrap_or([0; 4]),
-            ) as u64;
+            ));
             if footer_end.saturating_sub(tail_start) < len.saturating_add(12) {
                 continue;
             }

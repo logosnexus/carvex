@@ -72,7 +72,7 @@ fn output_paths(
             });
         format!("part{part}/{filename}")
     } else {
-        filename.clone()
+        filename
     };
     let path = out_dir.join(&rel_path);
     // H-58: the temporary name is created by `create_private_temp` after the
@@ -763,7 +763,7 @@ fn allocation_metadata(
 ) -> (u64, Option<u64>, Option<bool>, Option<usize>) {
     match volume_at(volumes, offset) {
         Some(fs) => {
-            let lba = offset / fs.bytes_per_sector.max(1) as u64;
+            let lba = offset / u64::from(fs.bytes_per_sector.max(1));
             let cluster = offset.checked_sub(fs.data_start).and_then(|rel| {
                 if fs.cluster_size == 0 || rel % fs.cluster_size != 0 {
                     return None;

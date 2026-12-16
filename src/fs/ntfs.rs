@@ -66,8 +66,8 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<NtfsGeometry
     if boot.len() < 512 {
         bail!("NTFS: boot sector is shorter than 512 bytes");
     }
-    let bps = u16_at(boot, 0x0b)? as u32;
-    let spc = u8_at(boot, 0x0d)? as u32;
+    let bps = u32::from(u16_at(boot, 0x0b)?);
+    let spc = u32::from(u8_at(boot, 0x0d)?);
     let total_sectors_boot = u64_at(boot, 0x28)?;
     let mft_lcn = u64_at(boot, 0x30)?;
     let mftmirr_lcn = u64_at(boot, 0x38)?;
@@ -83,14 +83,14 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<NtfsGeometry
     if total_sectors_boot == 0 {
         bail!("NTFS: total sector count is zero");
     }
-    let cluster_size = bps as u64 * spc as u64;
-    let available_sectors = max_len / bps as u64;
+    let cluster_size = u64::from(bps) * u64::from(spc);
+    let available_sectors = max_len / u64::from(bps);
     let total_sectors = volume_sectors(total_sectors_boot, available_sectors);
-    let total_clusters = total_sectors / spc as u64;
+    let total_clusters = total_sectors / u64::from(spc);
     if total_clusters == 0 {
         bail!("NTFS: volume has no clusters");
     }
-    let volume_len = total_sectors * bps as u64;
+    let volume_len = total_sectors * u64::from(bps);
     if mft_lcn >= total_clusters {
         bail!("NTFS: $MFT LCN {mft_lcn} is outside the volume");
     }
@@ -100,12 +100,12 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<NtfsGeometry
             .checked_mul(cluster_size)
             .context("NTFS: invalid MFT record size")?
     } else if cpr < 0 {
-        1u64.checked_shl(cpr.unsigned_abs() as u32)
+        1u64.checked_shl(u32::from(cpr.unsigned_abs()))
             .context("NTFS: invalid MFT record size")?
     } else {
         bail!("NTFS: clusters per MFT record is zero");
     };
-    if !(256..=65536).contains(&record_size) || record_size % bps as u64 != 0 {
+    if !(256..=65536).contains(&record_size) || record_size % u64::from(bps) != 0 {
         bail!("NTFS: implausible MFT record size {record_size}");
     }
     let mft_abs = offset
@@ -221,7 +221,7 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         source: ctx.source,
         volume_offset: ctx.offset,
         volume_len: geom.volume_len,
-        cluster_size: geom.bps as u64 * geom.spc as u64,
+        cluster_size: u64::from(geom.bps) * u64::from(geom.spc),
         bytes_per_sector: geom.bps,
         reads: ctx.reads,
     };
@@ -563,7 +563,7 @@ fn parse_runlist(data: &[u8]) -> Result<Vec<Run>> {
 fn read_uint_le(b: &[u8]) -> u64 {
     let mut v = 0u64;
     for (i, &byte) in b.iter().enumerate() {
-        v |= (byte as u64) << (i * 8);
+        v |= u64::from(byte) << (i * 8);
     }
     v
 }
@@ -1520,7 +1520,7 @@ pub fn deleted_entries(
         source: ctx.source,
         volume_offset: ctx.offset,
         volume_len: geom.volume_len,
-        cluster_size: geom.bps as u64 * geom.spc as u64,
+        cluster_size: u64::from(geom.bps) * u64::from(geom.spc),
         bytes_per_sector: geom.bps,
         reads: ctx.reads,
     };

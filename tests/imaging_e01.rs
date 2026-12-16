@@ -243,7 +243,7 @@ fn a_raw_source_becomes_an_e01_that_reads_back_with_its_hashes_and_case_fields()
     assert!(stderr.contains("IMAGE_E01_PADDED"), "{stderr}");
     assert!(stderr.contains("as E01 (fast compression)"), "{stderr}");
 
-    let mut padded = data.clone();
+    let mut padded = data;
     padded.resize(300_032, 0);
     let walk = walk(&fs::read(&e01).unwrap());
     assert_eq!(

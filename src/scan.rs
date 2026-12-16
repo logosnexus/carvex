@@ -5,9 +5,9 @@ use crate::fs::{
     DEFAULT_METADATA_LIMITS,
 };
 use crate::io::{read_exact_at, ImageSource, RegionLog, UnreadableRegion};
-use crate::signatures::png::{
-    png_chunk_header_plausible, png_first_crc_gap, png_split_chunk_crc_ok, PngCrcGap,
-};
+#[cfg(any(test, feature = "fuzzing"))]
+use crate::signatures::png::png_split_chunk_crc_ok;
+use crate::signatures::png::{png_chunk_header_plausible, png_first_crc_gap, PngCrcGap};
 use crate::signatures::{
     analyze_with_limits, analyze_with_limits_meter, base_validity_checks, build_plan,
     validate_deep_detail, validate_deep_detail_meter, validate_repair, Analysis, FileType, Need,
@@ -97,7 +97,9 @@ use budget::*;
 use candidates::*;
 use carve::*;
 use filter::*;
-pub use fragments::*;
+use fragments::*;
+#[cfg(any(test, feature = "fuzzing"))]
+pub use fragments::{fuzz_fragment_join, fuzz_png_crc_oracle};
 pub use interrupt::{install_interrupt_handler, Interrupt};
 pub use metadata::*;
 pub use model::*;

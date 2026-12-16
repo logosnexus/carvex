@@ -28,7 +28,7 @@ fn vm_hwm_kib() -> Option<u64> {
 
 /// Returns correct bytes for the discovery and carving reads, then corrupted
 /// bytes for the write stage's re-read (the third full-source read after the
-/// H-38 one-pass discovery), exercising H-08's SOURCE_CHANGED path.
+/// H-38 one-pass discovery), exercising H-08's `SOURCE_CHANGED` path.
 struct SecondReadChanges {
     data: Vec<u8>,
     full_reads: Arc<AtomicUsize>,
@@ -121,10 +121,7 @@ fn dense_successful_carves_complete_within_a_working_memory_budget() {
         let delta_kib = after - before;
         assert!(
             delta_kib <= 64 * 1024,
-            "peak RSS grew by {} KiB during bounded scan (before={}, after={})",
-            delta_kib,
-            before,
-            after
+            "peak RSS grew by {delta_kib} KiB during bounded scan (before={before}, after={after})"
         );
     }
 }
@@ -169,7 +166,7 @@ fn changed_source_is_detected_before_a_file_is_written() {
     assert_eq!(
         fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(|entry| entry.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("jpg"))
             .count(),
         0

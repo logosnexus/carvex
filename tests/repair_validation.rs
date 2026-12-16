@@ -335,7 +335,7 @@ fn jpeg_mid_stream_repair_structure_mode_stays_partial() {
             assert_eq!(file["sha256_original"], sha256(cut));
             assert_eq!(
                 file["recovered_rows"].as_u64(),
-                Some(expected_rows as u64),
+                Some(u64::from(expected_rows)),
                 "at {pct}% in {mode} mode"
             );
             assert_eq!(

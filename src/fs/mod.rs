@@ -1419,18 +1419,18 @@ pub fn read_partition_table(source: &dyn ImageSource, image_len: u64) -> Result<
         let Some(type_id) = mbr.get(e + 4).copied() else {
             break;
         };
-        let start = u32::from_le_bytes([
+        let start = u64::from(u32::from_le_bytes([
             mbr.get(e + 8).copied().unwrap_or(0),
             mbr.get(e + 9).copied().unwrap_or(0),
             mbr.get(e + 10).copied().unwrap_or(0),
             mbr.get(e + 11).copied().unwrap_or(0),
-        ]) as u64;
-        let sectors = u32::from_le_bytes([
+        ]));
+        let sectors = u64::from(u32::from_le_bytes([
             mbr.get(e + 12).copied().unwrap_or(0),
             mbr.get(e + 13).copied().unwrap_or(0),
             mbr.get(e + 14).copied().unwrap_or(0),
             mbr.get(e + 15).copied().unwrap_or(0),
-        ]) as u64;
+        ]));
         if (status != 0x00 && status != 0x80) || type_id == 0 || sectors == 0 {
             continue;
         }

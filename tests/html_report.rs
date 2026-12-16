@@ -12,7 +12,7 @@ use lazare::signatures::FileType;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// An EXIF APP1 segment with Make, Model and DateTimeOriginal.
+/// An EXIF APP1 segment with Make, Model and `DateTimeOriginal`.
 fn exif_segment(make: &str, model: &str, taken: &str) -> Vec<u8> {
     let make = [make.as_bytes(), &[0]].concat();
     let model = [model.as_bytes(), &[0]].concat();

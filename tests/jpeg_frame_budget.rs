@@ -18,9 +18,8 @@ fn oversized_sof(width: u16, height: u16) -> (Vec<u8>, Analysis) {
         .expect("fixture has no SOF0");
     data[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
     data[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
-    let analysis = match lazare::signatures::jpeg::analyze(&data, true) {
-        Need::Analyzed(analysis) => analysis,
-        _ => panic!("unexpected analysis result"),
+    let Need::Analyzed(analysis) = lazare::signatures::jpeg::analyze(&data, true) else {
+        panic!("unexpected analysis result");
     };
     (data, analysis)
 }

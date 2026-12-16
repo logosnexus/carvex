@@ -15,6 +15,7 @@ pub(in crate::scan) use joins::*;
 /// candidate offsets from the fuzz bytes and calls the production join path
 /// directly; unlike the scan pipeline it deliberately does not catch panics so
 /// libFuzzer can report parser defects.
+#[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub fn fuzz_fragment_join(data: &[u8]) {
     use crate::image::fuzz_support::{bounded_u64, fragment_fuzz, MemSource};
@@ -62,6 +63,7 @@ pub fn fuzz_fragment_join(data: &[u8]) {
 }
 
 /// Hidden fuzz entry point for the H-30 PNG CRC oracle helpers.
+#[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub fn fuzz_png_crc_oracle(data: &[u8]) {
     use crate::image::fuzz_support::fragment_fuzz;
@@ -91,6 +93,7 @@ pub fn fuzz_png_crc_oracle(data: &[u8]) {
     }
 }
 
+#[cfg(any(test, feature = "fuzzing"))]
 fn fuzz_u64_at(data: &[u8], offset: usize) -> u64 {
     let mut bytes = [0u8; 8];
     for (i, byte) in bytes.iter_mut().enumerate() {

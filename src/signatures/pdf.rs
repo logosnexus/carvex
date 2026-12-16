@@ -914,7 +914,7 @@ mod tests {
         // The H-47 failure: the chosen footer is complete, but the window
         // ends inside a following %%EOF that a longer window selects.
         let d = base_pdf();
-        let mut cut = d.clone();
+        let mut cut = d;
         cut.extend_from_slice(b"\n%");
         assert!(matches!(
             analyze(&cut, false, PdfEofMode::Smart),
@@ -999,7 +999,7 @@ mod tests {
     fn stops_at_next_pdf_header_without_eof() {
         let first = b"%PDF-1.4\n1 0 obj\n<< /Length 0 >>\nstream\nendstream\nendobj\n".to_vec();
         let second = base_pdf();
-        let mut d = first.clone();
+        let mut d = first;
         d.extend_from_slice(&second);
         match analyze(&d, true, PdfEofMode::Smart) {
             Need::Analyzed(a) => {

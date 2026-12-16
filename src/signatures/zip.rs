@@ -1785,7 +1785,7 @@ mod tests {
                 None,
             );
         }
-        let mut noisy = data.clone();
+        let mut noisy = data;
         for i in (0..noisy.len()).step_by(7) {
             noisy[i] = noisy[i].wrapping_mul(31).wrapping_add(7);
             let _ = analyze(FileType::Docx, &noisy, true, None);

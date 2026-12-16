@@ -21,7 +21,7 @@ fn broken_ntfs_volume(total_sectors: u32) -> Vec<u8> {
     boot[3..7].copy_from_slice(b"NTFS");
     boot[0x0b..0x0d].copy_from_slice(&512u16.to_le_bytes());
     boot[0x0d] = 1;
-    boot[0x28..0x30].copy_from_slice(&(total_sectors as u64).to_le_bytes());
+    boot[0x28..0x30].copy_from_slice(&u64::from(total_sectors).to_le_bytes());
     boot[0x30..0x38].copy_from_slice(&0u64.to_le_bytes()); // $MFT at LCN 0
     boot[0x38..0x40].copy_from_slice(&1u64.to_le_bytes());
     boot[0x40] = 0xf6u8; // -10 clusters: 1024-byte MFT records

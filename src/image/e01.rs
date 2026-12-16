@@ -783,8 +783,8 @@ impl Geometry {
             bail!("implausible EWF bytes per sector {bytes_per_sector}");
         }
         if sectors_per_chunk != 0 && bytes_per_sector != 0 {
-            let bytes = (sectors_per_chunk as u64)
-                .checked_mul(bytes_per_sector as u64)
+            let bytes = u64::from(sectors_per_chunk)
+                .checked_mul(u64::from(bytes_per_sector))
                 .context("EWF chunk size overflow")?;
             let bytes = usize::try_from(bytes).context("EWF chunk size exceeds address space")?;
             if self.chunk_size != 0 && self.chunk_size != bytes {
@@ -799,7 +799,7 @@ impl Geometry {
         };
         if sectors != 0 {
             let bytes = sectors
-                .checked_mul(bytes_per_sector as u64)
+                .checked_mul(u64::from(bytes_per_sector))
                 .context("EWF media size overflow")?;
             if self.media_len != 0 && self.media_len != bytes {
                 bail!("EWF sections disagree on media size");

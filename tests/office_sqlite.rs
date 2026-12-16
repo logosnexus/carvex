@@ -1,5 +1,5 @@
 //! D-137: DOCX, XLSX and SQLite carving, validation and repair, end to end
-//! through the CLI. Fixtures come from real writers (LibreOffice,
+//! through the CLI. Fixtures come from real writers (`LibreOffice`,
 //! python-docx, openpyxl, SQLite 3.45); `tests/fixtures/make_d137.py`
 //! documents how they were made.
 

@@ -266,15 +266,12 @@ fn reused_row<'a>(report: &'a Value, hash: &str) -> &'a Value {
 }
 
 fn reallocated_notes(row: &Value) -> usize {
-    row["metadata_notes"]
-        .as_array()
-        .map(|notes| {
-            notes
-                .iter()
-                .filter(|note| note.as_str() == Some("fat_cluster_reallocated"))
-                .count()
-        })
-        .unwrap_or(0)
+    row["metadata_notes"].as_array().map_or(0, |notes| {
+        notes
+            .iter()
+            .filter(|note| note.as_str() == Some("fat_cluster_reallocated"))
+            .count()
+    })
 }
 
 #[test]
@@ -508,7 +505,7 @@ fn metadata_flag_rejects_incompatible_scan_modes() {
             cmd.arg("--force");
         }
         let result = cmd.output().unwrap();
-        assert_eq!(result.status.code(), Some(1), "{:?}", result);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains("--metadata"), "stderr was {stderr}");
     }
@@ -531,7 +528,7 @@ fn metadata_flag_requires_a_selected_volume() {
         ])
         .output()
         .unwrap();
-    assert!(!result.status.success(), "{:?}", result);
+    assert!(!result.status.success(), "{result:?}");
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("requires at least one selected volume"),

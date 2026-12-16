@@ -533,6 +533,7 @@ fn h30_ambiguous_png_crc_joins_are_suspect() {
     );
 }
 
+#[cfg(feature = "fuzzing")]
 #[test]
 fn h30_fuzz_helpers_are_smoke_tested() {
     lazare::scan::fuzz_png_crc_oracle(b"");
