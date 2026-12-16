@@ -18,8 +18,8 @@ Release and distributed builds never enable it (D-143).
 
 ## Workflow for a change
 
-1. **Read the objective in `guide.md`** (if relevant) and identify the ID
-   (A-xx/B-xx/C-xx/D-xx) or issue.
+1. **Identify the issue or decision ID** (D-xxx, or the next free one in
+   `docs/DECISIONS.md`) the change belongs to.
 2. **Write the red test first** (correct behavior not yet present), make the
    minimal fix, and get the test green. New tests must cite the ID in the name
    or doc-comment.
@@ -35,8 +35,7 @@ Release and distributed builds never enable it (D-143).
 
 4. **Update documentation:** `CHANGELOG.md` (the *Changed*/*Behavior changes*
    section for behavior changes), `docs/DECISIONS.md` (every consequential
-   decision — mandatory, no need to ask again except for the §3.5 cases of
-   the guide), `docs/PROGRESS.md`.
+   decision), `docs/PROGRESS.md`.
 5. **Commit:** in English, using Conventional Commits, with the ID, e.g.
    `fix(pdf): follow incremental updates past the read window [A-01]`.
    One commit = one logical change + tests + PROGRESS update; do **not** mix
@@ -117,7 +116,7 @@ fix the workflow on the branch, then create a new patch version.
 ## Decision documentation
 
 Every consequential decision (behavior change, rename, dropping a feature,
-deviation from the guide) must have an entry in `docs/DECISIONS.md` using the
+change to a documented contract) must have an entry in `docs/DECISIONS.md` using the
 template:
 
 ```markdown

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure line coverage with cargo-llvm-cov (guide-v2 §4.1 G5).
+# Measure line coverage with cargo-llvm-cov (gate G5).
 # Usage: scripts/coverage.sh [minimum-line-percentage]
 # The default floor is the measured 0.2.0 baseline (63.42%) rounded down to 60%.
 set -euo pipefail

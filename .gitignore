@@ -35,8 +35,9 @@ fuzz/corpus-cache/
 /bench/results/*.log
 /bench/lockbox/
 
-# Local remediation harness (never committed)
+# Local remediation harnesses (never committed, D-147)
 /harness.md
+/docs/*harness*.md
 
 # Release assets built locally or by the release workflow (D-146)
 /dist/
