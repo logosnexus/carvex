@@ -5198,3 +5198,29 @@ decision, and the consequences.
 - **Consequences:** clones are about 31 MB smaller. Every commit hash
   changes; existing clones and forks must re-clone. Large evidence tarballs in
   `bench/results/` stay in history (H-32).
+
+## D-149. sha2 and md-5 0.11 together; Rust version policy
+
+- **Context:** Dependabot opened separate pull requests for `sha2` 0.11 and
+  `md-5` 0.11. Neither builds alone: `ewf_write::set_identifier` called
+  `Sha256::new()` through `md5::Digest`, so one bump mixes `digest` 0.10 and
+  0.11. `sha2` 0.11.1 and later declare `rust-version = "1.88"`. The owner
+  asked for a Rust version policy that holds up in production.
+- **Decision:**
+  1. Bump both crates in one change and import `sha2::Digest` where `Sha256`
+     is used.
+  2. Two versions, two jobs. `rust-toolchain.toml` pins the newest stable
+     release (now 1.100.1), which builds, tests, lints and ships every
+     release binary; it moves to each new stable release in its own change.
+     The MSRV (`rust-version`) is the oldest Rust that builds Lazare from
+     source; it rises to 1.88 here and rises again only when a dependency or
+     a language feature needs it, as D-02 prefers a higher MSRV to a
+     held-back dependency. CI checks both.
+  3. `clippy.toml` follows the MSRV, so clippy suggests only what the MSRV
+     can compile. At 1.88 that meant 28 rewrites to `is_multiple_of` and
+     `as_chunks`, made in the same change.
+- **Consequences:** users building from source need Rust 1.88 or newer.
+  `README`, `CONTRIBUTING`, `INSTALL`, `clippy.toml` and both manifests say
+  1.88; the CI MSRV job reads `rust-version`. Release binaries are built with
+  1.100.1. Records of earlier runs that cite 1.85 or 1.100.0 stay as they
+  were.

@@ -271,7 +271,7 @@ impl Writer {
         let (dir, at) = placed.set_at;
         let (_, entries) = self.dirs.get_mut(dir).expect("directory exists");
         let set = &mut entries[at..at + placed.set_len];
-        for entry in set.chunks_exact_mut(32) {
+        for entry in set.as_chunks_mut::<32>().0.iter_mut() {
             entry[0] &= 0x7F;
         }
         if recompute_checksum {
@@ -367,7 +367,7 @@ impl Writer {
             }
             checksum = rotr32(checksum).wrapping_add(u32::from(*byte));
         }
-        for chunk in region[11 * BPS..].chunks_exact_mut(4) {
+        for chunk in region[11 * BPS..].as_chunks_mut::<4>().0.iter_mut() {
             chunk.copy_from_slice(&checksum.to_le_bytes());
         }
         image[..12 * BPS].copy_from_slice(&region);

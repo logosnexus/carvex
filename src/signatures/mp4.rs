@@ -187,7 +187,7 @@ fn check_ftyp(data: &[u8]) -> Result<Option<([u8; 4], usize)>, String> {
         return Ok(None);
     };
     let size = size as usize;
-    if !(16..=MAX_FTYP).contains(&size) || size % 4 != 0 {
+    if !(16..=MAX_FTYP).contains(&size) || !size.is_multiple_of(4) {
         return Err(format!("implausible ftyp box size {size}"));
     }
     if kind != *b"ftyp" {
@@ -578,7 +578,11 @@ impl<'a> Tables<'a> {
             8 => u64::from(*self.data.get(base + i)?),
             _ => {
                 let byte = *self.data.get(base + i / 2)?;
-                u64::from(if i % 2 == 0 { byte >> 4 } else { byte & 0x0f })
+                u64::from(if i.is_multiple_of(2) {
+                    byte >> 4
+                } else {
+                    byte & 0x0f
+                })
             }
         })
     }
@@ -812,7 +816,7 @@ pub(crate) fn plausible_header(buf: &[u8], rel: usize) -> bool {
         return false;
     };
     let size = size as usize;
-    if !(16..=MAX_FTYP).contains(&size) || size % 4 != 0 {
+    if !(16..=MAX_FTYP).contains(&size) || !size.is_multiple_of(4) {
         return false;
     }
     match fourcc(buf, rel + 8) {

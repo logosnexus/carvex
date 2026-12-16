@@ -634,7 +634,7 @@ fn encase_date(unix: u64) -> String {
 /// A random-looking version 4 identifier for the segment set, from the time,
 /// the process and `salt` (no random source is needed for uniqueness here).
 pub fn set_identifier(salt: &[u8]) -> [u8; 16] {
-    use sha2::Sha256;
+    use sha2::{Digest, Sha256};
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())

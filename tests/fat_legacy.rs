@@ -156,7 +156,7 @@ impl Volume {
             cluster = usize::from(next);
         }
         let mark = |entries: &mut Vec<u8>| {
-            for entry in entries.chunks_exact_mut(32) {
+            for entry in entries.as_chunks_mut::<32>().0.iter_mut() {
                 if u16::from_le_bytes([entry[0x1A], entry[0x1B]]) as usize == first {
                     entry[0] = 0xE5;
                 }

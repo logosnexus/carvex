@@ -415,7 +415,7 @@ impl Search<'_, '_> {
             return found;
         };
         let cluster = self.cfg.cluster;
-        if pos % cluster != 0 || pos <= last.vstart {
+        if !pos.is_multiple_of(cluster) || pos <= last.vstart {
             return found;
         }
         let pcut = last.pstart + (pos - last.vstart);

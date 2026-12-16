@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `sha2` and `md-5` move to 0.11 together; the minimum supported Rust
+  version rises from 1.85 to 1.88, which `sha2` 0.11.1 and later require
+  (D-149).
+- The pinned build toolchain moves from Rust 1.100.0 to 1.100.1 (D-149).
+- GitHub Actions, `windows-sys` 0.101 and patch releases of `anyhow`,
+  `clap`, `serde` and others updated by Dependabot.
+
 ## [0.1.0] — 2026-12-16
 
 First public version, *Lazare, veni foras*.

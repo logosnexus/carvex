@@ -594,11 +594,8 @@ impl VmdkSparse {
         }
         let raw = read_vec_at(&self.file, u64::from(sector) * SECTOR, self.table_bytes).ok()?;
         let mut table = Vec::with_capacity(self.num_gte);
-        for chunk in raw.chunks_exact(4) {
-            // `table()` is a cache lookup returning Option; a malformed entry
-            // is treated the same as any other missing grain table (H-23).
-            let bytes: [u8; 4] = chunk.try_into().ok()?;
-            table.push(u32::from_le_bytes(bytes));
+        for chunk in raw.as_chunks::<4>().0 {
+            table.push(u32::from_le_bytes(*chunk));
         }
         table.resize(self.num_gte, 0);
         let mut cache = self.tables.lock().ok()?;

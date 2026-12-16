@@ -473,7 +473,7 @@ fn legacy_entry(raw: &[u8], width: FatWidth, cluster: usize) -> Option<u32> {
         FatWidth::Fat12 => {
             let at = cluster.checked_add(cluster / 2)?;
             let pair = u16::from(*raw.get(at)?) | u16::from(*raw.get(at + 1)?) << 8;
-            u32::from(if cluster % 2 == 0 {
+            u32::from(if cluster.is_multiple_of(2) {
                 pair & 0x0FFF
             } else {
                 pair >> 4
@@ -966,7 +966,7 @@ fn scan_dir_block(
     } = *scan;
     let geom = &layout.geom;
     let mut lfn_parts: Vec<(u8, Vec<u16>, u8)> = Vec::new();
-    for (entry_index, entry) in block.data.chunks_exact(32).enumerate() {
+    for (entry_index, entry) in block.data.as_chunks::<32>().0.iter().enumerate() {
         if state.out.len() >= limits.max_entries {
             break;
         }

@@ -209,8 +209,8 @@ when that mode is selected, but `info` will say what was detected.
 
 ## 5. Build from source
 
-Lazare requires Rust 1.85 or newer (MSRV). The repository's
-`rust-toolchain.toml` pins Rust 1.100.0 for reproducible build, test and lint.
+Lazare requires Rust 1.88 or newer (MSRV). The repository's
+`rust-toolchain.toml` pins Rust 1.100.1 for reproducible build, test and lint.
 
 ```bash
 git clone https://github.com/logosnexus/lazare.git

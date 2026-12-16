@@ -593,10 +593,10 @@ pub(super) fn volume_at(volumes: &[FsInfo], offset: u64) -> Option<&FsInfo> {
 pub(super) fn aligned(offset: u64, align: AlignMode, volumes: &[FsInfo]) -> bool {
     match align {
         AlignMode::None => true,
-        AlignMode::Sector => offset % 512 == 0,
+        AlignMode::Sector => offset.is_multiple_of(512),
         AlignMode::Auto => match volume_at(volumes, offset) {
             Some(fs) => is_cluster_boundary(offset, fs),
-            None => offset % 512 == 0,
+            None => offset.is_multiple_of(512),
         },
         AlignMode::Cluster => {
             volume_at(volumes, offset).is_some_and(|fs| is_cluster_boundary(offset, fs))

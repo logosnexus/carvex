@@ -374,7 +374,7 @@ fn decode_png(bytes: &[u8], max_memory: u64) -> Option<Rgb> {
         .zip(pixels.chunks_exact_mut(width * 3))
     {
         let line = row.get(1..)?;
-        for (x, target) in out.chunks_exact_mut(3).enumerate() {
+        for (x, target) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             target.copy_from_slice(&pixel_rgb(&header, &palette, line, x)?);
         }
     }
@@ -417,7 +417,7 @@ fn shrink(image: &Rgb, max_side: u32) -> Option<Rgb> {
             let mut count = 0u64;
             for y in y0..y1 {
                 let row = image.pixels.get(y * sw * 3..(y + 1) * sw * 3)?;
-                for pixel in row.get(x0 * 3..x1 * 3)?.chunks_exact(3) {
+                for pixel in row.get(x0 * 3..x1 * 3)?.as_chunks::<3>().0 {
                     for (total, value) in sum.iter_mut().zip(pixel) {
                         *total += u64::from(*value);
                     }
