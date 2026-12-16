@@ -72,8 +72,8 @@ record what was carved, how it was validated and what was not scanned.
 ## Installation
 
 Prebuilt binaries are published for Linux (x86_64, ARM64), macOS (Apple
-silicon, Intel) and Windows (x86_64), plus a Debian package. Every archive is
-listed in `SHA256SUMS` and carries a GitHub build attestation.
+silicon, Intel) and Windows (x86_64), plus Debian and RPM packages. Every
+archive is listed in `SHA256SUMS` and carries a GitHub build attestation.
 
 **Linux and macOS** (installer verifies the checksum before installing):
 
@@ -88,6 +88,12 @@ lazare --version
 
 ```bash
 sudo apt install ./lazare_0.1.0-1_amd64.deb
+```
+
+**Fedora, RHEL and derivatives** (D-146):
+
+```bash
+sudo dnf install ./lazare-0.1.0-1.x86_64.rpm
 ```
 
 **Windows:** download `lazare-0.1.0-x86_64-pc-windows-msvc.zip` from the

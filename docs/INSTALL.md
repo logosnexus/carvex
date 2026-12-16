@@ -12,8 +12,7 @@ download, and builds from source when a prebuilt archive is not suitable.
 
 ## 1. Choose a package
 
-Each release publishes six archives, a Debian package, `SHA256SUMS` and
-`install.sh`. Unix archives contain `lazare`, `README.md`, `LICENSE` and
+Each release publishes six archives, a Debian package, an RPM package, `SHA256SUMS` and `install.sh`. Unix archives contain `lazare`, `README.md`, `LICENSE` and
 `CHANGELOG.md`; the Windows archive contains `lazare.exe` and the same
 documents.
 
@@ -26,6 +25,7 @@ documents.
 | `aarch64-apple-darwin` | macOS 11+ on Apple silicon | `lazare-0.1.0-aarch64-apple-darwin.tar.gz` |
 | `x86_64-apple-darwin` | macOS 11+ on Intel | `lazare-0.1.0-x86_64-apple-darwin.tar.gz` |
 | Debian `amd64` | Debian/Ubuntu, no runtime dependencies | `lazare_0.1.0-1_amd64.deb` |
+| RPM `x86_64` | Fedora, RHEL and its rebuilds; no runtime dependencies | `lazare-0.1.0-1.x86_64.rpm` |
 
 The musl archives are the default for x86_64 Linux. They are fully static and
 do not depend on the host glibc. The gnu archive is linked against glibc 2.28
@@ -33,10 +33,9 @@ and uses the system allocator; choose it only when a dynamically linked glibc
 binary is required. All Linux release builds use runtime CPU feature detection
 and are not compiled with `-C target-cpu=native`.
 
-The repository also commits `dist/lazare-linux-x86_64` and
-`dist/lazare-windows-x86_64.exe` as CI evidence. Those files are **not** the
-release archives: the committed Linux binary is glibc-linked and needs glibc
-2.34. Use the release assets for installation.
+Both Linux packages carry the static x86_64 musl binary. The repository does
+not commit prebuilt binaries (D-146); the release assets are the only
+binaries the project publishes.
 
 ## 2. Install with the release installer (Linux and macOS)
 
@@ -156,6 +155,30 @@ lazare --version
 The package installs `/usr/bin/lazare` plus the README and copyright under
 `/usr/share/doc/lazare/`. Its binary is static and declares no runtime
 dependencies.
+
+### Fedora, RHEL and derivatives
+
+Download the `.rpm` and `SHA256SUMS`, verify the checksum, then install:
+
+```bash
+version=0.1.0
+base="https://github.com/logosnexus/lazare/releases/download/v$version"
+rpm="lazare-${version}-1.x86_64.rpm"
+curl -fsSLO "$base/$rpm"
+curl -fsSLO "$base/SHA256SUMS"
+grep "  $rpm\$" SHA256SUMS | sha256sum -c -
+sudo dnf install "./$rpm"
+lazare --version
+# lazare 0.1.0
+```
+
+The package installs `/usr/bin/lazare`, the README under
+`/usr/share/doc/lazare/` and the licence under `/usr/share/licenses/lazare/`.
+Its binary is static and the package declares no requirements. The release
+workflow installs and runs it in Fedora and Rocky Linux 9 containers before
+publishing. The RPM is not GPG-signed; `dnf install` of a local file does not
+ask for a signature, and the checksum and the release attestation are the
+integrity checks. Remove it with `sudo dnf remove lazare`.
 
 ### `cargo binstall`
 

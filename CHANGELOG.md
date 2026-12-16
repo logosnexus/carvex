@@ -22,6 +22,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the header CRCs; stored, unencrypted files are checked with their
   CRC-32 and a fully checked archive is `verified`. Archives with encrypted
   headers are skipped. New fuzz target `archives_media`.
+- **RPM package (D-146).** Releases now also publish
+  `lazare-<version>-1.x86_64.rpm` for Fedora, RHEL and their rebuilds. It
+  carries the same static musl binary as the `.deb`, declares no
+  requirements, is listed in `SHA256SUMS` and attested; the release workflow
+  installs and runs it in Fedora and Rocky Linux 9 containers before
+  publishing.
 
 ### Changed
 
@@ -78,6 +84,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scripts/check_dist.sh` no longer passes a stale `.exe` when wine is
   missing: it reads the binary's embedded commit and rejects test hooks
   (D-144, LZ-14).
+
+### Removed
+
+- **The committed `dist/` binaries (D-146).** The repository no longer keeps
+  prebuilt Linux and Windows binaries; the release assets are the only
+  binaries the project publishes. `scripts/check_dist.sh`, its gate step and
+  the CI steps that ran the committed binaries were removed, so a source
+  change no longer needs a binary rebuild commit. `dist/` is now a
+  git-ignored output directory of the release workflow. The old binaries
+  stay in git history.
 
 ## [0.1.0] — 2026-12-15
 
