@@ -4610,3 +4610,30 @@ Decision: D-146.
 Residual risk / next: the publish job only runs on a real tag; the RPM is
         unsigned.
 ```
+
+
+### Production hygiene — D-147 (2026-12-16)
+
+```text
+Task: owner request: fix the review findings on main acbd68c to production
+        standard (items 1-13 and 15-23 of the review; item 14, history
+        rewrite, needs its own decision).
+Branch: chore/production-hygiene-d147 (from main acbd68c).
+Change: ci.yml rewritten; new fuzz.yml, dependabot.yml and composite actions
+        setup-rust and test-deps; release.yml (CI-green check, Rosetta smoke,
+        SBOM asset, timeouts); scripts/gate.sh --ci; review_repro.py timing
+        advisory; Cargo.toml include, description, workspace lints, fuzzing
+        feature; lazare-winio publishable; 27 unreferenced files removed;
+        ticket-named tests and mod.rs files renamed; SECURITY.md, CHANGELOG,
+        CONTRIBUTING, deny.toml, docs/README.md, docs/CFREDS.md updated.
+New tests: none; seeds for five fuzz targets.
+Evidence: cargo test --all-features: 681 passed, 0 failed, 10 ignored (691
+        listed, as before). clippy --all-targets --all-features -D warnings
+        clean with and without features; actionlint 1.7.12 clean;
+        render_docs --check green; the crate package (76 files) builds on its
+        own.
+Decision: D-147.
+Residual risk / next: history rewrite (item 14) and the truncating cast
+        lints are open; private vulnerability reporting must be enabled in
+        the repository settings.
+```
