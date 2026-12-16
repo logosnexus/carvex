@@ -62,7 +62,7 @@ fi
 # src/ui. The clippy deny on print_stdout/print_stderr covers the macros; this
 # also catches a direct handle to stdout/stderr, which that lint does not see.
 echo "== presentation boundary (D-126) =="
-if grep -rnE --include='*.rs' '\b(println|eprintln|print|eprint|dbg)!\s*[(\[{]|\b(std::)?io::(stderr|stdout)\(\)' src | grep -v '^src/ui/'; then
+if grep -rnE --include='*.rs' '\b(println|eprintln|print|eprint|dbg)!\s*[(\[{]|\b(std::)?io::(stderr|stdout)\(\)' src | grep -v -e '^src/ui/' -e '^src/ui\.rs:'; then
     echo "FAIL: print through crate::ui, not directly (D-126)"
     exit 1
 fi
