@@ -25,7 +25,7 @@ fn run(
         argv: vec![name.to_string()],
         ..Default::default()
     };
-    let volumes: &[fs::FsInfo] = fs_info.map(std::slice::from_ref).unwrap_or(&[]);
+    let volumes: &[fs::FsInfo] = fs_info.map_or(&[], std::slice::from_ref);
     let regions = Arc::new(Mutex::new(Vec::new()));
     let input = ScanInput {
         source: &src,
@@ -51,7 +51,7 @@ fn raw_scan_carves_jpeg_png_and_pdf() {
         ScanMode::Raw,
     );
     opts.min_size = 1;
-    let (dir, report) = run(image.clone(), opts, None, "mixed.raw");
+    let (dir, report) = run(image, opts, None, "mixed.raw");
 
     assert_eq!(report.mode, "raw");
     assert_eq!(report.files.len(), 3, "files: {:#?}", report.files);

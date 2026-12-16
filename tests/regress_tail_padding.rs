@@ -104,7 +104,7 @@ fn scan(image: &[u8], kind: &str, extra: &[&str]) -> Scan {
         "--json-report".to_string(),
         report_path.to_str().unwrap().to_string(),
     ];
-    args.extend(extra.iter().map(|s| s.to_string()));
+    args.extend(extra.iter().map(std::string::ToString::to_string));
     let proc = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(&args)
         .output()

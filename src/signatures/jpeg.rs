@@ -98,8 +98,8 @@ fn apply_sof(
     let (Some(h), Some(w)) = (be16(data, pos + 3), be16(data, pos + 5)) else {
         return Err(progress.truncated(data.len(), at_limit, "truncated SOF dimensions"));
     };
-    progress.height = h as u32;
-    progress.width = w as u32;
+    progress.height = u32::from(h);
+    progress.width = u32::from(w);
     if progress.width == 0 || progress.height == 0 {
         return Err(Need::Reject("JPEG SOF has zero dimensions".into()));
     }
@@ -601,8 +601,8 @@ pub(crate) fn frame_claim(data: &[u8]) -> Option<FrameClaim> {
                 return None;
             }
             let p = pos + 2;
-            let height = be16(data, p + 1)? as u32;
-            let width = be16(data, p + 3)? as u32;
+            let height = u32::from(be16(data, p + 1)?);
+            let width = u32::from(be16(data, p + 3)?);
             let components = *data.get(p + 5)?;
             if width == 0 || height == 0 || components == 0 {
                 return None;
@@ -700,8 +700,8 @@ fn parse_baseline_frame(data: &[u8], pos: usize) -> Option<(FrameInfo, usize)> {
     }
     let p = pos + 2;
     let precision = *data.get(p)?;
-    let height = be16(data, p + 1)? as u32;
-    let width = be16(data, p + 3)? as u32;
+    let height = u32::from(be16(data, p + 1)?);
+    let width = u32::from(be16(data, p + 3)?);
     let count = *data.get(p + 5)? as usize;
     if precision != 8 || width == 0 || height == 0 || !(1..=4).contains(&count) {
         return None;
@@ -716,8 +716,8 @@ fn parse_baseline_frame(data: &[u8], pos: usize) -> Option<(FrameInfo, usize)> {
         let q = p + 6 + 3 * i;
         let id = *data.get(q)?;
         let sampling = *data.get(q + 1)?;
-        let h = (sampling >> 4) as u32;
-        let v = (sampling & 0x0F) as u32;
+        let h = u32::from(sampling >> 4);
+        let v = u32::from(sampling & 0x0F);
         if h == 0 || v == 0 || h > 4 || v > 4 {
             return None;
         }
@@ -827,7 +827,7 @@ fn jpeg_boundary_scores(geometry: &ContinuityGeometry<'_>) -> Option<Vec<f64>> {
                 let Some(pb) = pixels.get(b + c) else {
                     continue;
                 };
-                sum += pa.abs_diff(*pb) as u64;
+                sum += u64::from(pa.abs_diff(*pb));
                 n += 1;
             }
         }
@@ -859,7 +859,7 @@ fn jpeg_band_means(geometry: &ContinuityGeometry<'_>) -> Vec<f64> {
                 let base = row + x * components;
                 for c in 0..components {
                     if let Some(p) = pixels.get(base + c) {
-                        sum += *p as u64;
+                        sum += u64::from(*p);
                         n += 1;
                     }
                 }
@@ -1036,7 +1036,7 @@ fn strict_baseline_scan_inner(
                 if len != 4 || pos.checked_add(len)? > data.len() {
                     return None;
                 }
-                restart_interval = be16(data, pos + 2)? as u32;
+                restart_interval = u32::from(be16(data, pos + 2)?);
                 pos += len;
             }
             0xDA => {
@@ -1247,8 +1247,8 @@ fn check_baseline_mcus(
     restart_interval: u32,
     extra_pos: &mut Option<usize>,
 ) -> Result<(), String> {
-    let mcu_w = (frame.width as u64).div_ceil(8 * frame.max_h as u64);
-    let mcu_h = (frame.height as u64).div_ceil(8 * frame.max_v as u64);
+    let mcu_w = u64::from(frame.width).div_ceil(8 * u64::from(frame.max_h));
+    let mcu_h = u64::from(frame.height).div_ceil(8 * u64::from(frame.max_v));
     let expected = mcu_w.saturating_mul(mcu_h);
     let mut reader = BitReader {
         data: entropy,
@@ -1264,7 +1264,7 @@ fn check_baseline_mcus(
     let mut decoded = 0u64;
     let mut restart_index = 0u8;
     while decoded < expected {
-        if restart_interval > 0 && decoded > 0 && decoded % restart_interval as u64 == 0 {
+        if restart_interval > 0 && decoded > 0 && decoded % u64::from(restart_interval) == 0 {
             match reader.take_marker(&mut None)? {
                 Marker::Restart(marker) if marker == 0xD0 + restart_index => {
                     restart_index = (restart_index + 1) & 7;

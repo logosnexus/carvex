@@ -752,7 +752,7 @@ mod tests {
         );
         assert_eq!(summary.media_len, 100_352);
         assert_eq!(summary.chunks, 4);
-        let mut padded = data.clone();
+        let mut padded = data;
         padded.resize(100_352, 0);
         assert_eq!(summary.md5, <[u8; 16]>::from(Md5::digest(&padded)));
         assert_eq!(summary.file_len, file.len() as u64);

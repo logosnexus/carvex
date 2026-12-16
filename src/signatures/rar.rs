@@ -874,7 +874,7 @@ mod tests {
             bad[at] ^= 1;
             assert_eq!(validate(&bad).validation, Validation::Partial);
 
-            let mut header = data.clone();
+            let mut header = data;
             let at = memchr::memmem::find(&header, b"b.bin").unwrap();
             header[at] ^= 1;
             let a = analysis(analyze(&header, true, None));
@@ -922,7 +922,7 @@ mod tests {
             for cut in 0..data.len() {
                 let _ = analyze(&data[..cut], true, None);
             }
-            let mut noisy = data.clone();
+            let mut noisy = data;
             for i in (0..noisy.len()).step_by(3) {
                 noisy[i] = noisy[i].wrapping_mul(29).wrapping_add(3);
                 if let Need::Analyzed(a) = analyze(&noisy, true, None) {

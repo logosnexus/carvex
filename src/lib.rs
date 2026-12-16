@@ -9,19 +9,7 @@
 #![warn(missing_docs)]
 // Presentation lives in `ui`; nothing else may write to the terminal.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
-// H-34 pedantic stage 1: low-risk readability and correctness lints. Numeric
-// casts (stage 2) and API-ergonomics lints (stage 3) are staged separately so
-// each change stays reviewable and no cast needs a blanket `allow`.
-#![warn(
-    clippy::cloned_instead_of_copied,
-    clippy::doc_markdown,
-    clippy::field_reassign_with_default,
-    clippy::manual_let_else,
-    clippy::map_unwrap_or,
-    clippy::redundant_closure_for_method_calls,
-    clippy::stable_sort_primitive,
-    clippy::uninlined_format_args
-)]
+// Lint levels shared with the rest of the workspace are in Cargo.toml (D-147).
 
 /// Command-line argument parsing and top-level command dispatch.
 pub mod cli;

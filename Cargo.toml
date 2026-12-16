@@ -4,12 +4,24 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Lazare Project"]
-description = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT32/NTFS awareness"
+description = "Forensic file carver for JPEG, PNG, PDF, Office (DOCX, XLSX, PPTX), SQLite, MP4, ZIP and RAR, with FAT32, exFAT and NTFS awareness and E01, VHD, VMDK and split-image input"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/logosnexus/lazare"
 categories = ["command-line-utilities", "filesystem"]
 keywords = ["forensics", "carving", "fat32", "ntfs", "recovery"]
+# D-147: publish only what a build from crates.io needs.  Tests, fixtures,
+# benchmarks, fuzz corpora and project records stay in the repository; the
+# crates.io limit is 10 MB and CI checks the package size.
+include = [
+  "/src/**/*.rs",
+  "/build.rs",
+  "/Cargo.toml",
+  "/Cargo.lock",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+]
 
 # Release archives put the binary and docs at the archive root, so binstall
 # needs an explicit pkg-url/bin-dir pair. The archives are built by
@@ -33,7 +45,7 @@ maintainer = "Lazare Project <logosnexus@users.noreply.github.com>"
 copyright = "2026, Lazare Project"
 license-file = ["LICENSE", "0"]
 depends = []
-extended-description = """Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX and SQLite with FAT32/NTFS awareness. The binary is statically linked and has no runtime dependencies."""
+extended-description = """Forensic file carver for JPEG, PNG, PDF, Office (DOCX, XLSX, PPTX), SQLite, MP4, ZIP and RAR, with FAT32, exFAT and NTFS awareness and E01, VHD, VMDK and split-image input. The binary is statically linked and has no runtime dependencies."""
 section = "utils"
 priority = "optional"
 assets = [
@@ -61,6 +73,29 @@ assets = [
 members = ["crates/winio"]
 exclude = ["fuzz"]
 
+# D-147: lint levels live in the manifest (previously crate attributes in
+# src/lib.rs) so every target of every member gets the same set.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# H-34 pedantic stage 1: low-risk readability and correctness lints. Numeric
+# casts (stage 2) and API-ergonomics lints (stage 3) are staged separately so
+# each change stays reviewable and no cast needs a blanket `allow`.
+[workspace.lints.clippy]
+cloned_instead_of_copied = "warn"
+doc_markdown = "warn"
+field_reassign_with_default = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+redundant_closure_for_method_calls = "warn"
+stable_sort_primitive = "warn"
+uninlined_format_args = "warn"
+redundant_clone = "warn"
+cast_lossless = "warn"
+
+[lints]
+workspace = true
+
 [lib]
 name = "lazare"
 path = "src/lib.rs"
@@ -73,12 +108,36 @@ path = "src/main.rs"
 # D-143 (LZ-11): panic and write-failure injection for the containment and
 # durability tests. Never enabled in release or distributed builds.
 test-hooks = []
+# D-147: the fixture builders and parser entry points used by the fuzz targets,
+# the seed generator and some integration tests.  Kept out of release builds.
+fuzzing = []
 
 # Needs the injection seams above; `cargo test --all-features` runs it.
 [[test]]
 name = "panic_containment"
 path = "tests/panic_containment.rs"
 required-features = ["test-hooks"]
+
+# These build container fixtures with `image::fuzz_support`.
+[[test]]
+name = "evidence_formats"
+path = "tests/evidence_formats.rs"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "e01_segments"
+path = "tests/e01_segments.rs"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "regress_container_limits"
+path = "tests/regress_container_limits.rs"
+required-features = ["fuzzing"]
+
+[[example]]
+name = "gen_fuzz_seeds"
+path = "examples/gen_fuzz_seeds.rs"
+required-features = ["fuzzing"]
 
 [dependencies]
 anyhow = "1"

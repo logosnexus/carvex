@@ -90,14 +90,14 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<Fat32Geometr
     if boot.len() < 512 {
         bail!("FAT32: boot sector is shorter than 512 bytes");
     }
-    let bps = le16(boot, 0x0b) as u32;
-    let spc = boot.get(0x0d).copied().unwrap_or(0) as u32;
-    let reserved = le16(boot, 0x0e) as u32;
-    let num_fats = boot.get(0x10).copied().unwrap_or(0) as u32;
-    let total16 = le16(boot, 0x13) as u64;
-    let total32 = le32(boot, 0x20) as u64;
-    let fat_size = le32(boot, 0x24) as u64;
-    let root_cluster = le32(boot, 0x2c) as u64;
+    let bps = u32::from(le16(boot, 0x0b));
+    let spc = u32::from(boot.get(0x0d).copied().unwrap_or(0));
+    let reserved = u32::from(le16(boot, 0x0e));
+    let num_fats = u32::from(boot.get(0x10).copied().unwrap_or(0));
+    let total16 = u64::from(le16(boot, 0x13));
+    let total32 = u64::from(le32(boot, 0x20));
+    let fat_size = u64::from(le32(boot, 0x24));
+    let root_cluster = u64::from(le32(boot, 0x2c));
     let serial = le32(boot, 0x43);
 
     if !(512..=4096).contains(&bps) || !bps.is_power_of_two() {
@@ -113,22 +113,22 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<Fat32Geometr
         bail!("FAT32: zero FAT size");
     }
 
-    let cluster_size = bps as u64 * spc as u64;
+    let cluster_size = u64::from(bps) * u64::from(spc);
     let total_from_boot = if total32 != 0 { total32 } else { total16 };
     if total_from_boot == 0 {
         bail!("FAT32: total sector count is zero");
     }
-    let available_sectors = max_len / bps as u64;
+    let available_sectors = max_len / u64::from(bps);
     let total_sectors = total_from_boot.min(available_sectors);
-    let data_start_sector = reserved as u64
-        + (num_fats as u64)
+    let data_start_sector = u64::from(reserved)
+        + u64::from(num_fats)
             .checked_mul(fat_size)
             .context("FAT32: FAT area overflow")?;
     if data_start_sector >= total_sectors {
         bail!("FAT32: data region starts beyond end of volume");
     }
     let data_sectors = total_sectors - data_start_sector;
-    let total_clusters = data_sectors / spc as u64;
+    let total_clusters = data_sectors / u64::from(spc);
     if total_clusters == 0 {
         bail!("FAT32: volume has no data clusters");
     }
@@ -143,7 +143,7 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<Fat32Geometr
         .checked_mul(4)
         .context("FAT32: FAT size overflow")?;
     let fat_area_bytes = fat_size
-        .checked_mul(bps as u64)
+        .checked_mul(u64::from(bps))
         .context("FAT32: FAT size overflow")?;
     if fat_bytes_needed > fat_area_bytes {
         bail!(
@@ -154,10 +154,10 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<Fat32Geometr
         bail!("FAT32: FAT larger than 512 MiB is not supported");
     }
     let fat_offset = offset
-        .checked_add(reserved as u64 * bps as u64)
+        .checked_add(u64::from(reserved) * u64::from(bps))
         .context("FAT32: FAT offset overflow")?;
     let data_start_byte = offset
-        .checked_add(data_start_sector * bps as u64)
+        .checked_add(data_start_sector * u64::from(bps))
         .context("FAT32: data offset overflow")?;
 
     Ok(Fat32Geometry {
@@ -175,7 +175,7 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<Fat32Geometr
         cluster_size,
         fat_bytes_needed,
         fat_offset,
-        volume_len: total_sectors * bps as u64,
+        volume_len: total_sectors * u64::from(bps),
         root_cluster,
         serial,
     })
@@ -635,7 +635,7 @@ fn reused_clusters(
 }
 
 pub(super) fn dos_datetime(date: u16, time: u16) -> Option<String> {
-    let year = 1980u32.saturating_add((date >> 9) as u32);
+    let year = 1980u32.saturating_add(u32::from(date >> 9));
     let month = (date >> 5) & 0x0F;
     let day = date & 0x1F;
     let hour = (time >> 11) & 0x1F;

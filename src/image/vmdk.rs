@@ -586,13 +586,13 @@ impl VmdkSparse {
                 return Some(Arc::clone(table));
             }
         }
-        let table_start = (sector as u64)
+        let table_start = u64::from(sector)
             .checked_mul(SECTOR)?
             .checked_add(self.table_bytes as u64)?;
         if table_start > self.file_len {
             return None;
         }
-        let raw = read_vec_at(&self.file, (sector as u64) * SECTOR, self.table_bytes).ok()?;
+        let raw = read_vec_at(&self.file, u64::from(sector) * SECTOR, self.table_bytes).ok()?;
         let mut table = Vec::with_capacity(self.num_gte);
         for chunk in raw.chunks_exact(4) {
             // `table()` is a cache lookup returning Option; a malformed entry

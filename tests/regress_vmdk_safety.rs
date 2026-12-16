@@ -35,7 +35,7 @@ fn sparse_image(
     grain_sectors: u64,
 ) -> PathBuf {
     let path = dir.join(name);
-    let capacity = gd_entries as u64 * num_gte as u64 * grain_sectors;
+    let capacity = u64::from(gd_entries) * u64::from(num_gte) * grain_sectors;
     let mut file = vec![0u8; 512 * 4 + num_gte as usize * 4];
     file[0..4].copy_from_slice(b"KDMV");
     le32(&mut file, 4, 1); // version

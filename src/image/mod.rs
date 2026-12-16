@@ -17,6 +17,8 @@ mod vmdk;
 /// Hidden fixture builders shared by fuzz targets and parser property tests.
 // H-11: fixture-only builders use fixed slices and infallible test data; the
 // production parsers above remain subject to the deny list.
+// D-147: compiled only for tests and the `fuzzing` feature, never in release.
+#[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 pub mod fuzz_support;

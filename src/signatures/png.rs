@@ -279,6 +279,8 @@ pub(crate) fn png_first_crc_gap(data: &[u8], max_end: usize) -> Option<PngCrcGap
 
 /// CRC-32 over a chunk type split across a head prefix and a tail suffix.
 /// This is only a candidate signal; the decode validator remains authoritative.
+/// Only the fuzz entry point exercises it so far.
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn png_split_chunk_crc_ok(
     ctype: &[u8; 4],
     prefix: &[u8],
@@ -424,9 +426,9 @@ fn png_row_len(p: &PngProgress) -> Option<usize> {
         6 => 4,
         _ => return None,
     };
-    let bits = (p.width as u64)
+    let bits = u64::from(p.width)
         .checked_mul(channels)?
-        .checked_mul(p.bit_depth as u64)?;
+        .checked_mul(u64::from(p.bit_depth))?;
     usize::try_from(bits.div_ceil(8)).ok()?.checked_add(1)
 }
 

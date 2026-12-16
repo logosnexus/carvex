@@ -992,7 +992,7 @@ mod tests {
         for cut in 0..data.len() {
             let _ = analyze(&data[..cut], true, None);
         }
-        let mut noisy = data.clone();
+        let mut noisy = data;
         for i in (0..noisy.len()).step_by(5) {
             noisy[i] = noisy[i].wrapping_mul(29).wrapping_add(3);
             if let Need::Analyzed(a) = analyze(&noisy, true, None) {

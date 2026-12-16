@@ -113,7 +113,7 @@ fn small_png_windows_stay_under_half_the_image() {
     );
     let files = fs::read_dir(dir.path())
         .expect("output dir")
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|entry| entry.path().is_file())
         .count();
     assert_eq!(files, report.stats.carved, "one output per carved file");

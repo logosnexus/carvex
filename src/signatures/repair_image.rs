@@ -181,9 +181,9 @@ fn parse_png_repair(data: &[u8], limits: ValidationLimits) -> Result<PngRepairLa
         6 => 4,
         _ => return Err("unsupported PNG colour type".into()),
     };
-    let pixels = (width as u64)
+    let pixels = u64::from(width)
         .checked_mul(channels)
-        .and_then(|v| v.checked_mul(depth as u64))
+        .and_then(|v| v.checked_mul(u64::from(depth)))
         .ok_or_else(|| "PNG row size overflow".to_string())?;
     let rowbytes = usize::try_from(
         pixels
@@ -195,7 +195,7 @@ fn parse_png_repair(data: &[u8], limits: ValidationLimits) -> Result<PngRepairLa
     .checked_add(1)
     .ok_or_else(|| "PNG row size overflow".to_string())?;
     let expected = (rowbytes as u64)
-        .checked_mul(height as u64)
+        .checked_mul(u64::from(height))
         .ok_or_else(|| "PNG image size overflow".to_string())?;
     if expected > limits.max_validator_memory {
         return Err("PNG repair exceeds the decode-validation budget".into());
@@ -343,7 +343,7 @@ type JpegEntropyBits = (Vec<u8>, Vec<usize>, Vec<usize>);
 fn decode_symbol(bits: &mut BitReader<'_>, table: &HuffmanTable) -> Option<u8> {
     let mut code = 0u16;
     for length in 1u8..=16 {
-        let bit = bits.read_bit()? as u16;
+        let bit = u16::from(bits.read_bit()?);
         code = code.checked_shl(1)?.checked_add(bit)?;
         if let Some(symbol) = table.get(&(length, code)) {
             return Some(*symbol);
@@ -505,8 +505,10 @@ fn scan_jpeg_repair_markers(data: &[u8]) -> Result<JpegMarkerScan, String> {
 }
 
 fn parse_jpeg_sof(sof_body: &[u8]) -> Result<JpegSofInfo, String> {
-    let height = u16be(sof_body, 1).ok_or_else(|| "invalid repair structure".to_string())? as u32;
-    let width = u16be(sof_body, 3).ok_or_else(|| "invalid repair structure".to_string())? as u32;
+    let height =
+        u32::from(u16be(sof_body, 1).ok_or_else(|| "invalid repair structure".to_string())?);
+    let width =
+        u32::from(u16be(sof_body, 3).ok_or_else(|| "invalid repair structure".to_string())?);
     let components = *sof_body
         .get(5)
         .ok_or_else(|| "JPEG SOF component count is missing".to_string())?
@@ -542,10 +544,11 @@ fn parse_jpeg_sof(sof_body: &[u8]) -> Result<JpegSofInfo, String> {
                     .ok_or_else(|| "invalid repair structure".to_string())?,
             )
             .ok_or_else(|| "invalid repair structure".to_string())?;
-        let h = hv
-            .checked_shr(4)
-            .ok_or_else(|| "invalid repair structure".to_string())? as u32;
-        let v = (hv & 0x0F) as u32;
+        let h = u32::from(
+            hv.checked_shr(4)
+                .ok_or_else(|| "invalid repair structure".to_string())?,
+        );
+        let v = u32::from(hv & 0x0F);
         if h == 0 || v == 0 {
             return Err("JPEG component sampling is invalid".into());
         }
