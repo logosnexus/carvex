@@ -4631,7 +4631,11 @@ Evidence: cargo test --all-features: 681 passed, 0 failed, 10 ignored (691
         listed, as before). clippy --all-targets --all-features -D warnings
         clean with and without features; actionlint 1.7.12 clean;
         render_docs --check green; the crate package (76 files) builds on its
-        own.
+        own; gate.sh --ci GREEN locally. On 9b573e0: CI run 49712470272 all
+        jobs success; fuzz run 49712470193 18/18 targets success (60 s each);
+        release dry run 49712511780 (workflow_dispatch, publish=false): prepare
+        and all six builds succeeded, publish skipped, and the x86_64 macOS
+        binary ran under Rosetta 2 (--version and a raw scan).
 Decision: D-147.
 Residual risk / next: history rewrite (item 14) and the truncating cast
         lints are open; private vulnerability reporting must be enabled in
