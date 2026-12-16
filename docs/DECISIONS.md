@@ -5042,3 +5042,35 @@ decision, and the consequences.
 - **Known effect:** with `--sync none` the HTML report is no longer flushed
   before its rename. A binary built before D-144 fails the static dist check
   until it is rebuilt.
+
+## D-145. Split `src/scan.rs` into stage modules (2026-12-16)
+
+- **Context:** review finding LZ-13: `src/scan.rs` held the whole scan
+  pipeline in one file of 9,864 lines (about 1,040 of them unit tests), which
+  made cross-cutting changes such as the budget and output rules of LZ-04 and
+  LZ-05 hard to review. D-143 and D-144 deferred it as a pure refactor.
+- **Decision:** move the code along its existing seams, unchanged, into
+  `src/scan/`: `options.rs` (`ScanOptions`, modes, default limits),
+  `budget.rs` (time, work and memory budgets), `model.rs` (report types,
+  `ToolInfo` and the build-commit marker), `plan.rs` (validation, extent plan,
+  task list, worker pool), `candidates.rs` (header search, sessions),
+  `carve.rs` and `repair.rs` (one candidate), `fragments/` (B-06:
+  `mod.rs`, `gap.rs`, `joins.rs`, `head.rs`), `filter.rs` (post-filter),
+  `output.rs` (writing, `--sync`, manifest), `metadata.rs` (deleted-metadata
+  pass) and `summary.rs` (console). `scan.rs` keeps the orchestration
+  (`run_scan`, `partial_report`), the shared pipeline types and the test
+  hooks; its unit-test modules moved to `src/scan/tests/` under the same
+  module names. Public items are re-exported, so every `lazare::scan::` path
+  is unchanged; items shared between stages are `pub(super)` (or
+  `pub(in crate::scan)` inside `fragments/`), and the rest stay private.
+  The B-06 section comment, every doc comment and every function body moved
+  verbatim; only visibility and the per-file module comment were added.
+- **Consequences:** no behaviour change. The test list (691 tests, 681 run
+  and 10 ignored) is identical before and after; the rustdoc index of
+  `lazare::scan` is identical; the release binary built before and after
+  produced identical carved files, CSV reports and JSON reports (apart from
+  timings and the commit) on seven scans of the smoke FAT32 image and a mixed
+  raw image (default, metadata, B-06, `--max-fragments 4`, `--repair`,
+  `--min-score`/`--max-output`, small work limits). The dist binaries were
+  rebuilt because `check_dist.sh` compares the source tree with their commit.
+
