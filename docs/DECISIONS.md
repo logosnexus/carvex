@@ -5180,3 +5180,21 @@ decision, and the consequences.
   hang; a release needs CI green first. The crate can be published once
   `lazare-winio` is published. Library callers that used `fuzz_support`
   must enable the `fuzzing` feature.
+
+## D-148. Rewrite history without `dist/` (2026-12-16)
+
+- **Context:** D-146 stopped committing prebuilt binaries but kept them in
+  history: about 31 MB of the 69 MB repository were old `dist/lazare-*`
+  binaries that every clone downloads. D-147 left the rewrite for a separate
+  decision because it changes every commit hash. The owner decided to rewrite
+  the history.
+- **Decision:**
+  1. Before the rewrite, every branch was saved in a git bundle outside the
+     repository.
+  2. `main` is fast-forwarded to the D-147 branch, then `git filter-repo
+     --path dist/ --invert-paths` rewrites every branch; commit messages and
+     records that cite old short hashes are mapped to the new ones. Branches
+     are force-pushed.
+- **Consequences:** clones are about 31 MB smaller. Every commit hash
+  changes; existing clones and forks must re-clone. Large evidence tarballs in
+  `bench/results/` stay in history (H-32).

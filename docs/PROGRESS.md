@@ -4641,3 +4641,15 @@ Residual risk / next: history rewrite (item 14) and the truncating cast
         lints are open; private vulnerability reporting must be enabled in
         the repository settings.
 ```
+
+
+### History rewrite without dist/ — D-148 (2026-12-16)
+
+```text
+Task: owner decision: do review item 14 (drop dist/ from history) and merge
+        D-147 into main.
+Change: main fast-forwarded to the D-147 branch; history rewritten with
+        git filter-repo --path dist/ --invert-paths on all branches.
+Backup: git bundle of all branches, saved outside the repository.
+Decision: D-148.
+```
