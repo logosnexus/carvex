@@ -25,6 +25,7 @@
 fuzz/target/
 fuzz/artifacts/
 fuzz/coverage/
+fuzz/corpus-cache/
 
 # Generated validation artifacts (evidence is summarized in docs/VALIDATION.md)
 /bench/results/fuzz/

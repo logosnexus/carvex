@@ -27,6 +27,10 @@ jobs:
   prepare:
     name: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -40,6 +44,8 @@ jobs:
       - name: Resolve version and release mode
         id: meta
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
@@ -71,6 +77,19 @@ jobs:
 
           epoch="$(git log -1 --format=%ct)"
           python3 scripts/release_notes.py --check "$version"
+
+          # D-147: publish only a commit that already passed CI.  Push the tag
+          # after the ci workflow on that commit is green (or re-run this job).
+          if [ "$publish" = "true" ]; then
+            green="$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" \
+              --jq '.total_count')"
+            if [ "${green:-0}" -lt 1 ]; then
+              echo "::error::no successful ci workflow run for $GITHUB_SHA; wait for CI, then re-run this job"
+              exit 1
+            fi
+            echo "CI passed for $GITHUB_SHA"
+          fi
 
           {
             echo "### Lazare release"
@@ -119,22 +138,17 @@ jobs:
             os: macos-26
             build: cargo
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
+      - uses: ./.github/actions/setup-rust
         with:
-          # rust-toolchain.toml pins 1.100.0. Install the targets for that
-          # toolchain explicitly; the action's default (stable) is overridden by
-          # the file when cargo runs.
-          toolchain: "1.100.0"
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-${{ matrix.target }}
+          cache-key: release-${{ matrix.target }}
       - name: Install Zig and cargo-zigbuild
         if: matrix.build == 'zigbuild'
         shell: bash
@@ -209,9 +223,15 @@ jobs:
                 || { echo "::error::minimum GLIBC $max_glibc exceeds 2.28"; exit 1; }
               ;;
           esac
-          # The x86_64 macOS binary is cross-built on an arm64 runner; it is
-          # verified by CI's native macOS test job, not executed here.
-          if [ "${{ matrix.target }}" != "x86_64-apple-darwin" ]; then
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            # D-147: the x86_64 binary is cross-built on an arm64 runner, so
+            # run it under Rosetta 2.  CI's macOS job only tests arm64.
+            if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+              echo "::error::Rosetta 2 is not available on this runner; cannot run the x86_64 binary"
+              exit 1
+            fi
+            arch -x86_64 "$bin" --version
+          else
             if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
               # Ubuntu 26.04 dropped the qemu-user-static package; qemu-user
               # now ships the static emulators. Older images name the binary
@@ -226,7 +246,7 @@ jobs:
             fi
           fi
       - name: Smoke scan (Unix)
-        if: runner.os != 'Windows' && matrix.target != 'x86_64-apple-darwin'
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -238,6 +258,8 @@ jobs:
           runner=()
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
             runner=("$QEMU_AARCH64")
+          elif [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            runner=(arch -x86_64)
           fi
           # macOS runs bash 3.2, where an empty "${runner[@]}" trips set -u.
           ${runner[@]+"${runner[@]}"} "$bin" scan "$img" -o "$out" --mode raw --no-fs \
@@ -350,6 +372,7 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     needs: [prepare, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
@@ -366,6 +389,16 @@ jobs:
           path: dist
           pattern: release-*
           merge-multiple: true
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: sbom
+      - name: Write SBOM
+        # D-147: ship the SPDX SBOM with the release so users can audit the
+        # dependency tree of the binaries they download.
+        shell: bash
+        run: |
+          python3 scripts/sbom.py \
+            --out "dist/lazare-${{ needs.prepare.outputs.version }}.spdx.json"
       - name: Verify assets and write SHA256SUMS
         shell: bash
         run: |
@@ -390,7 +423,7 @@ jobs:
             cd dist
             find . -maxdepth 1 -type f \
               \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' \
-              -o -name 'install.sh' \) \
+              -o -name 'install.sh' -o -name '*.spdx.json' \) \
               -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
             sha256sum -c SHA256SUMS
             cat SHA256SUMS

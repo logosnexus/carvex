@@ -1,14 +1,23 @@
 name: CI
 
+# D-147: every job has a time limit, each check runs in one job only, every
+# action is pinned to a commit, and the toolchain comes from
+# rust-toolchain.toml through .github/actions/setup-rust. Fuzzing has its own
+# workflow (fuzz.yml) with a nightly schedule.
+
 on:
   push:
   pull_request:
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A push and a pull request for the same branch share one group, so only the
+# newest run of a branch keeps going. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,13 +27,17 @@ jobs:
   workflow-lint:
     name: actionlint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install actionlint
         run: |
+          set -euo pipefail
           curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o actionlint.tar.gz
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
           tar -xzf actionlint.tar.gz actionlint
           sudo install -m 0755 actionlint /usr/local/bin/actionlint
           actionlint -version
@@ -34,8 +47,12 @@ jobs:
   release-tools:
     name: release tooling
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-tools
       - name: Check release scripts and changelog
         run: |
           set -euo pipefail
@@ -54,6 +71,14 @@ jobs:
             --binary /tmp/lazare --out /tmp/lazare-package --mtime 0
           tar -tzf /tmp/lazare-package/lazare-"$version"-x86_64-unknown-linux-musl.tar.gz \
             | LC_ALL=C sort
+      - name: The crate package stays under the crates.io limit
+        run: |
+          set -euo pipefail
+          cargo package --list --locked --allow-dirty > package-files.txt
+          size="$(grep -v -e '^Cargo.toml.orig$' -e '^.cargo_vcs_info.json$' package-files.txt \
+            | tr '\n' '\0' | xargs -0 du -cb | tail -n 1 | cut -f1)"
+          echo "crate package: $(wc -l < package-files.txt) files, $size bytes"
+          [ "$size" -lt 8000000 ] || { echo "::error::crate package is $size bytes (crates.io limit 10 MB)"; exit 1; }
 
   test:
     name: test (${{ matrix.os }})
@@ -62,37 +87,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       LAZARE_REQUIRE_MKNTFS: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
-        with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Install ntfs-3g on Linux
-        if: runner.os == 'Linux'
-        run: |
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y ntfs-3g; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep 10
-          done
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Install Pillow test oracle
-        run: python -m pip install --disable-pip-version-check Pillow==12.2.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/test-deps
       - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         id: tests
         shell: bash
@@ -111,155 +117,82 @@ jobs:
         run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: "-D warnings"
-      - name: Release build
-        run: cargo build --release --locked
 
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the MSRV toolchain
+        run: |
+          set -euo pipefail
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          toolchain: "1.85"
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked
+          key: msrv
+      - run: cargo check --locked --workspace
 
-  security:
+  dependencies:
     name: dependencies
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-  smoke:
-    name: benchmark smoke
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
-        with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
-      - run: python3 bench/run_benchmark.py --smoke
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Advisories, licences, bans and sources, as configured in deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   coverage:
     name: coverage (≥70%)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       LAZARE_REQUIRE_MKNTFS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
         with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-      - name: Install ntfs-3g
-        run: |
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y ntfs-3g; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep 10
-          done
-      - uses: actions/setup-python@v5
+          cache-key: coverage
+      - uses: ./.github/actions/test-deps
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          python-version: '3.13'
-      - name: Install Pillow test oracle
-        run: python -m pip install --disable-pip-version-check Pillow==12.2.0
-      - uses: taiki-e/install-action@cargo-llvm-cov
+          tool: cargo-llvm-cov
       - name: Coverage floor (ratchet 70, next 75)
         run: scripts/coverage.sh 70
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lcov
           path: bench/results/coverage/lcov.info
 
-  fuzz:
-    name: fuzz (${{ matrix.target }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          [jpeg, png, pdf, fat32_boot, ntfs_boot, ntfs_mft, partition_table,
-           fuzz_e01, fuzz_vhd, fuzz_vmdk, fuzz_split_names, fuzz_open_image,
-           fuzz_fragment_join, free_stream, fat32_dir, ntfs_deleted_mft,
-           office_sqlite, archives_media]
-    env:
-      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '600' || '60' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: fuzz
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
-      - name: Fuzz smoke (60 s on push/PR, 10 min nightly)
-        working-directory: fuzz
-        # The repository pins 1.100.0 in rust-toolchain.toml.  An explicit
-        # +nightly is required because cargo-fuzz passes -Z flags to rustc.
-        run: cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=4096
-      - name: Upload crash artifact
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-${{ matrix.target }}
-          path: fuzz/artifacts/
-          if-no-files-found: ignore
-
   release-gate:
     name: release gate (G0-G9)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       LAZARE_REQUIRE_MKNTFS: "1"
+      # D-147: wall-clock ratios are reported, not gated, on shared runners.
+      LAZARE_TIMING_ADVISORY: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
+      - uses: ./.github/actions/setup-rust
         with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Install ntfs-3g
-        run: |
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y ntfs-3g; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep 10
-          done
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Install Pillow test oracle
-        run: python -m pip install --disable-pip-version-check Pillow==12.2.0
-      - name: Run scripts/gate.sh
+          cache-key: gate
+      - uses: ./.github/actions/test-deps
+      - name: Run scripts/gate.sh --ci
         id: gate
         run: |
           set -o pipefail
-          bash scripts/gate.sh 2>&1 | tee gate.log
+          bash scripts/gate.sh --ci 2>&1 | tee gate.log
       - name: Gate failure detail
         if: failure() && steps.gate.outcome == 'failure'
         run: |
           {
-            grep -E '^(FAIL|XPASS|GATE FAILED|GATE INCOMPLETE|PERF FAIL|DIST STALE|G9 FAIL|G9 DIFF)|scenario\(s\)' gate.log || true
+            grep -E '^(FAIL|XPASS|GATE FAILED|GATE INCOMPLETE|PERF FAIL|G9 FAIL|G9 DIFF)|scenario\(s\)' gate.log || true
             # Surface the failing test name and assertion; the gate log is not
             # otherwise reachable without repository admin rights.
             grep -E '^test .* FAILED$|^failures:$|^---- .* stdout ----|^thread .* panicked at|^assertion .* failed|^test result: FAILED' gate.log | tail -n 20 || true
@@ -270,73 +203,26 @@ jobs:
             | awk '!seen[$0]++' \
             | while IFS= read -r line; do echo "::error::$line"; done
 
-  review-repro:
-    name: review repro assertions
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
-        with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
-      # D-143 (LZ-11): X06 injects a panic, which only a test-hooks build can.
-      - run: cargo build --locked --features test-hooks --target-dir target/hooks
-      - name: Generate smoke fixture
-        # The large bench/images/*.img fixtures are git-ignored. Use the same
-        # no-root FAT32 fixture as the gate smoke test; R7/R8 still SKIP
-        # without an NTFS image, but the FAT32-dependent controls can run.
-        # Keep the workdir outside target/ so rust-cache cannot restore a
-        # stale X05 fixture from an earlier commit.
-        run: |
-          REPRO_ROOT="$RUNNER_TEMP/lazare-repro"
-          rm -rf "$REPRO_ROOT"
-          mkdir -p "$REPRO_ROOT/work"
-          python3 scripts/make_smoke_image.py --out "$REPRO_ROOT/fixture"
-      - name: Run X01-X24 controls
-        id: repro
-        run: |
-          REPRO_ROOT="$RUNNER_TEMP/lazare-repro"
-          set -o pipefail
-          python3 scripts/review_repro.py --lazare target/release/lazare \
-            --lazare-hooks target/hooks/debug/lazare \
-            --corpus bench/corpus --workdir "$REPRO_ROOT/work" \
-            --assert --xfail scripts/repro_xfail.txt \
-            --fat32-image "$REPRO_ROOT/fixture/smoke_fat32.img" 2>&1 | tee repro.log
-      - name: Repro failure detail
-        if: failure() && steps.repro.outcome == 'failure'
-        run: |
-          { grep -E '^(FAIL|XPASS)|scenario\(s\)' repro.log || true; } \
-            | tail -n 10 \
-            | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
-            | cut -c1-200 \
-            | while IFS= read -r line; do echo "::error::$line"; done
-
   musl-smoke:
-    name: Linux musl packaged binary smoke
+    name: Linux musl binary smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
         with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
-        with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+          cache-key: musl
       - name: Install musl linker
         run: |
+          set -euo pipefail
           for attempt in 1 2 3; do
             if sudo apt-get update && sudo apt-get install -y musl-tools; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
+              exit 0
             fi
             sleep 10
           done
+          exit 1
       - name: Build musl release binary
         id: musl_build
         run: |
@@ -354,6 +240,7 @@ jobs:
         run: python3 scripts/make_smoke_image.py --out target/ci-smoke
       - name: Execute musl binary
         run: |
+          set -euo pipefail
           BIN=target/x86_64-unknown-linux-musl/release/lazare
           IMG=target/ci-smoke/smoke_fat32.img
           "$BIN" --version
@@ -364,18 +251,15 @@ jobs:
             --json-report target/musl-scan/report.json
           test -f target/musl-scan/report.json
 
-  windows-packaged:
-    name: Windows packaged binary smoke
+  windows-release:
+    name: Windows release binary smoke
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
         with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
-        with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
-      - uses: Swatinem/rust-cache@v2
+          cache-key: windows-release
       - run: cargo build --release --locked
       - name: Generate smoke fixture
         # bench/images/*.img are git-ignored and absent on a clean checkout.
@@ -391,9 +275,9 @@ jobs:
             --mode raw --no-fs --types jpeg --max-candidates 500 --quiet `
             --json-report target\windows-scan\report.json
           if (-not (Test-Path target\windows-scan\report.json)) {
-            throw "no report written by packaged Windows binary"
+            throw "no report written by the Windows release binary"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lazare-windows-ci
           path: target/release/lazare.exe
@@ -401,22 +285,14 @@ jobs:
   sbom:
     name: SBOM
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master @ 2026-12-09
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust
         with:
-          # D-143 (LZ-12): the same toolchain as rust-toolchain.toml.
-          toolchain: "1.100.0"
+          cache-key: sbom
       - run: python3 scripts/sbom.py --out bench/results/sbom.spdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sbom
           path: bench/results/sbom.spdx.json
-
-  status-labels:
-    name: status labels (H-31)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Reconcile PROGRESS and REVIEW_RESPONSE
-        run: python3 scripts/check_status.py

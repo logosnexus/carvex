@@ -178,6 +178,20 @@ def run_lazare(
 # Scenarios
 
 
+
+def timing_failure(message: str) -> str:
+    """Return a wall-clock ratio failure, or "" when timing is advisory.
+
+    D-147: shared CI runners vary by 10-30% between two runs of the same
+    binary, so a ratio between two timings fails at random there (X15 on
+    c3851ff, D-146). CI sets LAZARE_TIMING_ADVISORY=1: the ratio is printed
+    and the check passes. Output and counter assertions are never advisory.
+    """
+    if os.environ.get("LAZARE_TIMING_ADVISORY") == "1":
+        print(f"ADVISORY timing: {message}", flush=True)
+        return ""
+    return message
+
 def case_r1(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """F-01: a PDF revision after an early %%EOF must not be lost."""
     filler = b" " * (2 * 1024 * 1024 - len(base_pdf()) - 512)
@@ -1443,7 +1457,7 @@ def case_x23(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     if rc1!=0 or rcn!=0:
         return f"exit codes {rc1},{rcn}"
     if tn > t1 * 1.10 and tn - t1 > 0.2:
-        return f"default {tn:.2f}s slower than 1 thread {t1:.2f}s"
+        return timing_failure(f"default {tn:.2f}s slower than 1 thread {t1:.2f}s")
     return ""
 
 def _x06_image(work: Path, corpus: Path) -> tuple[Path, bytes, bytes, int] | None:
@@ -1728,12 +1742,14 @@ def case_x15(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     if _x15_outputs(ordinary_res) != _x15_outputs(plain_res):
         return "ordinary: fragment recovery changed the carved outputs"
     if paired_ratios[1] > 1.10:
-        return (
+        failure = timing_failure(
             "ordinary: median paired B-06/plain runtime ratio {:.3f} exceeds 1.10 "
             "(plain median {:.3f}s, B-06 median {:.3f}s)".format(
                 paired_ratios[1], plain_times[1], bgc_times[1]
             )
         )
+        if failure:
+            return failure
 
     # 4. The result must not depend on the worker count.
     single, _ = _x15_scan(lazare, work, "realistic_single", real_img, bgc_args + ["--threads", "1"])

@@ -1,0 +1,48 @@
+name: Set up Rust
+description: >-
+  Install the toolchain pinned in rust-toolchain.toml (the single source of the
+  version, D-147), optional extra targets and components, and the Cargo cache.
+inputs:
+  targets:
+    description: Space-separated extra targets for the pinned toolchain.
+    required: false
+    default: ""
+  components:
+    description: Space-separated extra components for the pinned toolchain.
+    required: false
+    default: ""
+  cache-key:
+    description: Extra key for the Cargo cache.
+    required: false
+    default: ""
+  cache-workspaces:
+    description: Workspaces for the Cargo cache (rust-cache syntax).
+    required: false
+    default: ". -> target"
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        # rustup >= 1.28 installs the toolchain named by rust-toolchain.toml
+        # only on request; older rustup installs it on first use.
+        rustup toolchain install || rustup show active-toolchain
+        if [ -n "$TARGETS" ]; then
+          # shellcheck disable=SC2086
+          rustup target add $TARGETS
+        fi
+        if [ -n "$COMPONENTS" ]; then
+          # shellcheck disable=SC2086
+          rustup component add $COMPONENTS
+        fi
+        rustc --version
+        cargo --version
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.cache-key }}
+        workspaces: ${{ inputs.cache-workspaces }}
