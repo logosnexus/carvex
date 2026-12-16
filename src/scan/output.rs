@@ -1,0 +1,902 @@
+//! Writing carved files: streamed payloads, atomic publication, `--sync`, the
+//! output limit and the manifest.
+
+use super::*;
+
+/// Stream one source range into a file and a live SHA-256 context.
+fn stream_range(
+    source: &dyn ImageSource,
+    writer: &mut dyn Write,
+    hasher: &mut sha2::Sha256,
+    offset: u64,
+    len: u64,
+    scratch: &mut [u8],
+) -> Result<()> {
+    let mut remaining = len;
+    let mut at = offset;
+    while remaining > 0 {
+        let chunk = usize::try_from(remaining.min(scratch.len() as u64)).unwrap_or(scratch.len());
+        if chunk == 0 {
+            bail!("write buffer is empty");
+        }
+        let Some(scratch_chunk) = scratch.get_mut(..chunk) else {
+            bail!("write buffer is smaller than the requested chunk");
+        };
+        read_exact_at(source, scratch_chunk, at)
+            .with_context(|| format!("cannot re-read carved bytes at offset {at}"))?;
+        let written: &[u8] = scratch_chunk;
+        writer
+            .write_all(written)
+            .with_context(|| "cannot stream carved bytes to a temporary file")?;
+        hasher.update(written);
+        at = at.saturating_add(chunk as u64);
+        remaining -= chunk as u64;
+    }
+    Ok(())
+}
+
+struct OutputPaths {
+    seq: u64,
+    rel_path: String,
+    path: PathBuf,
+    tmp: PathBuf,
+}
+
+fn output_paths(
+    idx: usize,
+    data: &CarvedData,
+    volumes: &[FsInfo],
+    multi: bool,
+    out_dir: &Path,
+) -> OutputPaths {
+    let seq = idx as u64 + 1;
+    let filename = format!(
+        "{:05}_{}_{:016x}.{}",
+        seq,
+        data.candidate.kind.ext(),
+        data.candidate.offset,
+        data.candidate.kind.ext()
+    );
+    let rel_path = if multi {
+        let part = volumes
+            .iter()
+            .position(|v| {
+                data.candidate.offset >= v.offset
+                    && data.candidate.offset < v.offset.saturating_add(v.length)
+            })
+            .map_or(1, |i| {
+                volumes
+                    .get(i)
+                    .and_then(|volume| volume.partition_index)
+                    .unwrap_or(i + 1)
+            });
+        format!("part{part}/{filename}")
+    } else {
+        filename.clone()
+    };
+    let path = out_dir.join(&rel_path);
+    // H-58: the temporary name is created by `create_private_temp` after the
+    // parent exists; nothing predictable is reserved here.
+    OutputPaths {
+        seq,
+        rel_path,
+        path,
+        tmp: PathBuf::new(),
+    }
+}
+
+fn stream_file_digest(
+    source: &dyn ImageSource,
+    mut file: File,
+    data: &CarvedData,
+    scratch: &mut [u8],
+    fail_after: Option<u64>,
+) -> Result<(String, File)> {
+    let mut hasher = sha2::Sha256::new();
+    // D-144: the failing writer exists only with `test-hooks`; without it
+    // `fail_after` is always `None`.
+    #[cfg(feature = "test-hooks")]
+    if let Some(limit) = fail_after {
+        let mut writer = FailingWriter {
+            inner: &mut file,
+            remaining: limit,
+        };
+        stream_payload(source, &mut writer, &mut hasher, data, scratch)?;
+        return Ok((hex(&hasher.finalize()), file));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _: Option<u64> = fail_after;
+    stream_payload(source, &mut file, &mut hasher, data, scratch)?;
+    Ok((hex(&hasher.finalize()), file))
+}
+
+/// H-57: the payload writer shared by the normal path and the deterministic
+/// write-failure test seam.
+fn stream_payload(
+    source: &dyn ImageSource,
+    file: &mut dyn Write,
+    hasher: &mut sha2::Sha256,
+    data: &CarvedData,
+    scratch: &mut [u8],
+) -> Result<()> {
+    if let Some(bytes) = data.repair_replacement.as_deref() {
+        file.write_all(bytes)
+            .with_context(|| "cannot write cropped repair output")?;
+        hasher.update(bytes);
+    } else {
+        match &data.payload {
+            PayloadSpec::Range { offset, len } => {
+                stream_range(source, file, hasher, *offset, *len, scratch)?;
+            }
+            PayloadSpec::Join { fragments } => {
+                for fragment in fragments {
+                    stream_range(source, file, hasher, fragment.offset, fragment.len, scratch)?;
+                }
+            }
+        }
+    }
+    if !data.repair_suffix.is_empty() {
+        file.write_all(&data.repair_suffix)
+            .with_context(|| "cannot append repair suffix")?;
+        hasher.update(&data.repair_suffix);
+    }
+    Ok(())
+}
+
+/// H-57: deterministic write-failure injection for the CLI test. It is inert
+/// unless both variables are set and the target matches the output path, and
+/// it exists only in builds with the `test-hooks` feature (D-143, LZ-11).
+#[cfg(not(feature = "test-hooks"))]
+#[inline(always)]
+fn injected_write_limit(_rel_path: &str) -> Option<u64> {
+    None
+}
+
+#[cfg(feature = "test-hooks")]
+fn injected_write_limit(rel_path: &str) -> Option<u64> {
+    let target = std::env::var("LAZARE_TEST_WRITE_FAIL_FILE").ok()?;
+    let after = std::env::var("LAZARE_TEST_WRITE_FAIL_AFTER")
+        .ok()?
+        .parse()
+        .ok()?;
+    let name = Path::new(rel_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(rel_path);
+    (target == rel_path || target == name).then_some(after)
+}
+
+#[cfg(feature = "test-hooks")]
+struct FailingWriter<'a> {
+    inner: &'a mut dyn Write,
+    remaining: u64,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Write for FailingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::other("injected write failure"));
+        }
+        let allowed = usize::try_from(self.remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let Some(head) = buf.get(..allowed) else {
+            return Err(std::io::Error::other(
+                "write buffer is smaller than requested",
+            ));
+        };
+        let written = self.inner.write(head)?;
+        self.remaining = self.remaining.saturating_sub(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// H-38/H-45: a cleanup failure must be visible and counted, not discarded.
+pub(super) fn discard_output_tmp(path: &Path, warnings: &mut Vec<Warning>, stats: &mut ScanStats) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            stats.cleanup_failed = stats.cleanup_failed.saturating_add(1);
+            warnings.push(Warning::new(
+                "OUTPUT_CLEANUP_FAILED",
+                format!("cannot remove temporary file '{}': {e}", path.display()),
+            ));
+        }
+    }
+}
+
+fn source_changed_warning(data: &CarvedData, rel_path: &str, digest: &str) -> Warning {
+    Warning::new(
+        "SOURCE_CHANGED",
+        format!(
+            "source bytes at offset {} changed before writing {}; expected {}, wrote {}",
+            data.candidate.offset, rel_path, data.sha256, digest
+        ),
+    )
+}
+
+fn validity_reason_code(data: &CarvedData) -> String {
+    if data.join.as_ref().is_some_and(|join| !join.unique) {
+        return "ambiguous_png_crc_join".into();
+    }
+    match data.validity {
+        Validity::Verified => {
+            if data.candidate.kind == FileType::Pdf {
+                // H-40/Q16: PDF `verified` means the object graph, xref and
+                // page tree verified; the content stream was not rendered.
+                "decoded_object_graph".into()
+            } else {
+                "validator_passed".into()
+            }
+        }
+        Validity::Structural => {
+            if data.validation == Validation::Decoded {
+                "decoded_without_full_proof".into()
+            } else {
+                "structure_only".into()
+            }
+        }
+        Validity::Suspect => data
+            .validation_checks
+            .iter()
+            .find(|check| check.ok == Some(false))
+            .map_or_else(
+                || "integrity_check_failed".into(),
+                |check| format!("failed_check:{}", check.name),
+            ),
+        Validity::Partial => "truncated_prefix".into(),
+        Validity::Repaired => "repair_revalidated".into(),
+    }
+}
+
+pub(super) fn validity_reason_code_raw(
+    validation: Validation,
+    status: Status,
+    validity: Validity,
+    checks: &[ValidationCheck],
+) -> String {
+    if status == Status::Truncated {
+        return "truncated_prefix".to_string();
+    }
+    if validity == Validity::Suspect {
+        return checks
+            .iter()
+            .find(|check| check.ok == Some(false))
+            .map_or_else(
+                || "integrity_check_failed".to_string(),
+                |check| format!("failed_check:{}", check.name),
+            );
+    }
+    match validation {
+        Validation::Decoded => "decoded".to_string(),
+        Validation::Structure => "structural".to_string(),
+        Validation::Partial => "partial_validation".to_string(),
+        Validation::Unverified => "unverified".to_string(),
+    }
+}
+
+fn build_carved_file(
+    seq: u64,
+    data: &CarvedData,
+    rel_path: String,
+    volumes: &[FsInfo],
+    mode: ScanMode,
+    opts: &ScanOptions,
+) -> CarvedFile {
+    let mut notes = data.analysis.notes.clone();
+    notes.extend(data.validation_notes.iter().cloned());
+    let (lba, cluster, allocated, partition_index) =
+        allocation_metadata(data.candidate.offset, volumes, mode);
+    CarvedFile {
+        seq,
+        file_type: data.candidate.kind,
+        offset: data.candidate.offset,
+        size: data.output_len,
+        carved_size: data.analysis.end as u64,
+        sha256: data.sha256.clone(),
+        status: data.analysis.status(data.repaired),
+        score: data.analysis.score,
+        width: data.analysis.width,
+        height: data.analysis.height,
+        repaired: data.repaired,
+        path: rel_path,
+        notes,
+        validation: data.validation,
+        validity: data.validity,
+        validity_reason: validity_reason_code(data),
+        tail_trimmed_bytes: data.tail_trimmed_bytes,
+        aligned: aligned(data.candidate.offset, opts.align, volumes),
+        nested_in: None,
+        sha256_output: data.repaired.then(|| data.sha256.clone()),
+        repair_validated: data.repaired,
+        recovered_rows: data.recovered_rows,
+        total_rows: data.total_rows,
+        recovered_fraction: data
+            .recovered_rows
+            .zip(data.total_rows)
+            .map(|(kept, total)| {
+                if total == 0 {
+                    0.0
+                } else {
+                    f64::from(kept) / f64::from(total)
+                }
+            }),
+        validated_bytes: data.validated_bytes,
+        lba,
+        cluster,
+        partition_index,
+        extent_id: data.candidate.extent_id,
+        allocated,
+        source: if data.fragments.len() > 1 {
+            "bgc".into()
+        } else {
+            "carve".into()
+        },
+        fragments: data.fragments.clone(),
+        validation_checks: data.validation_checks.clone(),
+        checks: data.checks,
+        confidence: data.confidence,
+        alternatives: data.alternatives,
+        join: data.join.clone(),
+        join_alternatives: data.join_alternatives.clone(),
+        sha256_original: data.sha256_original.clone(),
+        original_name: None,
+        mtime: None,
+        contiguous_assumed: None,
+        overwritten_clusters: None,
+        metadata_notes: None,
+        sparse_bytes: None,
+    }
+}
+
+pub(super) fn output_limit_warning(
+    skipped_output: usize,
+    written: u64,
+    output_limit: u64,
+) -> Warning {
+    Warning::new(
+        "OUTPUT_LIMIT",
+        format!(
+            "--max-output {} reached after {} byte(s); {skipped_output} candidate(s) were not written",
+            human_size(output_limit),
+            written
+        ),
+    )
+}
+
+/// Shared inputs for output writing. The tuple form keeps the call site short
+/// while the mutable stats object stays explicit; byte and rejection counts are
+/// updated at the same points as before.
+#[derive(Clone, Copy)]
+pub(super) struct WriteCtx<'a>(
+    pub(super) &'a dyn ImageSource,
+    pub(super) &'a Path,
+    pub(super) &'a [CarvedData],
+    pub(super) &'a [FsInfo],
+    pub(super) ScanMode,
+    pub(super) &'a ScanOptions,
+    pub(super) &'a MemoryBudget,
+    pub(super) &'a Stop,
+    pub(super) &'a rayon::ThreadPool,
+);
+
+/// H-51: the data fsyncs of a batch are serialised by the file system's
+/// journal. Measured on ext4, 64 staged files per batch keeps the durable
+/// default near `--sync none` (about 1.1x; 256 measured about 1.3x) while
+/// still amortising the directory flush over a batch.
+const SYNC_BATCH: usize = 64;
+
+struct PendingOutput {
+    paths: OutputPaths,
+    record: CarvedFile,
+    output_len: u64,
+    file: Option<File>,
+}
+
+/// H-38/Q22: close and, for the durable modes, flush every staged temporary
+/// file before any rename. `each` keeps the historical serial per-file flush;
+/// Linux `batch` issues one `syncfs` for the whole batch, which is safe for
+/// evidence because the order data -> rename -> directory flush is unchanged.
+fn flush_pending_files(
+    pending: &mut [PendingOutput],
+    sync: SyncMode,
+    pool: &rayon::ThreadPool,
+    out_dir: &Path,
+) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = out_dir;
+    match sync {
+        SyncMode::Batch => {
+            #[cfg(target_os = "linux")]
+            {
+                let _ = pool;
+                let dir = File::open(out_dir).with_context(|| {
+                    format!("cannot open output directory '{}'", out_dir.display())
+                })?;
+                rustix::fs::syncfs(&dir).with_context(|| {
+                    format!(
+                        "cannot flush the output file system at '{}'",
+                        out_dir.display()
+                    )
+                })?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                pool.install(|| {
+                    pending.par_iter().try_for_each(|item| -> Result<()> {
+                        if let Some(file) = item.file.as_ref() {
+                            file.sync_all().with_context(|| {
+                                format!(
+                                    "cannot flush temporary file '{}'",
+                                    item.paths.tmp.display()
+                                )
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })?;
+            }
+        }
+        SyncMode::Each => {
+            for item in pending.iter() {
+                if let Some(file) = item.file.as_ref() {
+                    file.sync_all().with_context(|| {
+                        format!("cannot flush temporary file '{}'", item.paths.tmp.display())
+                    })?;
+                }
+            }
+        }
+        SyncMode::None => {}
+    }
+    // POSIX can rename an open file, but Windows cannot; close every handle
+    // before the publish loop.
+    for item in pending.iter_mut() {
+        item.file = None;
+    }
+    Ok(())
+}
+
+/// H-38/H-56: publish a batch of finished temporary files under one durability
+/// policy. `each` (batch size 1) keeps the historical flush-then-rename order;
+/// `batch` flushes every temporary (one `syncfs` on Linux) before any rename,
+/// then flushes the touched directories once; `none` skips both explicit
+/// flushes.
+fn flush_output_batch(
+    ctx: WriteCtx<'_>,
+    pending: &mut Vec<PendingOutput>,
+    records: &mut Vec<CarvedFile>,
+    written: &mut u64,
+    stats: &mut ScanStats,
+    warnings: &mut Vec<Warning>,
+) -> Result<()> {
+    // The durability policy, the pool and the output directory come from the
+    // write context (H-22, D-124); the four sinks stay explicit.
+    let WriteCtx(_, out_dir, _, _, _, opts, _, _, pool) = ctx;
+    let sync = opts.sync;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    // H-56: batch durability is paid once for the whole batch. The directory
+    // that holds the temporary files is the `syncfs` target; sub-directories
+    // live on the same file system, so one handle covers them.
+    let sync_dir = out_dir;
+    if let Err(e) = flush_pending_files(pending, sync, pool, sync_dir) {
+        for item in pending.drain(..) {
+            discard_output_tmp(&item.paths.tmp, warnings, stats);
+        }
+        return Err(e);
+    }
+    let mut dirs: HashSet<PathBuf> = HashSet::new();
+    let mut failure: Option<anyhow::Error> = None;
+    let mut published: Vec<PendingOutput> = Vec::with_capacity(pending.len());
+    let mut items = std::mem::take(pending).into_iter();
+    while let Some(item) = items.next() {
+        match publish_file(&item.paths.tmp, &item.paths.path) {
+            Ok(()) => {
+                if sync == SyncMode::Batch {
+                    if let Some(parent) = item.paths.path.parent() {
+                        dirs.insert(parent.to_path_buf());
+                    }
+                }
+                published.push(item);
+            }
+            Err(e) => {
+                discard_output_tmp(&item.paths.tmp, warnings, stats);
+                failure = Some(e);
+                // H-57: never delete an already renamed output, but remove
+                // every temporary of the rest of this batch.
+                for rest in items {
+                    discard_output_tmp(&rest.paths.tmp, warnings, stats);
+                }
+                break;
+            }
+        }
+    }
+    if failure.is_none() && sync == SyncMode::Batch {
+        for dir in &dirs {
+            if let Err(e) = sync_directory(dir) {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    // H-57: the report is the index of the evidence, so every successful
+    // rename is recorded even when a later rename or directory flush fails.
+    for item in published {
+        *written = written.saturating_add(item.output_len);
+        stats.bytes_written = stats.bytes_written.saturating_add(item.output_len);
+        crate::ui::finding(&ui_finding(&item.record));
+        records.push(item.record);
+    }
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// H-38: create the output parent once per run; later files reuse the cache.
+fn ensure_output_parent(paths: &OutputPaths, created_dirs: &mut HashSet<PathBuf>) -> Result<()> {
+    let Some(parent) = paths.path.parent() else {
+        return Ok(());
+    };
+    if created_dirs.contains(parent) {
+        return Ok(());
+    }
+    crate::util::create_output_dir_all(parent)
+        .with_context(|| format!("cannot create output directory '{}'", parent.display()))?;
+    created_dirs.insert(parent.to_path_buf());
+    Ok(())
+}
+
+/// H-38: write, verify and stage one carved output. `None` means the source
+/// changed under the scan and the temporary file was discarded; the caller
+/// keeps going (historical behaviour).
+fn stage_output(
+    ctx: WriteCtx<'_>,
+    data: &CarvedData,
+    paths: OutputPaths,
+    scratch: &mut [u8],
+    created_dirs: &mut HashSet<PathBuf>,
+    warnings: &mut Vec<Warning>,
+    stats: &mut ScanStats,
+) -> Result<Option<PendingOutput>> {
+    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
+    ensure_output_parent(&paths, created_dirs)?;
+    let (tmp, file) = create_private_temp(&paths.path)?;
+    let mut paths = paths;
+    paths.tmp = tmp;
+    let fail_after = injected_write_limit(&paths.rel_path);
+    let (digest, file) = match stream_file_digest(source, file, data, scratch, fail_after) {
+        Ok(result) => result,
+        Err(e) => {
+            discard_output_tmp(&paths.tmp, warnings, stats);
+            return Err(e);
+        }
+    };
+    if digest != data.sha256 {
+        drop(file);
+        discard_output_tmp(&paths.tmp, warnings, stats);
+        stats.rejected = stats.rejected.saturating_add(1);
+        warnings.push(source_changed_warning(data, &paths.rel_path, &digest));
+        return Ok(None);
+    }
+    let record = build_carved_file(paths.seq, data, paths.rel_path.clone(), volumes, mode, opts);
+    Ok(Some(PendingOutput {
+        paths,
+        record,
+        output_len: data.output_len,
+        file: Some(file),
+    }))
+}
+
+/// H-57: the write stage returns the files it managed to publish together
+/// with the first failure, so the caller can still build a report and manifest.
+struct WriteOutcome {
+    files: Vec<CarvedFile>,
+    warnings: Vec<Warning>,
+    error: Option<anyhow::Error>,
+}
+
+fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcome> {
+    let WriteCtx(_, out_dir, files, volumes, _, opts, budget, stop, _) = ctx;
+    // With more than one scanned volume each file goes into its own
+    // `part<N>/` sub-directory so outputs of different partitions cannot be
+    // confused (A-07 `--partition all`).
+    let multi = volumes.len() > 1;
+    let write_buf_len = 64 * 1024u64;
+    let _write_guard = BudgetGuard::reserve(budget, write_buf_len, "allocating the write buffer")?;
+    let mut scratch = vec![0u8; write_buf_len as usize];
+    let mut records = Vec::with_capacity(files.len());
+    let mut warnings = Vec::new();
+    if !files.is_empty() {
+        crate::ui::info(format_args!("writing {} file(s)", files.len()));
+    }
+    let write_status = crate::ui::status(crate::ui::PhaseSpec {
+        label: "Writing",
+        unit: crate::ui::Unit::Items,
+        total: files.len() as u64,
+        hits_label: None,
+    });
+    let output_limit = effective_max_output(opts);
+    let mut written = 0u64;
+    // Batch mode publishes `written` only when a batch flushes; `accepted`
+    // tracks the bytes already staged so `--max-output` selects the same files
+    // as the historical per-file path.
+    let mut accepted = 0u64;
+    let mut skipped_output = 0usize;
+    let batch_size = if opts.sync == SyncMode::Batch {
+        SYNC_BATCH
+    } else {
+        1
+    };
+    let mut pending: Vec<PendingOutput> = Vec::new();
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut failure: Option<anyhow::Error> = None;
+    macro_rules! flush_pending {
+        () => {
+            flush_output_batch(
+                ctx,
+                &mut pending,
+                &mut records,
+                &mut written,
+                stats,
+                &mut warnings,
+            )
+        };
+    }
+
+    for (idx, data) in files.iter().enumerate() {
+        write_status.update_status(idx as u64, 0);
+        if stop.check() {
+            // H-28: the current output, if any, is always finished and
+            // atomically renamed before the next iteration checks the flag.
+            // No partially written file is left behind.
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+            }
+            break;
+        }
+        if accepted.saturating_add(data.output_len) > output_limit {
+            skipped_output = files.len().saturating_sub(idx);
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+            }
+            break;
+        }
+        let paths = output_paths(idx, data, volumes, multi, out_dir);
+        let staged = stage_output(
+            ctx,
+            data,
+            paths,
+            &mut scratch,
+            &mut created_dirs,
+            &mut warnings,
+            stats,
+        );
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(e) => {
+                // H-57: publish the finished files of this batch, then keep
+                // the failure for the report instead of returning early.
+                match flush_pending!() {
+                    Err(flush_error) => failure = Some(flush_error),
+                    Ok(()) => failure = Some(e),
+                }
+                break;
+            }
+        };
+        let Some(item) = staged else {
+            continue;
+        };
+        accepted = accepted.saturating_add(item.output_len);
+        pending.push(item);
+        if pending.len() >= batch_size {
+            if let Err(e) = flush_pending!() {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    if failure.is_none() {
+        if let Err(e) = flush_pending!() {
+            failure = Some(e);
+        }
+    }
+    if skipped_output > 0 {
+        warnings.push(output_limit_warning(skipped_output, written, output_limit));
+    }
+    if opts.verbose {
+        let cleanup_failed = warnings
+            .iter()
+            .filter(|warning| warning.code == "OUTPUT_CLEANUP_FAILED")
+            .count();
+        if cleanup_failed > 0 {
+            crate::ui::negative(format_args!(
+                "{cleanup_failed} temporary output file(s) could not be removed"
+            ));
+        }
+    }
+    Ok(WriteOutcome {
+        files: records,
+        warnings,
+        error: failure,
+    })
+}
+
+/// H-38: write the carved files, fold their warnings into the scan, refresh the
+/// output stats and write the optional manifest. Keeping this out of `run_scan`
+/// preserves the function-length lint without changing warning order.
+pub(super) fn publish_scan_outputs(
+    ctx: WriteCtx<'_>,
+    stats: &mut ScanStats,
+    warnings: &mut Vec<Warning>,
+) -> Result<Vec<CarvedFile>> {
+    let outcome = write_outputs(ctx, stats)?;
+    warnings.extend(outcome.warnings);
+    update_output_stats(stats, &outcome.files);
+    let WriteCtx(_, out_dir, _, _, _, opts, _, _, _) = ctx;
+    if let Some(error) = outcome.error {
+        // H-57: exit 3 with the partial index rather than losing the report.
+        warnings.push(Warning::new("OUTPUT_WRITE_FAILED", format!("{error:#}")));
+    }
+    if opts.manifest {
+        // H-57: the manifest indexes the files that exist; a full disk may
+        // prevent it even when the report itself can still be written.
+        if let Err(error) = write_manifest_with_sync(out_dir, &outcome.files, opts.sync) {
+            warnings.push(Warning::new(
+                "OUTPUT_WRITE_FAILED",
+                format!("cannot write SHA256SUMS: {error:#}"),
+            ));
+        }
+    }
+    Ok(outcome.files)
+}
+
+fn allocation_metadata(
+    offset: u64,
+    volumes: &[FsInfo],
+    mode: ScanMode,
+) -> (u64, Option<u64>, Option<bool>, Option<usize>) {
+    match volume_at(volumes, offset) {
+        Some(fs) => {
+            let lba = offset / fs.bytes_per_sector.max(1) as u64;
+            let cluster = offset.checked_sub(fs.data_start).and_then(|rel| {
+                if fs.cluster_size == 0 || rel % fs.cluster_size != 0 {
+                    return None;
+                }
+                let index = rel / fs.cluster_size;
+                Some(match fs.kind {
+                    crate::fs::FsKind::Ntfs => index,
+                    _ => index.saturating_add(2),
+                })
+            });
+            let allocated = match mode {
+                ScanMode::Unallocated => Some(false),
+                ScanMode::Allocated => Some(true),
+                _ => None,
+            };
+            (lba, cluster, allocated, fs.partition_index)
+        }
+        None => (offset / 512, None, None, None),
+    }
+}
+
+pub(super) fn write_file_atomic(path: &Path, data: &[u8], sync: SyncMode) -> Result<()> {
+    let (tmp, mut file) = create_private_temp(path)?;
+    let written = (|| -> Result<()> {
+        file.write_all(data)
+            .with_context(|| format!("cannot write temporary file '{}'", tmp.display()))?;
+        if sync != SyncMode::None {
+            file.sync_all()
+                .with_context(|| format!("cannot flush temporary file '{}'", tmp.display()))?;
+        }
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = publish_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if sync == SyncMode::Batch {
+        if let Some(parent) = path.parent() {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite the manifest after an additive metadata pass so metadata-only rows
+/// are included. Normal scans still write it from `run_scan` only.
+pub fn write_manifest(out_dir: &Path, files: &[CarvedFile]) -> Result<()> {
+    write_manifest_with_sync(out_dir, files, SyncMode::Each)
+}
+
+/// H-38: write the manifest under an explicit durability policy.
+pub fn write_manifest_with_sync(
+    out_dir: &Path,
+    files: &[CarvedFile],
+    sync: SyncMode,
+) -> Result<()> {
+    let path = out_dir.join("SHA256SUMS");
+    let mut text = String::new();
+    for f in files {
+        // Comment lines are ignored by sha256sum, so the historical manifest
+        // format remains verifiable while carrying the authoritative label.
+        text.push_str(&format!(
+            "# {} validity={}\n",
+            f.path,
+            f.validity.display_label()
+        ));
+        text.push_str(&format!("{}  {}\n", f.sha256, f.path));
+    }
+    write_file_atomic(&path, text.as_bytes(), sync)
+}
+
+/// H-58/Q23: an output directory another user can create entries in is
+/// reported, not refused; the temporary-name fix still prevents a plant from
+/// being followed.
+///
+/// Any group or world write bit counts (D-107 clause 5). A directory the run
+/// creates itself is made `0o755` whatever the umask (D-121), so under the
+/// user-private-group `umask 002` of Debian, Ubuntu, Kali and Fedora a default
+/// run does not trip this on its own directory; only a directory the caller
+/// chose that is writable by others does.
+#[cfg(unix)]
+pub(super) fn insecure_output_dir_warning(out_dir: &Path) -> Option<Warning> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::metadata(out_dir).ok()?;
+    if !metadata.is_dir() {
+        return None;
+    }
+    let mode = metadata.permissions().mode();
+    if mode & 0o022 == 0 {
+        return None;
+    }
+    Some(Warning::new(
+        "OUTPUT_DIR_INSECURE",
+        format!(
+            "output directory '{}' is group/world-writable (mode {:04o}); \
+             another user can create entries there",
+            out_dir.display(),
+            mode & 0o7777
+        ),
+    ))
+}
+
+#[cfg(not(unix))]
+pub(super) fn insecure_output_dir_warning(_out_dir: &Path) -> Option<Warning> {
+    None
+}
+
+pub(super) fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {
+    if out_dir.exists() {
+        if !out_dir.is_dir() {
+            bail!(
+                "output path '{}' exists and is not a directory",
+                out_dir.display()
+            );
+        }
+        let non_empty = fs::read_dir(out_dir)
+            .with_context(|| format!("cannot list '{}'", out_dir.display()))?
+            .next()
+            .is_some();
+        if non_empty && !force {
+            bail!(
+                "output directory '{}' is not empty (use --force to write anyway)",
+                out_dir.display()
+            );
+        }
+    } else {
+        crate::util::create_output_dir_all(out_dir)
+            .with_context(|| format!("cannot create '{}'", out_dir.display()))?;
+    }
+    Ok(())
+}
