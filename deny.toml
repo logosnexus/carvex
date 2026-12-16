@@ -1,9 +1,8 @@
 # cargo-deny configuration (Lazare).
 #
 # Run: cargo deny check
-# The local environment now has cargo-deny installed; the CI workflow declares
-# this check but no GitHub run has been observed.  This file is authoritative
-# for license policy.
+# CI runs it on every push and pull request (the `dependencies` job in
+# .github/workflows/ci.yml).  This file is authoritative for license policy.
 
 [graph]
 all-features = true

@@ -8,11 +8,9 @@
 
 ## Reporting vulnerabilities
 
-There is no public security email address yet. Once the repository is
-published, use this repository's **GitHub Security Advisory** ("Report a
-vulnerability" section); if no private channel is available, contact the
-repository owner directly and do **not** open a public issue for an unpatched
-vulnerability.
+Report a vulnerability privately through GitHub: open the repository's
+**Security** tab and choose **Report a vulnerability** (private vulnerability
+reporting). Do **not** open a public issue for an unpatched vulnerability.
 
 When reporting, please include: version/commit, platform, reproduction steps
 (minimal sample image or fixture-generating script), expected impact, and
@@ -23,20 +21,25 @@ whether you have already disclosed it publicly.
 **In scope:**
 
 - File reads/writes on the runner's machine via the CLI (output paths, `--json-report`, …).
-- Processing **untrusted** data from disk images: JPEG/PNG/PDF parsers, FAT32/NTFS,
-  partition tables — i.e., any user-supplied image.
+- Processing **untrusted** data from disk images: the JPEG, PNG, PDF, DOCX,
+  XLSX, PPTX, SQLite, MP4, ZIP and RAR parsers, the FAT32, exFAT and NTFS
+  readers, partition tables, and the E01, VHD, VMDK and split-image
+  containers — i.e., any user-supplied image.
 - Memory allocations whose size/source is influenced by image data (capped allocation).
 
 **Out of scope:**
 
-- Vulnerabilities in build-layer dependencies (see `deny.toml` / `cargo audit` —
-  the actual run status is recorded in `docs/PROGRESS.md`).
+- Vulnerabilities in dependencies themselves; report those upstream. CI runs
+  `cargo deny` (advisories, licenses, sources) on every push, and Dependabot
+  proposes updates weekly.
 - Lazare does not open files from the network and does not run code from images;
   "open image ⇒ code execution" attacks are outside this model.
 
 ## Security-related design commitments
 
-- **No `unsafe`** in the Lazare source (`#![forbid(unsafe_code)]` at the crate root).
+- **No `unsafe`** in the Lazare crate (`#![forbid(unsafe_code)]` at the crate
+  root). The Windows device-geometry queries need `DeviceIoControl` and live in
+  the separate `lazare-winio` crate (D-136), the only place `unsafe` is allowed.
 - **The source image is opened read-only**; all write paths are confined to the
   output directory.
 - **No panics on image data:** the `src/fs/*` and `src/signatures/*` modules
@@ -45,9 +48,10 @@ whether you have already disclosed it publicly.
   `docs/DECISIONS.md` D-03).
 - **Image-derived memory limits:** every allocation derived from image data is
   bounded by `--max-memory` / `--max-size` / `--max-truncated-size`.
-- Fuzz status: seven targets were run for 60 s each with cargo-fuzz on nightly
-  (18,520,025 executions, no crash, timeout, OOM or artifact). This is not
-  exhaustive fuzzing; the executed evidence is recorded in `docs/VALIDATION.md §4`.
+- Fuzzing: every parser has a cargo-fuzz target (18 targets). CI fuzzes each
+  for 60 s on every push and pull request and for 10 minutes nightly, keeping
+  the corpus it grows (`.github/workflows/fuzz.yml`). This is not exhaustive
+  fuzzing; earlier executed evidence is recorded in `docs/VALIDATION.md §4`.
 
 ## Reporting non-vulnerability issues
 

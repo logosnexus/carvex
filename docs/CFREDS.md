@@ -259,7 +259,9 @@ the entire 1 GiB partition as unallocated.
 
 ### 5.2. Scan results
 
-Commands used:
+Commands used (as run on 17/11; `dist/` no longer exists, so to repeat them
+use the `lazare` binary from a release archive or `target/release/lazare`
+after `cargo build --release`):
 
 ```bash
 ./dist/lazare-linux-x86_64 info \
