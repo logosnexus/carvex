@@ -319,7 +319,9 @@ jobs:
                 --quiet --json-report /tmp/out/report.json
               test -f /tmp/out/report.json
               dnf remove -y --disablerepo='*' lazare
-              if command -v lazare; then echo 'lazare still installed'; exit 1; fi
+              if rpm -q lazare || test -e /usr/bin/lazare; then
+                echo 'lazare still installed'; exit 1
+              fi
             "
           done
       - name: Package archive
