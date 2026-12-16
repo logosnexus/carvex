@@ -117,8 +117,13 @@ If the hashes do not match, download again; do not continue the analysis.
 
 ## 3. Filesystem check
 
+The commands below assume `lazare` is on `PATH`, installed from a release or
+built from source as in [`INSTALL.md`](INSTALL.md). Section 5 records the
+commands as they were run in November 2026, against the prebuilt binary that
+the repository then kept in `dist/` (removed by D-146).
+
 ```bash
-$LAZARE/dist/lazare-linux-x86_64 info \
+lazare info \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd"
 ```
 
@@ -143,7 +148,7 @@ lazare info image.dd --offset 1M
 
 ```bash
 mkdir -p ~/cfreds-data/recovered
-$LAZARE/dist/lazare-linux-x86_64 scan \
+lazare scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o "$HOME/cfreds-data/recovered" \
   --mode unallocated \
@@ -156,7 +161,7 @@ $LAZARE/dist/lazare-linux-x86_64 scan \
 
 ```bash
 mkdir -p ~/cfreds-data/recovered-raw
-$LAZARE/dist/lazare-linux-x86_64 scan \
+lazare scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o "$HOME/cfreds-data/recovered-raw" \
   --mode raw --no-fs \
@@ -227,7 +232,7 @@ files match SHA-256), but there are no new CFReDS results to publish.
 ### 5.1. Environment and data verification
 
 - Run date: 17–18/11/2026.
-- Binary: `dist/lazare-linux-x86_64`, Lazare 0.1.0, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` has since been rebuilt as 0.2.0 — see `dist/SHA256SUMS`).
+- Binary: `dist/lazare-linux-x86_64`, Lazare 0.1.0, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` was later rebuilt and then removed by D-146; its history is in git).
 - Archive fully downloaded: **229,899,285 bytes**; SHA-1 matches the NIST value `DDFE97AA3D8D0B33CC6092123090A8154945F38E`.
 - Extracted DD image: **4,004,511,744 bytes**; SHA-1 matches `048961A85CA3ECED8CC73F1517442D31D4DCA0A3`, MD5 matches `B4644902ACAB4583A1D0F9F1A08FAA77`.
 - Self-computed SHA-256: archive `ade9fb60ba1f700b93c6b8b1f538c72000411e5b30037dc95c300c5a0aeafd65`; DD image `d930afa23f8905e88a28041786edbe3791b5bf41b01468027ee27a19cd59d407`.
@@ -438,10 +443,10 @@ When there is no ground truth, record at minimum:
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 
 # Information
-./dist/lazare-linux-x86_64 info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd"
+lazare info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd"
 
 # Unallocated scan
-./dist/lazare-linux-x86_64 scan \
+lazare scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd" \
   -o ~/cfreds-data/recovered \
   --mode unallocated --json-report ~/cfreds-data/report.json

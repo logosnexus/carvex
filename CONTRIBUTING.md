@@ -83,10 +83,7 @@ The current suite has 691 tests (294 unit + 9 `archives_media` + 2 `backup_boot`
 
 1. Set `version` in `Cargo.toml` and add a matching `## [X.Y.Z] — YYYY-MM-DD`
    section to `CHANGELOG.md` (the release job refuses to publish without it).
-2. Refresh the committed `dist/` binaries from the new source commit and update
-   `dist/README.md` and `dist/SHA256SUMS`; `CI=true bash scripts/check_dist.sh`
-   must print `DIST OK`.
-3. Run the local release checks:
+2. Run the local release checks:
 
    ```bash
    actionlint .github/workflows/*.yml
@@ -97,7 +94,7 @@ The current suite has 691 tests (294 unit + 9 `archives_media` + 2 `backup_boot`
      --out /tmp/lazare-package
    ```
 
-4. Commit the version, changelog, and dist changes, then tag and push:
+3. Commit the version and changelog changes, then tag and push:
 
    ```bash
    git tag -a vX.Y.Z -m "Lazare X.Y.Z"
@@ -106,8 +103,10 @@ The current suite has 691 tests (294 unit + 9 `archives_media` + 2 `backup_boot`
 
 The tag triggers `.github/workflows/release.yml`, which verifies that the tag
 matches `Cargo.toml`, builds the six targets, runs each binary, packages the
-archives, writes `SHA256SUMS`, attests the assets and creates the GitHub
-Release. After the workflow is on the default branch, run it manually with
+archives, the Debian package and the RPM (installed and run in Fedora and Rocky
+Linux containers), writes `SHA256SUMS`, attests the assets and creates the
+GitHub Release. The repository does not commit prebuilt binaries (D-146); the
+release assets are the only binaries the project publishes. After the workflow is on the default branch, run it manually with
 `publish=false` for a dry run that builds and uploads workflow artifacts
 without creating a release; do this before pushing a release tag. The job
 needs only `GITHUB_TOKEN`; no repository secrets are required.

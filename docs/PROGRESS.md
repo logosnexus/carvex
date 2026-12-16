@@ -4580,3 +4580,24 @@ Residual risk / next: none expected; a later change may move unit tests next to
         the stage they test.
 ```
 
+
+### RPM release asset and removal of dist/ — D-146 (2026-12-16)
+
+```text
+Task: owner request: add an RPM to the release, drop the committed dist/
+        binaries, fix the scripts and docs that depend on them.
+Branch: release/rpm-drop-dist-d146 (from main f3050e8).
+Change: release.yml (cargo-generate-rpm build, dnf install/run/remove in
+        fedora:latest and rockylinux 9, one .deb and one .rpm required,
+        .rpm in SHA256SUMS); Cargo.toml [package.metadata.generate-rpm];
+        ci.yml (committed-dist steps removed); scripts/gate.sh,
+        scripts/check_status.py; scripts/check_dist.sh and dist/ deleted;
+        .gitignore /dist/; README, docs/INSTALL.md, docs/CFREDS.md,
+        CONTRIBUTING.md, CHANGELOG; build-commit marker comments.
+New tests: none in cargo; the release workflow's RPM install-and-run step.
+Evidence: see the branch CI run and the release workflow dry run
+        (workflow_dispatch, publish=false) recorded in D-146's PR/branch notes.
+Decision: D-146.
+Residual risk / next: the publish job only runs on a real tag; the RPM is
+        unsigned; 0.1.0 has no RPM.
+```

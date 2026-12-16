@@ -5074,3 +5074,48 @@ decision, and the consequences.
   `--min-score`/`--max-output`, small work limits). The dist binaries were
   rebuilt because `check_dist.sh` compares the source tree with their commit.
 
+
+## D-146. Publish an RPM and stop committing `dist/` binaries (2026-12-16)
+
+- **Context:** the owner asked for an RPM in the release and for `dist/` to be
+  dropped now that releases ship binaries. Since H-04 and R2-04 the
+  repository kept a Linux and a Windows binary in `dist/`, and
+  `scripts/check_dist.sh` (CI and `scripts/gate.sh`) failed whenever `src/`
+  had changed since their build commit. Every source change therefore needed
+  a second commit of about 6 MB of rebuilt binaries (D-144, D-145), and the
+  Windows `.exe` needed a MinGW toolchain on the build host. The release
+  workflow already builds, smoke-tests, checksums and attests the binaries
+  for six targets plus a `.deb`, so the committed copies were no longer the
+  binaries anyone installs (`docs/INSTALL.md` said so). `docs/guide.md`
+  (A-12) and the harness question Q6 (H-21) had recommended this removal.
+- **Decision:**
+  1. Remove `dist/` from the tree, delete `scripts/check_dist.sh`, its step in
+     `scripts/gate.sh`, the two CI steps that ran the committed binaries and
+     `dist/README.md` from the `check_status.py` run-id scan. The CI jobs
+     *Linux musl packaged binary smoke* and *Windows packaged binary smoke*
+     keep running the binaries they build from the checked-out source. `dist/`
+     becomes a git-ignored output directory of `release.yml` and
+     `package_release.py`. History is not rewritten; the old binaries stay
+     reachable in git.
+  2. The release job for `x86_64-unknown-linux-musl` also builds
+     `lazare-<version>-1.x86_64.rpm` with `cargo-generate-rpm` 0.21.1
+     (`[package.metadata.generate-rpm]` in `Cargo.toml`): the same static
+     binary as the `.deb`, README and licence, no requirements (`auto-req`
+     off, no `/bin/sh`), archive times from the release commit. The job
+     installs it with `dnf` in `fedora:latest` and `rockylinux/rockylinux:9`
+     containers, runs `--version` and a raw scan, and removes it. The publish
+     job requires exactly one `.deb` and one `.rpm` and lists the RPM in
+     `SHA256SUMS`, so it is attested like the other assets.
+  3. The `lazare-build-commit=` marker (D-144) stays in the binary: it costs
+     nothing and still lets anyone read the commit of a binary they cannot
+     run.
+- **Consequences:** a source change is one commit again, and building
+  releases needs no local MinGW. CI no longer executes a Windows binary built
+  outside CI; the Windows job still runs the `.exe` it builds. The RPM is not
+  GPG-signed (no signing key is configured), like the `.deb`; the checksum and
+  the build attestation are the integrity checks. The 0.1.0 release was
+  published before this change and has no `.rpm`; re-running the workflow on
+  the `v0.1.0` tag would use the workflow at that tag, so the first release
+  tagged after D-146 is the first with an RPM. Historical records that name
+  `dist/` (DECISIONS, PROGRESS, VALIDATION, the harness files, `guide.md`)
+  are left as written.
