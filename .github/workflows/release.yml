@@ -257,10 +257,9 @@ jobs:
           if (-not (Test-Path "$out\report.json")) {
             throw "no JSON report written by the release binary"
           }
-      - name: Prepare clean dist output
-        # dist/ also carries the committed Linux/Windows evidence binaries.
-        # Remove them after the build (so build.rs does not embed -dirty), then
-        # upload only release assets.
+      - name: Prepare dist output
+        # dist/ is a git-ignored output directory for the release assets
+        # (D-146: the repository no longer commits prebuilt binaries).
         shell: bash
         run: rm -rf dist && mkdir -p dist
       - name: Install cargo-deb
@@ -276,6 +275,53 @@ jobs:
           cargo deb --no-build --target x86_64-unknown-linux-musl --output dist
           dpkg-deb --info dist/*.deb
           dpkg-deb --contents dist/*.deb
+      - name: Install cargo-generate-rpm
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        # D-146: not offered prebuilt by install-action; build the pinned
+        # version from crates.io with its lockfile.
+        # RUSTFLAGS is cleared so this repository's -D warnings does not apply
+        # to a third-party crate.
+        run: RUSTFLAGS="" cargo install cargo-generate-rpm --version 0.21.1 --locked
+      - name: Build RPM package
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo generate-rpm --target x86_64-unknown-linux-musl \
+            --source-date "${{ needs.prepare.outputs.source_date_epoch }}" \
+            --output dist/
+          rpm_file="$(find dist -maxdepth 1 -name '*.rpm' -print)"
+          [ "$(printf '%s\n' "$rpm_file" | grep -c .)" -eq 1 ] \
+            || { echo "::error::expected one .rpm, found: $rpm_file"; exit 1; }
+          expected="dist/lazare-${{ needs.prepare.outputs.version }}-1.x86_64.rpm"
+          [ "$rpm_file" = "$expected" ] \
+            || { echo "::error::rpm is $rpm_file, expected $expected"; exit 1; }
+      - name: Install and run the RPM in Fedora and Rocky Linux
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        # dnf is how a user installs a downloaded .rpm. The package needs
+        # nothing from a repository, so every repository is disabled.
+        run: |
+          set -euo pipefail
+          rpm_name="$(basename dist/*.rpm)"
+          for image in fedora:latest rockylinux/rockylinux:9; do
+            echo "== $image =="
+            docker run --rm -v "$PWD/dist:/pkg:ro" "$image" sh -euc "
+              rpm -qip /pkg/$rpm_name
+              rpm -qlp /pkg/$rpm_name
+              echo 'requires:'; rpm -qRp /pkg/$rpm_name
+              dnf install -y --disablerepo='*' /pkg/$rpm_name
+              lazare --version
+              dd if=/dev/zero of=/tmp/empty.img bs=4096 count=1 status=none
+              mkdir -p /tmp/out
+              lazare scan /tmp/empty.img -o /tmp/out --mode raw --no-fs \\
+                --quiet --json-report /tmp/out/report.json
+              test -f /tmp/out/report.json
+              dnf remove -y --disablerepo='*' lazare
+              if command -v lazare; then echo 'lazare still installed'; exit 1; fi
+            "
+          done
       - name: Package archive
         shell: bash
         run: |
@@ -310,9 +356,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: Prepare clean dist output
-        # The checkout contains the committed dist/ evidence binaries; remove
-        # them before downloading the release artifacts.
+      - name: Prepare dist output
         shell: bash
         run: rm -rf dist && mkdir -p dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -331,12 +375,20 @@ jobs:
             find dist -maxdepth 1 -type f -print
             exit 1
           }
+          for pattern in '*.deb' '*.rpm'; do
+            packages="$(find dist -maxdepth 1 -type f -name "$pattern" | wc -l | tr -d ' ')"
+            [ "$packages" -eq 1 ] || {
+              echo "::error::expected one $pattern package, found $packages"
+              exit 1
+            }
+          done
           cp install.sh dist/install.sh
           chmod +x dist/install.sh
           (
             cd dist
             find . -maxdepth 1 -type f \
-              \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name 'install.sh' \) \
+              \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' \
+              -o -name 'install.sh' \) \
               -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
             sha256sum -c SHA256SUMS
             cat SHA256SUMS

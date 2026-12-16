@@ -41,6 +41,22 @@ assets = [
   ["README.md", "usr/share/doc/lazare/README.md", "644"],
 ]
 
+# D-146: the same static x86_64 Linux binary as an RPM for Fedora, RHEL and
+# their derivatives, built by the release workflow with cargo-generate-rpm.
+# `target/release/` is rewritten to the selected target directory, as for
+# cargo-deb. The binary is static and the package has no scriptlets, so it
+# declares no requirements.
+[package.metadata.generate-rpm]
+release = "1"
+summary = "Multi-format file carver for forensic file recovery"
+auto-req = "no"
+require-sh = false
+assets = [
+  { source = "target/release/lazare", dest = "/usr/bin/lazare", mode = "755" },
+  { source = "README.md", dest = "/usr/share/doc/lazare/README.md", mode = "644", doc = true },
+  { source = "LICENSE", dest = "/usr/share/licenses/lazare/LICENSE", mode = "644", doc = true },
+]
+
 [workspace]
 members = ["crates/winio"]
 exclude = ["fuzz"]
@@ -91,7 +107,8 @@ lazare-winio = { version = "0.1.0", path = "crates/winio" }
 rustix = { version = "1", features = ["fs"] }
 
 # The musl allocator was measurably slower for multi-threaded carving than the
-# glibc default (dist/README.md, R2-02). Use mimalloc only for musl release
+# glibc default (R2-02; measured in dist/README.md, removed by D-146 and kept
+# in git history). Use mimalloc only for musl release
 # binaries; the glibc and Windows builds keep the platform allocator.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.52"
