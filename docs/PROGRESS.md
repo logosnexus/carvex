@@ -4558,3 +4558,25 @@ New tests: write_durability reports_follow_the_sync_policy, lib
 Decision: D-144.
 Residual risk / next: LZ-13 (split src/scan.rs) as a pure refactor.
 ```
+
+### Split of src/scan.rs — D-145 (2026-12-16)
+
+```text
+Task: owner: LZ-13, split src/scan.rs into smaller modules with no behaviour change.
+Branch: refactor/split-scan-lz13 (from main 31230f5).
+Change: src/scan.rs (orchestration only, 9,864 -> about 840 lines) and new
+        src/scan/{options,budget,model,plan,candidates,carve,repair,filter,
+        output,metadata,summary}.rs, src/scan/fragments/{mod,gap,joins,head}.rs,
+        src/scan/tests/{h39,h38,h42,h50,d121,d127}.rs; docs/ARCHITECTURE.md;
+        comment in scripts/check_dist.sh; dist/ rebuilt.
+New tests: none (pure move; the test list is the evidence).
+Evidence: `cargo test --all-features -- --list` identical before and after
+        (691 tests); 681 passed, 0 failed, 10 ignored on both; rustdoc index of
+        lazare::scan identical; release binaries of 31230f5 and of this branch
+        give identical carved files, CSV and JSON reports (timings and commit
+        aside) on seven scans of the smoke FAT32 image and a mixed raw image.
+Decision: D-145.
+Residual risk / next: none expected; a later change may move unit tests next to
+        the stage they test.
+```
+

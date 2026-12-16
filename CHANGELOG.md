@@ -52,6 +52,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   computed once and shared instead of re-read for every head (D-144, LZ-16).
 - Both binaries in `dist/` were rebuilt; the Windows `.exe` now has the
   D-142 and D-143 changes and no test hooks (D-144, LZ-14).
+- **Internal:** `src/scan.rs` was split into one submodule per scan stage
+  (`src/scan/`). Nothing a user or a library caller sees changed: options,
+  output, reports, exit codes and the `lazare::scan::` paths are the same
+  (D-145, LZ-13).
 
 ### Fixed
 
