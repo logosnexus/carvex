@@ -1,0 +1,95 @@
+# Fuzz smoke on every push and PR, longer nightly runs (D-147).
+#
+# Split out of ci.yml so the 18-target matrix no longer reruns the whole CI on
+# the nightly schedule.  The checked-in seeds in fuzz/corpus/ stay read-only;
+# inputs that libFuzzer finds are kept in fuzz/corpus-cache/ and carried
+# between nightly runs with actions/cache.
+name: fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 19 * * *" # 02:17 Asia/Saigon
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # cargo-fuzz passes -Z flags to rustc, so it needs a nightly.  Pin the date
+  # so a nightly regression cannot turn the build red overnight.
+  FUZZ_TOOLCHAIN: nightly-2026-12-14
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          [jpeg, png, pdf, fat32_boot, ntfs_boot, ntfs_mft, partition_table,
+           fuzz_e01, fuzz_vhd, fuzz_vmdk, fuzz_split_names, fuzz_open_image,
+           fuzz_fragment_join, free_stream, fat32_dir, ntfs_deleted_mft,
+           office_sqlite, archives_media]
+    env:
+      FUZZ_SECONDS: >-
+        ${{ github.event_name == 'workflow_dispatch' && inputs.seconds
+            || github.event_name == 'schedule' && '600' || '60' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install pinned nightly
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          rustc +"$FUZZ_TOOLCHAIN" --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          key: ${{ env.FUZZ_TOOLCHAIN }}
+      - name: Install cargo-fuzz
+        run: |
+          if ! cargo fuzz --version 2>/dev/null | grep -q "$CARGO_FUZZ_VERSION"; then
+            cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+          fi
+      - name: Restore grown corpus
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus-cache/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz ${{ matrix.target }} for ${{ env.FUZZ_SECONDS }} s
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "corpus-cache/$TARGET"
+          # The first directory receives new inputs; the seeds are read only.
+          cargo +"$FUZZ_TOOLCHAIN" fuzz run "$TARGET" \
+            "corpus-cache/$TARGET" "corpus/$TARGET" -- \
+            -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=4096
+      - name: Save grown corpus
+        if: github.event_name == 'schedule' && success()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus-cache/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Upload crash artifact
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

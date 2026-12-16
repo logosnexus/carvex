@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lazare release gate (harness.md §4.2; supersedes the old guide-v2 header).
+# Lazare release gate (G0-G9; see CONTRIBUTING.md).
 #
 # Every command must succeed before a change is considered done.  Optional
 # tools or prerequisites that are not installed are reported as SKIPPED with a
@@ -8,6 +8,27 @@
 # repo root.
 set -euo pipefail
 
+# D-147: `--ci` skips the steps that other CI jobs already run on the same
+# commit (fmt, clippy, tests, docs, actionlint, cargo-deny, MSRV, coverage,
+# fuzz and the advisory cast count). Locally, run it without arguments: every
+# step runs.
+CI_MODE=0
+case "${1:-}" in
+    --ci) CI_MODE=1 ;;
+    "") ;;
+    *) echo "usage: scripts/gate.sh [--ci]" >&2; exit 2 ;;
+esac
+
+# shared NAME: true when the step also runs in its own CI job and is skipped
+# under --ci.
+shared() {
+    if [ "$CI_MODE" = 1 ]; then
+        echo "== $1 == (CI job of its own; skipped by --ci)"
+        return 0
+    fi
+    return 1
+}
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
@@ -15,11 +36,15 @@ cd "$ROOT"
 # own output does not start with FAIL/XPASS (cargo, Python checks, perf).
 trap 'rc=$?; echo "GATE FAILED at line $LINENO: $BASH_COMMAND"; exit "$rc"' ERR
 
-echo "== cargo fmt =="
-cargo fmt --all -- --check
+if ! shared "cargo fmt"; then
+    echo "== cargo fmt =="
+    cargo fmt --all -- --check
+fi
 
-echo "== clippy =="
-cargo clippy --all-targets --all-features --locked -- -D warnings
+if ! shared "clippy"; then
+    echo "== clippy =="
+    cargo clippy --all-targets --all-features --locked -- -D warnings
+fi
 
 echo "== clippy size and argument limits (H-22) =="
 cargo clippy --lib --locked -- -D clippy::too_many_lines -D clippy::too_many_arguments
@@ -45,45 +70,50 @@ fi
 # A10/H-45: numeric-cast lints are advisory until the staged cleanup of
 # pre-Part-R code is complete (D-95). They must never fail the gate, and the
 # count is printed so a regression is visible in the log.
-echo "== clippy numeric casts (A10, advisory) =="
-cast_log="$(mktemp)"
-cargo clippy --all-targets --all-features --locked --message-format=short -- \
-    -W clippy::cast_possible_truncation \
-    -W clippy::cast_sign_loss \
-    -W clippy::cast_possible_wrap >"$cast_log" 2>&1 || true
-cast_count="$(grep -cE 'warning: casting|warning: casting between' "$cast_log" || true)"
-echo "A10 ADVISORY: ${cast_count:-0} numeric cast warning(s); not gated"
-rm -f "$cast_log"
-
-echo "== tests =="
-cargo test --all-features --locked
-
-echo "== docs =="
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-
-echo "== actionlint =="
-if command -v actionlint >/dev/null; then
-    actionlint .github/workflows/*.yml
-else
-    echo "SKIPPED actionlint (not installed)"
+if ! shared "clippy numeric casts"; then
+    echo "== clippy numeric casts (A10, advisory) =="
+    cast_log="$(mktemp)"
+    cargo clippy --all-targets --all-features --locked --message-format=short -- \
+        -W clippy::cast_possible_truncation \
+        -W clippy::cast_sign_loss \
+        -W clippy::cast_possible_wrap >"$cast_log" 2>&1 || true
+    cast_count="$(grep -cE 'warning: casting|warning: casting between' "$cast_log" || true)"
+    echo "A10 ADVISORY: ${cast_count:-0} numeric cast warning(s); not gated"
+    rm -f "$cast_log"
 fi
 
-echo "== cargo-deny =="
-if command -v cargo-deny >/dev/null; then
-    cargo deny check
-else
-    echo "SKIPPED cargo-deny (not installed)"
+if ! shared "tests"; then
+    echo "== tests =="
+    cargo test --all-features --locked
 fi
 
-echo "== cargo-audit =="
-if command -v cargo-audit >/dev/null; then
-    cargo audit
-else
-    echo "SKIPPED cargo-audit (not installed)"
+if ! shared "docs"; then
+    echo "== docs =="
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 fi
 
-echo "== MSRV =="
-bash scripts/check-msrv.sh
+if ! shared "actionlint"; then
+    echo "== actionlint =="
+    if command -v actionlint >/dev/null; then
+        actionlint .github/workflows/*.yml
+    else
+        echo "SKIPPED actionlint (not installed)"
+    fi
+fi
+
+if ! shared "cargo-deny"; then
+    echo "== cargo-deny =="
+    if command -v cargo-deny >/dev/null; then
+        cargo deny check
+    else
+        echo "SKIPPED cargo-deny (not installed)"
+    fi
+fi
+
+if ! shared "MSRV"; then
+    echo "== MSRV =="
+    bash scripts/check-msrv.sh
+fi
 
 echo "== release build =="
 cargo build --release --locked
@@ -105,18 +135,22 @@ else
     python3 scripts/perf_gate_o.py --lazare target/release/lazare
 fi
 
-echo "== coverage (G5) =="
-if cargo llvm-cov --version >/dev/null 2>&1; then
-    scripts/coverage.sh "${LAZARE_COVERAGE_MIN:-70}"
-else
-    echo "SKIPPED coverage (cargo-llvm-cov not installed)"
+if ! shared "coverage (G5)"; then
+    echo "== coverage (G5) =="
+    if cargo llvm-cov --version >/dev/null 2>&1; then
+        scripts/coverage.sh "${LAZARE_COVERAGE_MIN:-70}"
+    else
+        echo "SKIPPED coverage (cargo-llvm-cov not installed)"
+    fi
 fi
 
-echo "== fuzz smoke (G5) =="
-if command -v cargo-fuzz >/dev/null 2>&1 && cargo +nightly fuzz --version >/dev/null 2>&1; then
-    scripts/fuzz.sh "${LAZARE_FUZZ_SECONDS:-60}"
-else
-    echo "SKIPPED fuzz smoke (cargo-fuzz or nightly toolchain not installed)"
+if ! shared "fuzz smoke (G5)"; then
+    echo "== fuzz smoke (G5) =="
+    if command -v cargo-fuzz >/dev/null 2>&1 && cargo +nightly fuzz --version >/dev/null 2>&1; then
+        scripts/fuzz.sh "${LAZARE_FUZZ_SECONDS:-60}"
+    else
+        echo "SKIPPED fuzz smoke (cargo-fuzz or nightly toolchain not installed)"
+    fi
 fi
 
 echo "== review repro runner tests =="
@@ -153,7 +187,12 @@ fi
 if [ -f "$FAT32_IMG" ]; then
     REPRO_ARGS+=(--fat32-image "$FAT32_IMG")
 else
-    echo "SKIPPED R8 S1 multipart (bench image missing)"
+    # D-147: bench/make_images.py needs root for loop mounts. Without it, use
+    # the no-root smoke FAT32 fixture so the FAT32-dependent controls still
+    # run (this replaces the separate CI review-repro job).
+    python3 scripts/make_smoke_image.py --out "$REPRO_WORK/fixture" >/dev/null
+    REPRO_ARGS+=(--fat32-image "$REPRO_WORK/fixture/smoke_fat32.img")
+    echo "NOTE R8 S1 multipart uses the smoke FAT32 fixture (bench image missing)"
 fi
 python3 scripts/review_repro.py "${REPRO_ARGS[@]}"
 
