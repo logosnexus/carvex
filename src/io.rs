@@ -163,7 +163,7 @@ pub(crate) fn device_read_unit(len: u64, logical_sector: Option<u32>) -> u64 {
         Some(sector) if sector.is_power_of_two() && (512..=MAX_DEVICE_SECTOR).contains(&sector) => {
             sector
         }
-        _ if len % 4096 == 0 => 4096,
+        _ if len.is_multiple_of(4096) => 4096,
         _ => 512,
     }
 }
@@ -216,9 +216,9 @@ pub(crate) fn read_aligned(
         return Err(invalid("device read alignment is not a power of two"));
     }
     let want = (buf.len() as u64).min(len - offset);
-    let direct = offset % align == 0
-        && want % align == 0
-        && (buf.as_ptr() as usize as u64) % BUFFER_ALIGN.max(align) == 0;
+    let direct = offset.is_multiple_of(align)
+        && want.is_multiple_of(align)
+        && (buf.as_ptr() as usize as u64).is_multiple_of(BUFFER_ALIGN.max(align));
     if direct {
         let take =
             usize::try_from(want.min(MAX_ALIGNED_SPAN)).map_err(|_| invalid("read too large"))?;
@@ -425,7 +425,7 @@ pub(crate) mod tests {
         sector: u64,
     ) -> impl Fn(u64, &mut [u8]) -> io::Result<usize> + '_ {
         move |offset, dest| {
-            if offset % sector != 0 || dest.len() as u64 % sector != 0 {
+            if offset % sector != 0 || !(dest.len() as u64).is_multiple_of(sector) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "unaligned device read",

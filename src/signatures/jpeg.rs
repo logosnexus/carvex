@@ -1199,7 +1199,7 @@ impl BitReader<'_> {
             // the byte-wise reader has not consumed it, so restart at its
             // start. A partially consumed unit starts at its end because its
             // remaining padding bits belong to that byte.
-            let table = if self.window_bits % 8 == 0 {
+            let table = if self.window_bits.is_multiple_of(8) {
                 &self.unit_start
             } else {
                 &self.unit_end
@@ -1264,7 +1264,10 @@ fn check_baseline_mcus(
     let mut decoded = 0u64;
     let mut restart_index = 0u8;
     while decoded < expected {
-        if restart_interval > 0 && decoded > 0 && decoded % u64::from(restart_interval) == 0 {
+        if restart_interval > 0
+            && decoded > 0
+            && decoded.is_multiple_of(u64::from(restart_interval))
+        {
             match reader.take_marker(&mut None)? {
                 Marker::Restart(marker) if marker == 0xD0 + restart_index => {
                     restart_index = (restart_index + 1) & 7;

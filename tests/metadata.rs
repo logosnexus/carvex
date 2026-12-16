@@ -432,7 +432,11 @@ fn fat_corrupted_directory_is_bounded_and_never_panics() {
     let dir = tempfile::tempdir().unwrap();
     let mut image = fat32_volume_sectors_spc(2048, 8);
     let mut seed = 0x1234_5678u32;
-    for chunk in image[DATA_START..DATA_START + CLUSTER].chunks_exact_mut(4) {
+    for chunk in image[DATA_START..DATA_START + CLUSTER]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+    {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         chunk.copy_from_slice(&seed.to_le_bytes());
     }
@@ -1890,8 +1894,10 @@ fn delete_in_place(image: &mut [u8], name: &str) {
         let value = usize::from(le16(file_name, 0x14));
         let len = usize::from(file_name[value + 0x40]);
         let stored: Vec<u16> = file_name[value + 0x42..value + 0x42 + len * 2]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         if stored != units {
             continue;

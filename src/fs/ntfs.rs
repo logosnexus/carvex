@@ -105,7 +105,7 @@ fn parse_geometry(boot: &[u8], offset: u64, max_len: u64) -> Result<NtfsGeometry
     } else {
         bail!("NTFS: clusters per MFT record is zero");
     };
-    if !(256..=65536).contains(&record_size) || record_size % u64::from(bps) != 0 {
+    if !(256..=65536).contains(&record_size) || !record_size.is_multiple_of(u64::from(bps)) {
         bail!("NTFS: implausible MFT record size {record_size}");
     }
     let mft_abs = offset
@@ -707,8 +707,10 @@ impl NtfsCtx<'_> {
             if let Some(data) = a.resident {
                 if data.len() >= 2 && data.len() % 2 == 0 {
                     let units: Vec<u16> = data
-                        .chunks_exact(2)
-                        .map_while(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_le_bytes))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .take_while(|&c| c != 0)
                         .collect();
                     let s = String::from_utf16_lossy(&units);
@@ -779,8 +781,10 @@ fn parse_deleted_attrs(rec: &[u8], limits: &MetadataLimits) -> Result<Vec<Delete
             let units: Vec<u16> = rec
                 .get(start..end)
                 .context("NTFS: attribute name outside record")?
-                .chunks_exact(2)
-                .filter_map(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_le_bytes))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             sanitize_name(&String::from_utf16_lossy(&units), limits.max_name_bytes)
         };
@@ -1025,9 +1029,11 @@ fn ntfs_record_meta(ctx: &NtfsRecordMetaCtx<'_>) -> NtfsRecordMeta {
         let len = usize::from(u8_at(value, 0x40).ok()?);
         let units: Vec<u16> = value
             .get(0x42..)?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(len)
-            .filter_map(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_le_bytes))
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         sanitize_name(&String::from_utf16_lossy(&units), ctx.limits.max_name_bytes)
     });

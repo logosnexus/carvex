@@ -9,7 +9,7 @@
   <a href="https://github.com/logosnexus/lazare/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/logosnexus/lazare/actions/workflows/ci.yml/badge.svg"></a>
   <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-3fb950.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <a href="https://www.rust-lang.org/"><img alt="MSRV: Rust 1.85" src="https://img.shields.io/badge/MSRV-1.85-orange.svg?logo=rust"></a>
+  <a href="https://www.rust-lang.org/"><img alt="MSRV: Rust 1.88" src="https://img.shields.io/badge/MSRV-1.88-orange.svg?logo=rust"></a>
   <a href="docs/INSTALL.md"><img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg"></a>
 </p>
 
@@ -100,7 +100,7 @@ sudo dnf install ./lazare-0.1.0-1.x86_64.rpm
 [release page](https://github.com/logosnexus/lazare/releases), check it against
 `SHA256SUMS`, and run `lazare.exe` from the extracted folder.
 
-**From source** (Rust 1.85 or newer):
+**From source** (Rust 1.88 or newer):
 
 ```bash
 git clone https://github.com/logosnexus/lazare.git

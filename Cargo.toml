@@ -2,7 +2,7 @@
 name = "lazare"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 authors = ["Lazare Project"]
 description = "Forensic file carver for JPEG, PNG, PDF, Office (DOCX, XLSX, PPTX), SQLite, MP4, ZIP and RAR, with FAT32, exFAT and NTFS awareness and E01, VHD, VMDK and split-image input"
 license = "MIT"

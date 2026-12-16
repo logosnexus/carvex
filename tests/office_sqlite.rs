@@ -202,7 +202,7 @@ fn d137_truncated_sqlite_is_a_whole_page_partial() {
     // really stopped, so it keeps whole pages up to the end of the medium:
     // at least the 40 present, never a torn page.
     let size = file["carved_size"].as_u64().unwrap();
-    assert!(size >= 40 * 1024 && size % 1024 == 0, "{file:#}");
+    assert!(size >= 40 * 1024 && size.is_multiple_of(1024), "{file:#}");
     assert!(size < original.len() as u64, "{file:#}");
 }
 

@@ -483,7 +483,9 @@ fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<F
             .unwrap_or(base);
         for _tail_clusters in 1..=max_tail_clusters {
             checked = checked.wrapping_add(1);
-            if checked % 4096 == 0 && (ctx.stop.check() || Instant::now() >= ctx.frag_deadline) {
+            if checked.is_multiple_of(4096)
+                && (ctx.stop.check() || Instant::now() >= ctx.frag_deadline)
+            {
                 break;
             }
             if tail_start <= ctx.cand.offset.saturating_add(ctx.fs.cluster_size)

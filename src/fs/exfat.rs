@@ -331,8 +331,10 @@ struct RootInfo {
 
 fn utf16_units(bytes: &[u8]) -> Vec<u16> {
     bytes
-        .chunks_exact(2)
-        .filter_map(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_le_bytes))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect()
 }
 
@@ -356,7 +358,7 @@ fn read_root_info(
     let root = read_clusters(ctx, geom, &clusters, MAX_DIR_BYTES)?;
     let mut bitmap = None;
     let mut label = None;
-    for entry in root.chunks_exact(ENTRY_LEN) {
+    for entry in root.as_chunks::<ENTRY_LEN>().0 {
         match entry.first().copied().unwrap_or(TYPE_END) {
             TYPE_END => break,
             TYPE_BITMAP if bitmap.is_none() && entry.get(1).copied().unwrap_or(1) & 1 == 0 => {
@@ -593,7 +595,7 @@ fn parse_file_set(bytes: &[u8], start: usize, limits: &MetadataLimits) -> Option
         return None;
     }
     let mut units = Vec::new();
-    for entry in name_entries.chunks_exact(ENTRY_LEN) {
+    for entry in name_entries.as_chunks::<ENTRY_LEN>().0 {
         if entry.first().copied()? & !IN_USE != TYPE_NAME {
             return None;
         }

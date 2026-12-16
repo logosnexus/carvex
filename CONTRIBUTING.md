@@ -2,7 +2,7 @@
 
 ## Development environment
 
-- Rust **1.85+** (MSRV, see `Cargo.toml` `rust-version`); edition 2021.
+- Rust **1.88+** (MSRV, see `Cargo.toml` `rust-version`); edition 2021.
 - Python 3 for the `bench/` and `scripts/` scripts.
 - (Optional) `foremost`, `scalpel`, `photorec` for competitor benchmarks.
 

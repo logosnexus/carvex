@@ -765,7 +765,7 @@ fn xref_widths(data: &[u8], dict: &std::ops::Range<usize>) -> Result<(u64, u64, 
 
 fn xref_index(data: &[u8], dict: &std::ops::Range<usize>, size: u64) -> Result<Vec<u64>, Issue> {
     let index = array_ints(data, dict.clone(), b"/Index").unwrap_or_else(|| vec![0, size]);
-    if index.len() % 2 != 0 {
+    if !index.len().is_multiple_of(2) {
         return Err(Issue::fail(
             "xref_entries",
             "xref stream /Index has an odd number of fields",

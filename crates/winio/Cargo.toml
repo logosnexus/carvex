@@ -2,7 +2,7 @@
 name = "lazare-winio"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 authors = ["Lazare Project"]
 description = "Windows disk and volume geometry queries for lazare (the only unsafe code in the project)"
 license = "MIT"
