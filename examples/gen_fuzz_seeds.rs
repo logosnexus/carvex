@@ -1,6 +1,6 @@
 //! Generate committed fuzz seeds from the shared fixture builders (H-14).
 //!
-//! Run with `cargo run --example gen_fuzz_seeds`. The generated files are
+//! Run with `cargo run --example gen_fuzz_seeds --features fuzzing`. The generated files are
 //! deterministic and are committed under `fuzz/corpus/<target>/`.
 
 use lazare::image::fuzz_support::{

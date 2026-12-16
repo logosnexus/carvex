@@ -12,4 +12,4 @@ if ! rustup toolchain list 2>/dev/null | grep -q "^${MSRV}"; then
   exit 0
 fi
 echo "== MSRV ${MSRV} =="
-cargo +"${MSRV}" check --locked
+cargo +"${MSRV}" check --workspace --locked

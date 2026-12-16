@@ -1,7 +1,7 @@
 # CFReDS RM#2 results
 
-Results of running Lazare 0.0.1 on the NIST CFReDS Data Leakage Case RM#2 image
-on 17/11/2026. Full instructions and discussion are in
+Results of running a Lazare 0.0.1 build on the NIST CFReDS Data
+Leakage Case RM#2 image on 17/11/2026. Full instructions and discussion are in
 [`docs/CFREDS.md`](../../../docs/CFREDS.md).
 
 ## Data
@@ -45,17 +45,18 @@ The two modes produced identical output. Total data written: 92,272,113 bytes.
 - `cfreds-unallocated.log`, `cfreds-raw.log`: console logs.
 - `SHA256SUMS`: checksums of the files in this directory.
 
-Reproduction commands:
+Reproduction commands (run then as `./dist/lazare-linux-x86_64`, a binary the
+repository no longer keeps; use `lazare` from a release instead):
 
 ```bash
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 
-./dist/lazare-linux-x86_64 scan \
+lazare scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd' \
   -o ~/cfreds-data/recovered --mode unallocated --types jpeg,png,pdf \
   --json-report cfreds-report.json --csv-report cfreds-report.csv
 
-./dist/lazare-linux-x86_64 scan \
+lazare scan \
   ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd' \
   -o ~/cfreds-data/recovered-raw --mode raw --no-fs --types jpeg,png,pdf \
   --json-report cfreds-raw-report.json

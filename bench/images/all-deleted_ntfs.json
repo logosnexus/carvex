@@ -1,6 +1,6 @@
 {
   "image": "all-deleted_ntfs.img",
-  "image_path": "/home/kali/lazare/bench/images/all-deleted_ntfs.img",
+  "image_path": "all-deleted_ntfs.img",
   "image_size": 67108864,
   "image_sha256": "4ef98fe8b3fe2a80f74aa0dc6914fde4c79c8de6f569230d35f8c1886d810663",
   "scenario": "all-deleted",
@@ -253,7 +253,7 @@
   "kept_count": 0,
   "deleted_bytes": 14259990,
   "kept_bytes": 0,
-  "corpus_manifest": "/home/kali/lazare/bench/corpus/manifest.json",
+  "corpus_manifest": "bench/corpus/manifest.json",
   "created_at": "2026-11-18T03:15:36.225903+00:00",
   "fs_info": {
     "kind": "ntfs",

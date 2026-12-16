@@ -71,6 +71,8 @@ def load_cases(images_dir: Path) -> list[dict]:
         image = images_dir / meta["image"]
         if not image.exists():
             image = Path(meta.get("image_path", image))
+            if not image.is_absolute():
+                image = images_dir / image
         if not image.exists():
             continue
         cases.append({"meta_path": meta_path, "meta": meta, "image": image})

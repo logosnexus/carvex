@@ -88,7 +88,7 @@ lazare scan /work/disk-copy.img -o /work/recovered-raw --mode raw --no-fs
 # Validate payload structure and decode where supported
 lazare scan /work/disk-copy.img -o /work/recovered-decode --validate decode
 
-# Rebuild truncated PDF, PNG or JPEG output only when a deep proof passes
+# Rebuild truncated PDF, PNG, JPEG, DOCX, XLSX, PPTX or ZIP output only when a deep proof passes
 lazare scan /work/disk-copy.img -o /work/recovered-repair --repair
 ```
 

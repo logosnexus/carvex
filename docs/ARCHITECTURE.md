@@ -14,7 +14,7 @@ The decisions *why* are in [`DECISIONS.md`](DECISIONS.md).
         ▼           ▼                   ▼
    fs::detect*   scan::run_scan      report::write_*
    (partition,   (find candidates →  (JSON schema 2 / 1,
-    FAT32/NTFS,   validate → filter → CSV, atomic write)
+    FAT/exFAT/NTFS, validate → filter → CSV, atomic write)
     free extent)  write files → report)
 ```
 
@@ -45,7 +45,7 @@ according to the degree of completeness of the evidence.
 | `src/fs/fat32.rs`, `src/fs/ntfs.rs` | Read BPB/FAT table (FAT12/16/32; a FAT12/16 volume needs a media descriptor in its first FAT entry); boot sector + `$MFT` + `$Bitmap` (fixup, runlist; `$ATTRIBUTE_LIST` extension records, D-128); returns `FsInfo` with `free_extents`. |
 | `src/fs/exfat.rs`, `src/fs/backup.rs` | exFAT boot sector, allocation bitmap and deleted entry sets (D-128); backup boot sectors (FAT32 sector 6, exFAT sector 12, NTFS last sector), tried only when the primary sector identifies nothing. Both are part of ordinary detection since D-133 (probe order: NTFS, FAT32, exFAT, FAT12/16). |
 | `src/signatures.rs` | Format registry (`FileType`), `ValidationMode` modes (`structure`/`decode`), `PdfEofMode`, scoring and `Validation`/`Status` structures. |
-| `src/signatures/{jpeg,png,pdf}.rs` | Per-format analyzers: walk the structure sequentially, select the correct footer, write `notes`/`score`; `quick_reject` for cheap candidates. |
+| `src/signatures/{jpeg,png,pdf}.rs` | Per-format analyzers: walk the structure sequentially, select the correct footer, write `notes`/`score`. The cheap check that drops a header hit before analysis is `plausible_header` in `src/scan/candidates.rs`. |
 | `src/signatures/pdf_validate.rs` | Bounded structural PDF validation for `--validate decode`: cross-reference graph, trailer, object headers and catalog chain. |
 | `src/signatures/repair.rs`, `src/signatures/repair_image.rs` | `--repair`: repair planning and revalidation (PDF xref/trailer rebuild, ZIP directory) and validated PNG/JPEG crops; a file is labelled `repaired` only after the rebuilt bytes pass the deep validator. |
 | `src/signatures/{zip,sqlite}.rs` | DOCX/XLSX/PPTX, plain ZIP and SQLite (D-137, D-142; default set since D-141): ZIP local entries, central directory and OOXML main part (with a repair that rebuilds the directory from verified entries); the SQLite header, page count and a decode walk that accounts for every page. |
@@ -65,7 +65,7 @@ according to the degree of completeness of the evidence.
 | `src/imaging.rs` | `lazare image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
 | `src/ewf_write.rs` | EWF-E01 writer (D-138): one segment, `header2`/`header`, `volume`, `sectors`/`table`/`table2` groups of up to 16 375 chunks compressed in parallel, `data`, `error2`, MD5 `hash`, `done`. |
 | `src/ui/*` | Terminal presentation: banner, log lines, progress, findings, tables and footer on stderr through one renderer thread; the engine never prints (see [`UI.md`](UI.md)). |
-| `src/report.rs` | Serde model of `ScanReport`; atomic JSON write (temp + rename); schema 1 = schema 2 without the v2 fields; CSV. |
+| `src/report.rs` | JSON, NDJSON and CSV writers for the `ScanReport` model of `src/scan/model.rs`; atomic write (temp + rename, following `--sync`); schema 1 = schema 2 without the v2 fields (`strip_v2_fields`). |
 
 ## 3. Invariants
 
@@ -85,7 +85,7 @@ according to the degree of completeness of the evidence.
    and scan buffers. All offset/length operations use checked/saturating
    arithmetic. Decode validation reserves a best-effort temporary budget. PNG
    decode validation additionally checks the expected raw size at IHDR against
-   `--max-decode-bytes` (256 MiB default) before inflation, then streams IDAT
+   `--max-validator-memory` (alias `--max-decode-bytes`, 256 MiB default) before inflation, then streams IDAT
    through a fixed 64 KiB buffer with lazy row/filter checks; it does not retain
    a full IDAT copy, decoded image or row-offset vector. JPEG/PDF decoder
    internals are not fully instrumented.
@@ -111,7 +111,7 @@ according to the degree of completeness of the evidence.
   `error: …` → **exit 1**; clap syntax errors → **exit 2**.
 - Completed but evidence was missed (coded warnings `*_NOT_SCANNED`,
   `IMAGE_MODIFIED`, `FS_DETECTION_FAILED`, `VOLUME_PARSE_FAILED`…) → **exit 3**
-  (`Warning::incomplete()` in `scan.rs`).
+  (`Warning::incomplete()` in `src/scan/model.rs`).
 - Interrupted (SIGINT/Ctrl-C) → **exit 4** after an atomic partial report with
   `interrupted: true` and `INTERRUPTED`; a second signal exits **130** (H-28).
 - Informational warning (`RAW_SCANS_ALLOCATED`) does not change the exit code (D-20).
@@ -122,19 +122,24 @@ according to the degree of completeness of the evidence.
   `argv`, `options`, `case_id`, `examiner`, `started_at*`, `warnings[]`
   (`{code,message}`), `volumes[]`, `regions[]`, `interrupted`; published at
   [`report.schema.json`](report.schema.json).
-- Schema **1** (`--report-schema 1`): exactly the 0.0.1 shape — the test
-  `report_schema_one_has_the_v01_shape` locks the key list.
+- Schema **1** (`--report-schema 1`): the shape of the 0.0.x development builds
+  (before 2026-12-15) — the test `report_schema_one_has_the_v01_shape` locks
+  the key list.
 - New fields must be additive; renaming/type changes/semantic changes are breaking
   changes (see `CONTRIBUTING.md`).
 
 ## 7. Extension points
 
-- **Adding a format:** write an analyzer in `src/signatures/<fmt>.rs`, register it
-  in `FileType` (magic, ext, validator, score), add a fixture + CLI contract
-  test.
-- **Adding a filesystem:** write `probe()` in `src/fs/<fs>.rs` returning `FsInfo`
-  (requires `free_extents` + `length` so `regions[]` tiles the image completely),
-  register it in `fs::probe`.
+- **Adding a format:** write an analyzer in `src/signatures/<fmt>.rs`, add a
+  `FileType` variant and its `FormatSpec` entry in `FORMATS` (header, ext,
+  footer, validation), wire it into `analyze`/`validate_deep`, give
+  `plausible_header` in `src/scan/candidates.rs` a cheap check, and add a
+  fixture, a CLI contract test and a fuzz target.
+- **Adding a filesystem:** write `looks_like_<fs>()` and
+  `parse(&VolumeCtx, &boot)` in `src/fs/<fs>.rs` returning `FsInfo`
+  (requires `free_extents` + `length` so `regions[]` tiles the image
+  completely), and register it in `fs::probe` (and `fs::probe_backup` if the
+  format keeps a backup boot sector).
 - **New data source:** implement `ImageSource`; the filesystem and scan pipeline
   are unchanged. `src/image/` holds the B-04 read-only sources (split raw,
   classic E01, fixed/dynamic VHD, flat/sparse VMDK and a stdin spool), selected

@@ -1901,7 +1901,7 @@ def case_x17(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     """H-23: an unallocated VMDK grain table must read as zeros."""
     if not shutil.which("qemu-img"):
         return "SKIP: qemu-img missing"
-    # The deterministic Rust regression in tests/regression_vmdk_safety.rs is
+    # The deterministic Rust regression in tests/regress_vmdk_safety.rs is
     # authoritative; an installed qemu-img is not a defect (H-26).
     return ""
 

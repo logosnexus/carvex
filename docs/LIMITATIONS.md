@@ -71,7 +71,8 @@ behind it where one exists.
   ZIP, PPTX, RAR or MP4 (cover art, thumbnails) are not carved again on their
   own unless `--keep-nested` is given.
 - **Repair.** Interlaced PNG, progressive or non-interleaved JPEG and
-  restart-interval JPEG cannot be repaired and stay `partial`.
+  restart-interval JPEG cannot be repaired and stay `partial`, and so do cut
+  SQLite, MP4 and RAR files.
 - **Old versions in free space.** Unallocated space can hold several old
   copies of the same file. The benchmark images are freshly created, so this
   is not fully represented there.

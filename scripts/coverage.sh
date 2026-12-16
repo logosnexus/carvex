@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Measure line coverage with cargo-llvm-cov (gate G5).
 # Usage: scripts/coverage.sh [minimum-line-percentage]
-# The default floor is the measured 0.0.2 baseline (63.42%) rounded down to 60%.
+# The default floor matches CI and scripts/gate.sh (70%).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIN="${1:-60}"
+MIN="${1:-70}"
 OUT="$ROOT/bench/results/coverage"
 mkdir -p "$OUT"
 cd "$ROOT"

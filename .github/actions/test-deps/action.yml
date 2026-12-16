@@ -1,6 +1,6 @@
 name: Test dependencies
 description: >-
-  ntfs-3g (mkntfs) on Linux and the pinned Pillow test oracle, needed by the
+  ntfs-3g (mkntfs) and dosfstools (mkfs.vfat) on Linux and the pinned Pillow test oracle, needed by the
   NTFS fixtures and the image-decoding checks.
 runs:
   using: composite

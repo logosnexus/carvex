@@ -4,8 +4,9 @@
 //! sized with `File::metadata` (it fails with "Incorrect function"), and it
 //! only accepts reads whose offset and length are multiples of its logical
 //! sector size.  Both facts come from `DeviceIoControl`, which is an `unsafe`
-//! FFI call.  The lazare crate forbids `unsafe`, so the three calls live here,
-//! each one small, with its safety argument written next to it.
+//! FFI call.  The lazare crate forbids `unsafe`, so the three device queries
+//! live here, behind two small `unsafe` calls, each with its safety argument
+//! written next to it.
 //!
 //! On other platforms this crate is empty.
 

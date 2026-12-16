@@ -80,11 +80,11 @@ cat <<EOF
 Next steps:
   lazare info  <image>
   lazare scan  <image> -o recovered-cfreds --mode unallocated \\
-      --types jpeg,png,pdf --json-report cfreds-report.json
+      --json-report cfreds-report.json
 
 Notes:
   - Work only on a copy of the image.
-  - Lazare reads raw/DD images; it does not open E01 directly.
+  - The E01 version of the image can be scanned too (classic EWF segments).
   - This dataset is for validation, not for measuring accuracy: the archive
     does not include a per-file ground-truth manifest for Lazare's benchmark.
 EOF

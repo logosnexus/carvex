@@ -5199,7 +5199,7 @@ decision, and the consequences.
   changes; existing clones and forks must re-clone. Large evidence tarballs in
   `bench/results/` stay in history (H-32).
 
-## D-149. sha2 and md-5 0.11 together; Rust version policy
+## D-149. sha2 and md-5 0.11 together; Rust version policy (2026-12-16)
 
 - **Context:** Dependabot opened separate pull requests for `sha2` 0.11 and
   `md-5` 0.11. Neither builds alone: `ewf_write::set_identifier` called
@@ -5224,3 +5224,44 @@ decision, and the consequences.
   1.88; the CI MSRV job reads `rust-version`. Release binaries are built with
   1.100.1. Records of earlier runs that cite 1.85 or 1.100.0 stay as they
   were.
+
+## D-150. Repository cleanup and documentation refresh (2026-12-16)
+
+- **Context:** after D-148 and D-149 the owner asked for a sweep of the
+  repository for leftovers, for the documentation that no longer matched the
+  code to be brought up to date (for example the README still said the RPM
+  would come in a later release),
+  and for the merged branches to be removed.
+- **Decision:**
+  1. Remove one-off scripts that only frozen records cite: `scripts/part_t/`
+     (ten Part T prototypes), `scripts/benchmark_full.sh`,
+     `scripts/lockbox_run.sh`, `bench/lockbox.py`,
+     `scripts/fragment_profile.py`, `scripts/h17_gap_matrix.py`,
+     `scripts/jpeg_splice_property.py`, `scripts/sigint_probe2.py` and
+     `tests/fixtures/fixtures.py`. Their outputs that the evidence manifest
+     hashes (`bench/lockbox.log`, `bench/results/*`) stay; the git history
+     keeps the scripts. `.gitignore` drops the entries for the directories
+     only those scripts wrote.
+  2. Fix the scripts and configuration that had drifted: `scripts/fuzz.sh`
+     and the gate's fuzz check use the nightly pinned in `fuzz.yml` and keep
+     the committed seeds read-only (D-147); `scripts/coverage.sh` defaults to
+     the 70 % floor that CI and the gate use; the gate's golden check runs
+     when the generated images exist; `scripts/check-msrv.sh` checks the
+     workspace; the bench image manifests store paths relative to the
+     repository instead of a developer's home directory.
+  3. Bring the user and reference documentation in line with the code and
+     the release: the RPM and SBOM are part of 0.1.0; `--repair` covers
+     DOCX, XLSX, PPTX and ZIP (in `--help` too); `docs/report.schema.json`
+     gains `warnings[].count` (H-42) and `stats.cleanup_failed` (H-45), which
+     reports already wrote but the schema rejected; `DEPENDENCIES.md` lists
+     the locked versions, `md-5`, `rustix` and `mimalloc`, and only
+     `cargo-deny`; the architecture, performance, UI, CFReDS and evidence
+     pages name files and limits that exist now. Frozen records are not
+     edited (D-146, D-147).
+  4. `CHANGELOG.md` folds the D-149 changes into the 0.1.0 section.
+  5. After the change is merged, branches whose content is already on `main`
+     are deleted. Before anything is deleted, every ref is saved outside the
+     repository.
+- **Consequences:** the test count and option count are
+  unchanged (66 options, 691 tests).
+

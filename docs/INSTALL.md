@@ -12,8 +12,9 @@ download, and builds from source when a prebuilt archive is not suitable.
 
 ## 1. Choose a package
 
-Each release publishes six archives, a Debian package, an RPM package, `SHA256SUMS` and `install.sh`. Unix archives contain `lazare`, `README.md`, `LICENSE` and
-`CHANGELOG.md`; the Windows archive contains `lazare.exe` and the same
+Each release publishes six archives, a Debian package, an RPM package, an SPDX
+SBOM (`lazare-<version>.spdx.json`), `SHA256SUMS` and `install.sh`. Unix
+archives contain `lazare`, `README.md`, `LICENSE` and `CHANGELOG.md`; the Windows archive contains `lazare.exe` and the same
 documents.
 
 | Target | Runtime | Archive |

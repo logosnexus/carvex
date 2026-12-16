@@ -397,7 +397,9 @@ fn emitted_report_matches_the_published_schema() {
         "schema must describe the additive H-30 join fields"
     );
     assert_schema_keys("/$defs/options", &report["options"], true);
-    assert_schema_keys("/$defs/stats", &report["stats"], false);
+    // `cleanup_failed` is written only when nonzero (H-45), so stats is checked
+    // like the other defs with optional keys (D-150).
+    assert_schema_keys("/$defs/stats", &report["stats"], true);
     assert_schema_keys("/$defs/file", &report["files"][0], true);
     for file in report["files"].as_array().unwrap() {
         for check in file["checks"].as_array().unwrap() {

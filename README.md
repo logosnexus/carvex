@@ -90,7 +90,7 @@ lazare --version
 sudo apt install ./lazare_0.1.0-1_amd64.deb
 ```
 
-**Fedora, RHEL and derivatives** (D-146):
+**Fedora, RHEL and derivatives:**
 
 ```bash
 sudo dnf install ./lazare-0.1.0-1.x86_64.rpm
@@ -160,7 +160,7 @@ recovery.
 | Read an EnCase image set | `lazare scan case.E01 -o out` |
 | Check payloads more deeply | `lazare scan disk.img -o out --validate decode` |
 | Keep only content-verified files | `lazare scan disk.img -o out --validate decode --verified-only` |
-| Rebuild truncated PDF, PNG, JPEG, DOCX or XLSX files | `lazare scan disk.img -o out --repair` |
+| Rebuild truncated PDF, PNG, JPEG, DOCX, XLSX, PPTX or ZIP files | `lazare scan disk.img -o out --repair` |
 | Recover deleted file names, sizes and times | `lazare scan disk.img -o out --metadata --json-report report.json` |
 | Build a visual review page | `lazare scan disk.img -o out --html-report review.html` |
 | Copy a disk or image to E01 | `lazare image /dev/sdb -o evidence.E01 --map evidence.map.json` |
@@ -231,7 +231,7 @@ explains each stage, the scoring rules and the repair proofs, and the
 
 | Guide | Description |
 |---|---|
-| [Installation](docs/INSTALL.md) | Binaries, checksums, attestations, Debian package, building from source |
+| [Installation](docs/INSTALL.md) | Binaries, checksums, attestations, Debian and RPM packages, building from source |
 | [Quick start](docs/QUICKSTART.md) | A safe first recovery, step by step |
 | [User guide](docs/USAGE.md) | Commands, scan modes, input formats, exit codes and every option |
 | [Reports and evidence](docs/REPORTS.md) | JSON, CSV and HTML reports, the manifest, validity and partial runs |

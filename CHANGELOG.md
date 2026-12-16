@@ -6,15 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- `sha2` and `md-5` move to 0.11 together; the minimum supported Rust
-  version rises from 1.85 to 1.88, which `sha2` 0.11.1 and later require
-  (D-149).
-- The pinned build toolchain moves from Rust 1.100.0 to 1.100.1 (D-149).
-- GitHub Actions, `windows-sys` 0.101 and patch releases of `anyhow`,
-  `clap`, `serde` and others updated by Dependabot.
-
 ## [0.1.0] — 2026-12-16
 
 First public version, *Lazare, veni foras*.
@@ -124,6 +115,12 @@ First public version, *Lazare, veni foras*.
   are pinned by commit, the toolchain is read from `rust-toolchain.toml`
   only, fuzzing runs in its own workflow with a cached corpus, and
   Dependabot proposes weekly updates (D-147).
+- `sha2` and `md-5` move to 0.11 together; the minimum supported Rust
+  version rises from 1.85 to 1.88, which `sha2` 0.11.1 and later require
+  (D-149).
+- The pinned build toolchain moves from Rust 1.100.0 to 1.100.1 (D-149).
+- GitHub Actions, `windows-sys` 0.101 and patch releases of `anyhow`,
+  `clap`, `serde` and others updated by Dependabot.
 
 #### Fixed
 
@@ -143,6 +140,13 @@ First public version, *Lazare, veni foras*.
   report schema `$id` were corrected (D-143, LZ-12).
 - CSV report cells whose first non-blank character is `=`, `+`, `-` or `@`
   are neutralised too (D-144, LZ-17).
+- The published JSON Schema (`docs/report.schema.json`) now describes
+  `warnings[].count` and `stats.cleanup_failed`, which reports already
+  wrote, so a report with collapsed warnings or a failed cleanup validates
+  (D-150).
+- `lazare scan --help` lists DOCX, XLSX, PPTX and ZIP under `--repair`, and
+  the user guide, README and reference pages were brought up to date with
+  the code (D-150).
 
 #### Removed
 
@@ -156,6 +160,9 @@ First public version, *Lazare, veni foras*.
   change no longer needs a binary rebuild commit. `dist/` is now a
   git-ignored output directory of the release workflow. The old binaries
   were later removed from the git history as well (D-148).
+- **Leftover one-off scripts (D-150).** The Part T prototypes, the lockbox
+  and full-benchmark runners, and probes that only frozen records cite were
+  removed; the git history keeps them.
 
 [Unreleased]: https://github.com/logosnexus/lazare/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/logosnexus/lazare/releases/tag/v0.1.0

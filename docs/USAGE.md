@@ -37,9 +37,9 @@ the version you have installed.
 | `lazare image SOURCE -o FILE` | Copies a disk, device or image to one raw file or one E01 segment, with a map of unreadable ranges. | `FILE`, the map |
 | `lazare signatures` | Lists the built-in signatures and their validators. | Nothing |
 
-No command ever opens the source for writing. Global display options
-(`--color`, `--no-color`, `--no-banner`, `--debug`) are accepted by every
-command.
+No command ever opens the source for writing. The display options
+`--color`, `--no-color` and `--debug` are accepted by every command;
+`--no-banner` by `info`, `scan` and `image`.
 
 ## Input images and devices
 
@@ -152,7 +152,7 @@ skipped.
 Anything you choose not to scan is still reported: `volumes[]` and `regions[]`
 in the JSON report list every volume and region with a `scanned` flag, a
 coded warning names each one, and the run exits with code 3. To reproduce the
-0.0.1 behaviour (largest volume only, no gaps) use
+earlier single-volume behaviour (largest volume only, no gaps) use
 `--partition largest --no-gaps`.
 
 When the boot sector of a volume is wiped, the backup copy that the format
@@ -191,7 +191,7 @@ reported truncated at the limit.
 | `--keep-nested` | Keep images and PDFs embedded inside a complete carved file (removed by default to avoid duplicates). |
 | `--pdf-eof smart\|first\|last` | How to choose among several `%%EOF` markers in a PDF. |
 | `--align none\|auto\|cluster\|sector` | Accept only headers at the given alignment. |
-| `--repair` | Rebuild a truncated PDF, PNG, JPEG, DOCX or XLSX, and keep the result only if the deep validator passes. |
+| `--repair` | Rebuild a truncated PDF, PNG, JPEG, DOCX, XLSX, PPTX or ZIP, and keep the result only if the deep validator passes. SQLite, MP4 and RAR are not repaired. |
 | `--max-truncated-size` | Largest truncated file written without `--repair` (default 16 MiB). |
 
 The difference between `status=complete` and `validity=verified`, and what a
@@ -295,6 +295,8 @@ interrupted (`130` after a second Ctrl-C), `1` error.
 
 ```console
 $ lazare signatures
+Lazare built-in signatures and structural validators
+
 TYPE   EXT   HEADER                       FOOTER                 VALIDATION
 ------ ----- ---------------------------- ---------------------- ------------------------------
 JPEG   .jpg  FF D8 FF                     FF D9                  marker/segment walk, SOF, SOS, EOI
@@ -424,7 +426,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--max-truncated-size <MAX_TRUNCATED_SIZE>` | `16M` | Maximum size of a truncated file written without --repair (0 = unlimited) |
 | `--pdf-eof <PDF_EOF>` | `smart` | PDF %%EOF selection strategy |
 | `--align <ALIGN>` | `none` | Candidate alignment: none (historical), auto, cluster, sector |
-| `--repair` | `off` | Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial |
+| `--repair` | `off` | Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; DOCX/XLSX/PPTX/ZIP: central directory rebuilt from verified entries; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial |
 | `--repair-rescore` | `off` | With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79) |
 | `--no-repair-rescore` | `off` | With --repair, keep the carved-prefix score for --min-score (legacy pre-Q13 behavior) |
 | `--complete-only` | `off` | Only write files whose footer was found, not verified (see validity) |

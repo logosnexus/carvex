@@ -3,7 +3,7 @@
 All terminal output comes from `src/ui/`; the engine never prints (a clippy
 deny and a `scripts/gate.sh` step enforce it). Nothing here changes what is
 carved, the report files or the exit status (D-126). The look follows the
-design in `ui-artifacts.zip` (D-134): a carving-window banner, green headings,
+external design brief recorded in D-134: a carving-window banner, green headings,
 gray frames and a column header above the findings.
 
 ## Layout
@@ -103,8 +103,8 @@ backtraces:
 | `--log-file PATH` | off | append a plain-text copy (a `# Lazare v... log started ...` header, then configuration, log lines, findings, table, summary; no colour, banner or status line); an unwritable path is an error |
 
 `--help` is grouped into **Input**, **Detection**, **Output**, **Display** and
-**Misc**, with a short usage line and examples; its text feeds the README flag
-table (`bench/render_docs.py`).
+**Misc**, with a short usage line and examples; its text feeds the option
+table in [`USAGE.md`](USAGE.md) (`bench/render_docs.py`).
 
 **Streams.** Banner, log lines, status line, tables and footer go to
 **stderr**; **stdout** carries only command output (`info`, `signatures`,
@@ -176,9 +176,8 @@ free-stream and metadata results included) and printed after the scan:
 * **macOS:** Terminal.app sets `LANG` (and `TERM_PROGRAM=Apple_Terminal`), iTerm2
   and the other emulators set `TERM_PROGRAM`, so they get the window banner;
   `LC_ALL=C` (or `LANG=C` over ssh) gets the ASCII one.
-* **What was exercised.** The code is linted with `-D warnings` for
-  `x86_64-pc-windows-gnu` and `x86_64-apple-darwin`, and CI runs the unit tests
-  and the non-terminal integration tests on Windows and macOS. The Windows
+* **What was exercised.** CI runs clippy with `-D warnings`, the unit tests and
+  the non-terminal integration tests natively on Windows and macOS. The Windows
   binary was also run under Wine inside a terminal emulator: it chose the
   banner each rule says and wrote every glyph. Wine's console breaks and
   repaints rows on its own, short ASCII ones included, and the previous build
@@ -202,7 +201,7 @@ free-stream and metadata results included) and printed after the scan:
 
 `src/ui/banner.rs` holds two, and only one is shown.
 
-**Window banner** (D-134, the design of `ui-artifacts.zip`): a frame cut like a
+**Window banner** (D-134, from the external design brief): a frame cut like a
 carving window, from the JPEG start marker `FF D8 FF` at offset `0x0000A000` to
 the end marker `FF D9` at `0x0000D133`, around a six-row block-letter name. The
 frame is 58 columns and the wordmark 48, so it needs a terminal of 59 columns or
@@ -259,8 +258,8 @@ cannot vouch for.
 ## Samples
 
 Both are real runs of `lazare scan demo.img -o rec --mode raw --no-fs` on the
-first 4 MiB of `bench/images/mixed_fat32.img`
-(`dd if=bench/images/mixed_fat32.img of=demo.img bs=1M count=4`), with the
+first 4 MiB of `bench/images/mixed_fat32.img`, which `bench/make_images.py`
+generates (`dd if=bench/images/mixed_fat32.img of=demo.img bs=1M count=4`), with the
 escape sequences removed. On a terminal the status line is drawn between the
 log lines and erased again, so it is not part of a transcript.
 
@@ -292,7 +291,7 @@ For authorized forensic and educational use only. Always work on a copy.
   Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite, PPTX, MP4, ZIP, RAR
   Mode       : raw
   Output     : rec
-  Threads    : 4, chunk 4.00 MiB
+  Threads    : 4 (auto), chunk 4.00 MiB
 
 [06:43:49] [*] scanning 4.00 MiB in 1 extent(s)
 [06:43:49] [*] scan finished: 7 header candidate(s)
@@ -342,7 +341,7 @@ receives the same lines after a `# Lazare v... log started ...` header:
   Signatures : JPEG, PNG, PDF, DOCX, XLSX, SQLite, PPTX, MP4, ZIP, RAR
   Mode       : raw
   Output     : rec2
-  Threads    : 4, chunk 4.00 MiB
+  Threads    : 4 (auto), chunk 4.00 MiB
   Started    : 2026-12-13 06:43:55 UTC
 ------------------------------------------------------------
 [06:43:55] [*] scanning 4.00 MiB in 1 extent(s)

@@ -7,8 +7,6 @@
 //! the production CLI. Every size derived from fuzz input is bounded before an
 //! allocation or a slice is taken.
 
-#![allow(dead_code)]
-
 use crate::io::ImageSource;
 use flate2::{write::ZlibEncoder, Compression};
 use std::io::{self, Write};

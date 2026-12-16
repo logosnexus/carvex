@@ -8,6 +8,12 @@ step on public data, separate from the synthetic benchmark suite in `bench/`.
 > 5 GB of free space is required. Always keep the original unchanged; scan only a
 > copy or the extracted image, and do not write to the image.
 
+> **Scope of the recorded trial:** §5 records a run in November 2026 of a
+> November 2026 build that carved only JPEG, PNG and PDF. Lazare now also carves
+> DOCX, XLSX, PPTX, ZIP, SQLite, MP4 and RAR, so the Office Open XML files
+> hidden on RM#2 are in scope for a new run; legacy DOC, XLS and PPT files
+> are not. The counts in §5 are not a measurement of the current version.
+
 ## 1. Dataset
 
 ### 1.1. Data Leakage Case
@@ -41,8 +47,8 @@ However, read the NIST answer document carefully before interpreting results. Th
 confidential files on RM#2 were **renamed and given misleading extensions** to
 deceive; their actual content is PPT/PPTX, XLS/XLSX, DOC/DOCX (e.g.,
 `landscape.png` is actually DOCX, `new_years_day.jpg` is actually XLSX). Lazare
-searches only for **real JPEG/PNG/PDF content** by signature, not by extension, so
-RM#2 is not a fair recall measurement for these three formats. The main value of
+finds files **by signature, not by extension**, so for the JPEG/PNG/PDF run
+recorded in §5, RM#2 was not a fair recall measurement. The main value of
 RM#2 is checking:
 
 - whether Lazare correctly parses FAT32 and the unallocated space of a real USB
@@ -109,7 +115,7 @@ sha1sum cfreds_rm2.7z
 
 7z x cfreds_rm2.7z
 
-sha1sum 'cfreds_2015_data_leakage_rm#2.dd"
+sha1sum 'cfreds_2015_data_leakage_rm#2.dd'
 # 048961A85CA3ECED8CC73F1517442D31D4DCA0A3
 ```
 
@@ -229,7 +235,7 @@ files match SHA-256), but there are no new CFReDS results to publish.
 ### 5.1. Environment and data verification
 
 - Run date: 17–18/11/2026.
-- Binary: `dist/lazare-linux-x86_64`, Lazare 0.0.1, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` was later rebuilt and then removed by D-146; its history is in git).
+- Binary: `dist/lazare-linux-x86_64`, Lazare 0.0.1, SHA-256 `75c81ca5613933e42f17c56a37f0bb695027d1283dd028933e2afe6153d5d825` (hash of the binary at the time of the 17/11 run; the file in `dist/` was later rebuilt, removed by D-146 and purged from the git history by D-148).
 - Archive fully downloaded: **229,899,285 bytes**; SHA-1 matches the NIST value `DDFE97AA3D8D0B33CC6092123090A8154945F38E`.
 - Extracted DD image: **4,004,511,744 bytes**; SHA-1 matches `048961A85CA3ECED8CC73F1517442D31D4DCA0A3`, MD5 matches `B4644902ACAB4583A1D0F9F1A08FAA77`.
 - Self-computed SHA-256: archive `ade9fb60ba1f700b93c6b8b1f538c72000411e5b30037dc95c300c5a0aeafd65`; DD image `d930afa23f8905e88a28041786edbe3791b5bf41b01468027ee27a19cd59d407`.
@@ -259,22 +265,22 @@ the entire 1 GiB partition as unallocated.
 
 ### 5.2. Scan results
 
-Commands used (as run on 17/11; `dist/` no longer exists, so to repeat them
-use the `lazare` binary from a release archive or `target/release/lazare`
-after `cargo build --release`):
+Commands used on 17/11. They were run as `./dist/lazare-linux-x86_64`, which no
+longer exists; they are shown with `lazare` from a release archive or
+`target/release/lazare` after `cargo build --release`:
 
 ```bash
-./dist/lazare-linux-x86_64 info \
+lazare info \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd"
 
-./dist/lazare-linux-x86_64 scan \
+lazare scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o $HOME/cfreds-data/recovered --mode unallocated \
   --types jpeg,png,pdf \
   --json-report $HOME/cfreds-data/cfreds-report.json \
   --csv-report $HOME/cfreds-data/cfreds-report.csv
 
-./dist/lazare-linux-x86_64 scan \
+lazare scan \
   "$HOME/cfreds-data/cfreds_2015_data_leakage_rm#2.dd" \
   -o $HOME/cfreds-data/recovered-raw --mode raw --no-fs \
   --types jpeg,png,pdf \
@@ -342,8 +348,8 @@ entry; they may be standalone images, images in compressed containers, or media
 from documents whose ZIP headers are no longer intact. This matches NIST's
 description: the confidential files on RM#2 were renamed/given fake extensions
 (`new_years_day.jpg`, `my_smartphone.png`, `landscape.png`, ...) but their real
-content is PPT/PPTX, XLS/XLSX, DOC/DOCX. Lazare does not recover Office containers;
-it only recovers the real JPEG/PNG images inside those containers.
+content is PPT/PPTX, XLS/XLSX, DOC/DOCX. The build used then did not recover
+Office containers; it only recovered the real JPEG/PNG images inside them.
 
 Therefore, the CFReDS experiment demonstrates:
 
@@ -408,7 +414,8 @@ statistics, not as TP or recall.
 5. **FAT32, not representative of NTFS.** For real NTFS testing, use the CFReDS PC
    image (5.05 GB compressed, 20 GB extracted) or another Windows image.
 6. **Not a JPEG/PNG/PDF benchmark.** The confidential files on RM#2 have changed
-   extensions and contain Office content, not the three formats Lazare supports.
+   extensions and contain Office content, not the three formats Lazare carved
+   at the time.
    Do not use the number of carved files on RM#2 to draw conclusions about
    Lazare's accuracy.
 7. **Limited container support.** Classic E01 reads were verified with
@@ -442,11 +449,11 @@ When there is no ground truth, record at minimum:
 ./scripts/fetch_cfreds.sh ~/cfreds-data
 
 # Information
-lazare info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd"
+lazare info ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd'
 
 # Unallocated scan
 lazare scan \
-  ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd" \
+  ~/cfreds-data/'cfreds_2015_data_leakage_rm#2.dd' \
   -o ~/cfreds-data/recovered \
   --mode unallocated --json-report ~/cfreds-data/report.json
 

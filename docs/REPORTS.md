@@ -144,7 +144,8 @@ On macOS use `shasum -a 256 -c SHA256SUMS`.
 `--html-report FILE` writes one self-contained page after the other reports:
 no script, no network access, previews embedded, and all text taken from the
 image escaped. Photos are grouped by EXIF camera and capture day. JPEG and PNG
-files get previews; PDFs, CMYK JPEGs and interlaced PNGs get a placeholder.
+files get previews; CMYK JPEGs, interlaced PNGs and every other type (PDF,
+Office, ZIP, SQLite, MP4, RAR) get a placeholder.
 The page is a viewer for triage, not a selection tool, and it is not a
 substitute for the JSON report.
 
@@ -159,8 +160,8 @@ result:
   height is corrected.
 - **JPEG** (baseline, interleaved, no restart interval): the complete MCU rows
   are kept and the frame height is corrected.
-- **DOCX and XLSX:** the central directory is rebuilt from the verified
-  entries.
+- **DOCX, XLSX, PPTX and ZIP:** the central directory is rebuilt from the
+  verified entries. SQLite, MP4 and RAR are not repaired.
 
 No pixel is invented: an image crop contains only rows recovered from the
 carved bytes. A repaired file records `sha256_original` (the bytes read from

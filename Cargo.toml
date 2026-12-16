@@ -166,8 +166,8 @@ lazare-winio = { version = "0.1.0", path = "crates/winio" }
 rustix = { version = "1", features = ["fs"] }
 
 # The musl allocator was measurably slower for multi-threaded carving than the
-# glibc default (R2-02; measured in dist/README.md, removed by D-146 and kept
-# in git history). Use mimalloc only for musl release
+# glibc default (R2-02; the dist/README.md measurement was removed by D-146
+# and purged from history by D-148). Use mimalloc only for musl release
 # binaries; the glibc and Windows builds keep the platform allocator.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.52"

@@ -126,7 +126,9 @@ def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, lazare, f
 
         meta = {
             "image": os.path.basename(image),
-            "image_path": os.path.abspath(image),
+            # Relative to this manifest's directory, so the manifest is valid
+            # in any checkout (run_benchmark.py and golden.py resolve it there).
+            "image_path": os.path.relpath(image, images_dir),
             "image_size": os.path.getsize(image),
             "image_sha256": sha256(image),
             "scenario": scenario,
@@ -138,7 +140,9 @@ def build_one(scenario, fs, corpus_dir, manifest, images_dir, size_mb, lazare, f
             "kept_count": len(kept),
             "deleted_bytes": sum(f["size"] for f in deleted),
             "kept_bytes": sum(f["size"] for f in kept),
-            "corpus_manifest": os.path.abspath(os.path.join(corpus_dir, "manifest.json")),
+            "corpus_manifest": os.path.relpath(
+                os.path.join(corpus_dir, "manifest.json"), os.path.dirname(ROOT)
+            ),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         if lazare and os.path.exists(lazare):

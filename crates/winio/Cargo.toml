@@ -16,7 +16,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 # This crate is the one place allowed to use `unsafe` (D-136), so it opts out
-# of the workspace's `unsafe_code = "deny"` while keeping the clippy set.
+# of the workspace's `unsafe_code = "deny"`; it keeps a subset of the clippy set.
 [lints.rust]
 unsafe_code = "allow"
 

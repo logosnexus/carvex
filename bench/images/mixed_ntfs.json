@@ -1,6 +1,6 @@
 {
   "image": "mixed_ntfs.img",
-  "image_path": "/home/kali/lazare/bench/images/mixed_ntfs.img",
+  "image_path": "mixed_ntfs.img",
   "image_size": 67108864,
   "image_sha256": "feeca25ccf8b7b23f6ceb355f9761e1c5963cc1e812cac4cd8ac1d6b27f0c520",
   "scenario": "mixed",
@@ -254,7 +254,7 @@
   "kept_count": 10,
   "deleted_bytes": 6327552,
   "kept_bytes": 7932438,
-  "corpus_manifest": "/home/kali/lazare/bench/corpus/manifest.json",
+  "corpus_manifest": "bench/corpus/manifest.json",
   "created_at": "2026-11-18T03:15:38.351377+00:00",
   "fs_info": {
     "kind": "ntfs",

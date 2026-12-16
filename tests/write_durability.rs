@@ -1165,7 +1165,7 @@ mod double_sigint {
         let out = dir.path().join("out");
         let report_path = dir.path().join("report.json");
         // Hold the batch durability point long enough to land both signals in
-        // it, as sigint_probe2.py does. With H-56 the batch flush is one
+        // it (the D-109 SIGINT probe did the same). With H-56 the batch flush is one
         // syncfs, so that is the syscall to delay.
         let mut cmd = Command::new("strace");
         cmd.args([

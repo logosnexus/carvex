@@ -18,11 +18,17 @@ fi
 LOG_DIR="$ROOT/bench/results/fuzz"
 mkdir -p "$LOG_DIR"
 
+# The same pinned nightly as .github/workflows/fuzz.yml.
+TOOLCHAIN="${FUZZ_TOOLCHAIN:-nightly-2026-12-14}"
+
 cd "$ROOT/fuzz"
 for target in "${TARGETS[@]}"; do
     log="$LOG_DIR/${target}.log"
     printf '== fuzz %s (%ss) ==\n' "$target" "$SECONDS_PER_TARGET" | tee "$log"
-    cargo +"${FUZZ_TOOLCHAIN:-nightly}" fuzz run "$target" -- \
+    # New inputs go to the git-ignored corpus-cache; the committed seeds in
+    # corpus/ are read only, as in CI (D-147).
+    mkdir -p "corpus-cache/$target"
+    cargo +"$TOOLCHAIN" fuzz run "$target" "corpus-cache/$target" "corpus/$target" -- \
         -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=4096 \
         2>&1 | tee -a "$log"
 done

@@ -300,7 +300,7 @@ struct ScanArgs {
         default_value_t = 50
     )]
     min_score: u8,
-    /// Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial
+    /// Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; DOCX/XLSX/PPTX/ZIP: central directory rebuilt from verified entries; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial
     #[arg(help_heading = "Detection", display_order = 280, long)]
     repair: bool,
     /// With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79)

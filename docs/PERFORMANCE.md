@@ -23,8 +23,9 @@ not a result.
   file, sorted by name. It covers names **and** bytes, independent of directory
   order. `scripts/perf_gate_o.py --self-check` exercises this function.
 - A digest mismatch makes the run exit 1 ("not a performance result").
-- Other configurations (option matrix) have their own pinned digests in the
-  harness; a Part O change must keep every one of them.
+- Other configurations are compared A/B by `bench/perf/ab_bench.py --matrix`
+  (threads 2, `--sync none`); a difference is accepted only with an entry in
+  `bench/perf/identity-exceptions.toml` backed by a decision (D-112).
 
 ## 2. Counters before clocks
 
@@ -39,7 +40,8 @@ The hard gates are deterministic:
 | output identity | the tree digest above |
 
 Wall time is a **ratio inside one interleaved session** against the parent
-binary built from `7a712a7`; it is advisory in CI and hard only with
+binary built from `7a712a7`; it
+is advisory in CI and hard only with
 `--strict` on a machine the operator names as quiet. The same binary differs
 by ≈ 20 % between sessions on one machine, so seconds are never compared across
 sessions and never committed as thresholds.
@@ -50,15 +52,19 @@ Run by `scripts/perf_gate_o.py`:
 
 | Scenario | Image | Args | Hard gates |
 |---|---|---|---|
-| `O-SYNTH` | generated `mk_trunc.py 64 20` | `--mode raw --no-fs --threads 1` | read ratio (≤ 1.25× + K × 256 KiB), `VmHWM`, digest |
-| `O-RAW-T1` | `DeletedImage.raw` | same, 1 thread | read ratio ≤ 1.25×, `VmHWM` ≤ 32 MiB, digest |
-| `O-E01-T1` | `DeletedImage.e01` | same, 1 thread | container ratio ≤ 5× (H-47), ≤ 1.35× (H-49), ≤ 1.2× after H-48, `VmHWM`, digest |
+| `O-SYNTH` | generated `mk_trunc.py 64 20` | `--mode raw --no-fs --threads 1` | read ratio ≤ 1.10× + K × 256 KiB, `VmHWM` ≤ 32 MiB, digest |
+| `O-SYNTH-E01` | generated `mk_e01.py 64 40`, E01 and raw twin | same, 2 threads | container ratio ≤ 1.20× and not above the raw twin's reads, raw ratio ≤ 1.15×, `VmHWM` ≤ 64 MiB, digest |
+| `O-RAW-T1` | `DeletedImage.raw` | same, 1 thread | read ratio ≤ 1.15×, `VmHWM` ≤ 32 MiB, digest |
+| `O-E01-T1` | `DeletedImage.e01` | same, 1 thread | container ratio ≤ 1.35× (1.2× deferred, D-100), `VmHWM` ≤ 32 MiB, digest |
 | `O-E01-T2` | `DeletedImage.e01` | same, 2 threads | identity and `VmHWM` ≤ 96 MiB |
 
-`O-SYNTH` needs no evidence image and runs on every gate. The image scenarios
-print `SKIP: image not available` when neither `LAZARE_BENCH_E01` nor
-`--image` is set; `--require` turns that skip into a failure. The 67 MB image
-and its 250 MB raw twin stay outside the repository.
+The limits are the current values in `bench/perf/thresholds_o.toml`; the
+history of each (H-47, H-48, H-49, D-100) is in its comments.
+
+`O-SYNTH` and `O-SYNTH-E01` need no evidence image and run on every gate. The
+image scenarios print `SKIP: image not available` when neither
+`LAZARE_BENCH_E01` nor `--image` is set; `--require` turns that skip into a
+failure. The 67 MB image and its 250 MB raw twin stay outside the repository.
 
 ## 4. Evidence image
 
@@ -111,7 +117,7 @@ different encoder is not a performance result.
 alternately (rule 2). Counters are read from C only; wall speed-up is
 `median(B) / median(C)`. Without `--baseline-binary`, CI gates the counters and
 identity against `thresholds_o.toml`; the committed baseline file is the
-reference, never a seconds threshold. `bench/perf/perf_gate.py`,
+reference, never a seconds threshold. `scripts/perf_gate.py`,
 `bench/perf/thresholds.toml` and `bench/perf/baseline-0.0.2.json` are frozen
 (D-96) and are not read or edited by Part O.
 
@@ -124,7 +130,7 @@ export LAZARE_BENCH_E01=/path/to/DeletedImage.e01
 cargo build --release --locked
 python3 scripts/perf_gate_o.py --lazare target/release/lazare --self-check
 
-# A/B against the parent (build 7a712a7 separately), all scenarios:
+# A/B against the parent (build 7a712a7, separately):
 python3 scripts/perf_gate_o.py \
   --baseline-binary /path/to/7a712a7/lazare \
   --lazare target/release/lazare --image "$LAZARE_BENCH_E01"
@@ -185,7 +191,7 @@ rejected: `Cargo.toml` and `Cargo.lock` keep `flate2`'s default
 ## 9. H-51 write cadence and thread scaling (2026-12-10)
 
 The write stage now publishes 64 staged files per batch instead of 256
-(`src/scan.rs`, `SYNC_BATCH`). At the time of H-51 each file was still fsynced
+(`SYNC_BATCH`, now in `src/scan/output.rs`). At the time of H-51 each file was still fsynced
 before its rename and the touched directory was flushed once per batch (D-90);
 `each` stays serial and `batch` stays the default. H-56 later replaced the
 Linux per-file data fsync with one `syncfs` per batch (below).
@@ -339,8 +345,8 @@ was edited.
 ## 10. H-48 delta windows and the 16 KiB PNG first window (2026-12-10)
 
 Carve growth now keeps the prefix and reads only the added suffix. The
-first window is 16 KiB for PNG and 64 KiB for JPEG/PDF (`src/scan.rs`,
-`initial_carve_len`). `MemoryBudget::try_reserve` probes the delta without
+first window is 16 KiB for PNG and 64 KiB for JPEG/PDF (`initial_carve_len`,
+now in `src/scan/carve.rs`). `MemoryBudget::try_reserve` probes the delta without
 waiting and `BudgetGuard::absorb` charges it; a missed probe falls back to
 the old drop-and-reread path so no waiter holds a permit (ADR-H15).
 

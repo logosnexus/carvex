@@ -409,10 +409,10 @@ pub(crate) mod tests {
         let src = MemSource::new(b"lazare".to_vec());
         let mut buf = [0u8; 3];
         read_exact_at(&src, &mut buf, 1).unwrap();
-        assert_eq!(&buf, b"arv");
+        assert_eq!(&buf, b"aza");
         assert_eq!(
             sha256_source(&src).unwrap(),
-            "e6dc2ba3e17e0c6bc3f9cbf04d4f136502eefdf735a6ad7081d61e60a6eceaf5"
+            "009c39d34863c3b578df7d10837bb4fb965e7e439a390ee540c0012a94c3588a"
         );
         assert!(read_exact_at(&src, &mut buf, 99).is_err());
     }

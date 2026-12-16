@@ -132,7 +132,8 @@ mode:
 - **JPEG** (baseline sequential, interleaved, no restart interval): decode the
   entropy data MCU by MCU, keep the complete MCU rows, patch the frame height
   and append EOI.
-- **DOCX, XLSX:** rebuild the central directory from the entries that verify.
+- **DOCX, XLSX, PPTX, ZIP:** rebuild the central directory from the entries
+  that verify. SQLite, MP4 and RAR are not repaired.
 
 No pixel is invented. Interlaced PNG, progressive or non-interleaved JPEG and
 restart-interval JPEG stay `partial`. By default a validated repair is scored
@@ -151,7 +152,7 @@ container; `--keep-nested` keeps them.
 
 By default a fragmented file is truncated or rejected, because a carver cannot
 know where the next fragment is. `--fragment-recovery` adds a bounded stage
-for the common two-fragment case inside a FAT or NTFS volume:
+for the common two-fragment case inside a FAT, exFAT or NTFS volume:
 
 - A truncated carve, a carve with filler inside it, or a PDF with more than one
   footer is probed for a later, cluster-aligned tail fragment.

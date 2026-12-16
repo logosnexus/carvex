@@ -146,7 +146,7 @@ fi
 
 if ! shared "fuzz smoke (G5)"; then
     echo "== fuzz smoke (G5) =="
-    if command -v cargo-fuzz >/dev/null 2>&1 && cargo +nightly fuzz --version >/dev/null 2>&1; then
+    if command -v cargo-fuzz >/dev/null 2>&1 && cargo +"${FUZZ_TOOLCHAIN:-nightly-2026-12-14}" fuzz --version >/dev/null 2>&1; then
         scripts/fuzz.sh "${LAZARE_FUZZ_SECONDS:-60}"
     else
         echo "SKIPPED fuzz smoke (cargo-fuzz or nightly toolchain not installed)"
@@ -201,7 +201,7 @@ python3 scripts/repro_x08b.py --lazare target/release/lazare
 python3 scripts/repro_x26.py --lazare target/release/lazare
 
 echo "== golden (G7) =="
-if [ -f "bench/images/all-deleted_fat32.json" ]; then
+if [ -f "bench/images/all-deleted_fat32.img" ]; then
     python3 scripts/golden.py --lazare target/release/lazare
 else
     echo "SKIPPED golden (bench images missing)"

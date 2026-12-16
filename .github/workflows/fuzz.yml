@@ -60,7 +60,7 @@ jobs:
           key: ${{ env.FUZZ_TOOLCHAIN }}
       - name: Install cargo-fuzz
         run: |
-          if ! cargo fuzz --version 2>/dev/null | grep -q "$CARGO_FUZZ_VERSION"; then
+          if ! cargo +"$FUZZ_TOOLCHAIN" fuzz --version 2>/dev/null | grep -q "$CARGO_FUZZ_VERSION"; then
             cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
           fi
       - name: Restore grown corpus

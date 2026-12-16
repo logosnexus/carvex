@@ -1,6 +1,6 @@
 {
   "image": "all-deleted_fat32.img",
-  "image_path": "/home/kali/lazare/bench/images/all-deleted_fat32.img",
+  "image_path": "all-deleted_fat32.img",
   "image_size": 67108864,
   "image_sha256": "41b920c5c75dbc5a9ba6cfe67987a21c29dba5974b01eaae78a6b013700aa48e",
   "scenario": "all-deleted",
@@ -253,7 +253,7 @@
   "kept_count": 0,
   "deleted_bytes": 14259990,
   "kept_bytes": 0,
-  "corpus_manifest": "/home/kali/lazare/bench/corpus/manifest.json",
+  "corpus_manifest": "bench/corpus/manifest.json",
   "created_at": "2026-11-18T03:15:34.067094+00:00",
   "fs_info": {
     "kind": "fat32",
