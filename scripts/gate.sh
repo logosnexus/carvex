@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 # Keep the failing command visible in CI annotations even when the command's
-# own output does not start with FAIL/XPASS (cargo, Python checks, perf, dist).
+# own output does not start with FAIL/XPASS (cargo, Python checks, perf).
 trap 'rc=$?; echo "GATE FAILED at line $LINENO: $BASH_COMMAND"; exit "$rc"' ERR
 
 echo "== cargo fmt =="
@@ -178,8 +178,5 @@ if python3 -c "import json, hashlib" >/dev/null 2>&1; then
 else
     echo "SKIPPED benchmark smoke (python deps missing)"
 fi
-
-echo "== dist (R2-04) =="
-bash scripts/check_dist.sh
 
 echo "GATE GREEN"

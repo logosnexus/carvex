@@ -117,8 +117,8 @@ pub struct ToolInfo {
 }
 
 /// D-144 (LZ-14): the build commit stored in the binary as one marker string,
-/// `lazare-build-commit=<commit>`, so `scripts/check_dist.sh` can read it
-/// from a binary it cannot run. `black_box` keeps the optimiser from copying
+/// `lazare-build-commit=<commit>`, so it can be read (`grep -a`) from a
+/// binary that cannot be run on the host. `black_box` keeps the optimiser from copying
 /// the short commit into instructions, which would split the marker.
 pub(super) const BUILD_COMMIT_MARKER: &str =
     concat!("lazare-build-commit=", env!("LAZARE_GIT_COMMIT"), "\0");
