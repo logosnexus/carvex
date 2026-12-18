@@ -6272,3 +6272,18 @@ decision, and the consequences.
   (rejected: a second binary mode for a report convenience).
 - **Tests:** `tests/panic_containment.rs`
   (`d163_preview_panic_does_not_stop_the_html_report`).
+
+## D-164. Show stage summaries as notes, not warnings (2026-12-18)
+
+- **Context:** four codes only count what an opt-in stage read and added,
+  yet they were printed as `warning[...]` next to real problems such as
+  `OUTPUT_LIMIT`, which trains a reader to ignore the warning block.
+- **Decision:** `scan::INFO_CODES` lists them; `Warning` gains an optional
+  `severity` field, `"info"` for those codes and omitted otherwise, so the
+  schema change is additive and existing entries are unchanged. The terminal
+  prints them with `ui::info` as `note[CODE]`; the HTML report uses the
+  `note` style. `Warning::incomplete` is untouched.
+- **Alternatives considered:** a separate `notes[]` array (rejected: moves
+  existing codes out of `warnings[]`, which a script may already read).
+- **Tests:** `tests/metadata.rs` (`d164_metadata_summary_is_an_info_note`:
+  exit 0, `note[METADATA]`, `severity: info` only on that entry).

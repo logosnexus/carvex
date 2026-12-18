@@ -986,10 +986,14 @@ fn finish_scan_report(
     report.warnings.extend(warnings);
     scan::announce_remaining_findings(&report);
     for warning in &report.warnings {
-        ui::warn(format_args!(
-            "warning[{}]: {}",
-            warning.code, warning.message
-        ));
+        if warning.is_info() {
+            ui::info(format_args!("note[{}]: {}", warning.code, warning.message));
+        } else {
+            ui::warn(format_args!(
+                "warning[{}]: {}",
+                warning.code, warning.message
+            ));
+        }
     }
     scan::print_results(&report);
     write_reports(&report, args)?;

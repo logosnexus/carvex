@@ -21,6 +21,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   values (`carve`, `joined`, `metadata`, `free-stream`) and says what each
   means.
 - The technical report no longer refers to internal record numbers.
+- **Summaries of opt-in methods are notes, not warnings.** `FREE_STREAM`,
+  `INDEX_REASSEMBLY`, `METADATA` and `METADATA_HISTORY` are printed as
+  `note[CODE]`, shown without the warning border in the HTML report, and
+  carry `"severity": "info"` in `warnings[]`. They never changed the exit
+  code and still do not.
 
 ### Fixed
 

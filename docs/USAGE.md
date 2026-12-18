@@ -302,7 +302,7 @@ usage error (exit 2), not a silent no-op.
   recover is counted. These rows have `metadata_notes` such as
   `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
   `mft_record_reused`; they are at most `structural`, never `verified`, and a
-  `METADATA_HISTORY` warning counts what each source read and added.
+  `METADATA_HISTORY` note counts what each source read and added.
 - **`--recover index`** (experimental) follows the index of an MP4
   (its sample table), a ZIP, DOCX, XLSX or PPTX (its central directory) or a
   SQLite database (its b-tree pages) through the free space of a detected
@@ -314,7 +314,7 @@ usage error (exit 2), not a silent no-op.
   `structural` for MP4. A result that more than one placement explains is
   `suspect`. Its row has a `join` block whose `method` is
   `index_mp4_sample_table`, `index_zip_central_directory` or
-  `index_sqlite_btree`. The `INDEX_REASSEMBLY` warning counts what the stage
+  `index_sqlite_btree`. The `INDEX_REASSEMBLY` note counts what the stage
   did. It runs after `--recover fragments` when both are given and leaves a
   head that `--recover fragments` joined alone.
 - **`--recover fragments`** joins a file split into two fragments when the gap

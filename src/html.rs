@@ -304,6 +304,7 @@ const STYLE: &str = "\
 body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}\
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 4px}h3{font-size:14px;margin:14px 0 6px;color:var(--mut)}\
 .meta,.note{color:var(--mut)}.warn{border-left:3px solid #c77d00;padding:2px 10px;margin:6px 0}\
+div.note{border-left:3px solid var(--line);padding:2px 10px;margin:6px 0}\
 nav ul{columns:3 260px;padding-left:18px}\
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}\
 figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:6px;overflow:hidden}\
@@ -357,7 +358,8 @@ fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
     for warning in &report.warnings {
         let _ = writeln!(
             out,
-            "<div class=\"warn\"><strong>{}</strong> {}</div>",
+            "<div class=\"{}\"><strong>{}</strong> {}</div>",
+            if warning.is_info() { "note" } else { "warn" },
             escape(&warning.code),
             escape(&warning.message)
         );

@@ -4956,3 +4956,14 @@ Change: src/html.rs contained() around thumbnail and EXIF steps; test hook.
 Tests: panic_containment (1 new).
 Decision: D-163.
 ```
+
+### Show stage summaries as notes, not warnings — D-164 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: stage summaries were shown as
+        warnings.
+Change: Warning.severity, scan::INFO_CODES, note[CODE] on the terminal,
+        note style in HTML, schema and REPORTS/USAGE text.
+Tests: metadata (1 new).
+Decision: D-164.
+```

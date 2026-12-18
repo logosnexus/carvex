@@ -92,7 +92,7 @@ The JSON report (schema 2, the default) is described by the published
 | `filesystem`, `volumes[]` | Every detected volume or partition, with geometry and whether it was scanned. |
 | `regions[]` | A sorted, disjoint coverage map of the whole image: `free`, `allocated`, `gap`, `unsupported` or `mixed`, each with `scanned` and `may_contain_allocated`. Scanned rows add up to `bytes_scanned`. |
 | `stats` | Candidates found, files carved, rejection reasons, extents and bytes scanned. |
-| `warnings[]` | Coded `{code, message}` entries for anything not fully processed. |
+| `warnings[]` | Coded `{code, message}` entries for anything not fully processed. An entry with `severity: info` (`FREE_STREAM`, `INDEX_REASSEMBLY`, `METADATA`, `METADATA_HISTORY`) is a note that sums up what an opt-in method did, not a problem. |
 | `unreadable_regions[]` | `{offset, len, reason}` for every source range that could not be read. |
 | `internal_errors[]` | A contained panic in one candidate's analysis, with its offset and type. |
 | `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |

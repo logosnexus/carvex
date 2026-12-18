@@ -288,6 +288,10 @@ pub struct Warning {
     pub code: String,
     /// Human-readable message.
     pub message: String,
+    /// `"info"` for a summary of what an opt-in stage did (see
+    /// [`INFO_CODES`]); omitted for a warning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<&'static str>,
     /// Detected file type when the warning concerns one candidate (H-25).
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub file_type: Option<FileType>,
@@ -303,12 +307,27 @@ pub struct Warning {
     pub count: Option<u64>,
 }
 
+/// D-164: codes that summarise what an opt-in recovery method did. They are
+/// notes, not problems: shown as `note[CODE]`, written with
+/// `"severity": "info"`, and never a reason for exit code 3.
+pub const INFO_CODES: &[&str] = &[
+    "FREE_STREAM",
+    "INDEX_REASSEMBLY",
+    "METADATA",
+    "METADATA_HISTORY",
+];
+
+fn severity_of(code: &str) -> Option<&'static str> {
+    INFO_CODES.contains(&code).then_some("info")
+}
+
 impl Warning {
     /// The `new` associated function.
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
+            severity: severity_of(code),
             file_type: None,
             offset: None,
             size: None,
@@ -327,11 +346,17 @@ impl Warning {
         Self {
             code: code.to_string(),
             message: message.into(),
+            severity: severity_of(code),
             file_type: Some(file_type),
             offset: Some(offset),
             size: Some(size),
             count: None,
         }
+    }
+
+    /// True for a note that summarises an opt-in stage (D-164).
+    pub fn is_info(&self) -> bool {
+        self.severity.is_some()
     }
 
     /// True when the warning means evidence was left unscanned or the run was

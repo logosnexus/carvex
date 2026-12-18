@@ -2557,3 +2557,33 @@ fn d151_cli_names_every_clipped_file_and_exits_three() {
         "{summary}"
     );
 }
+
+/// D-164: the `METADATA` summary is a note. It carries `"severity": "info"`,
+/// is printed as `note[METADATA]` and does not make a clean run exit 3.
+#[test]
+fn d164_metadata_summary_is_an_info_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = fat_image(&png_1x1(), None, true, false);
+    let img_path = dir.path().join("image.img");
+    let json = dir.path().join("report.json");
+    fs::write(&img_path, image).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
+        .args(["--color", "never", "scan", img_path.to_str().unwrap(), "-o"])
+        .arg(dir.path().join("out"))
+        .args(["--json-report", json.to_str().unwrap(), "--min-size", "1"])
+        .args(["--types", "png", "--recover", "metadata"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("note[METADATA]"), "{stderr}");
+    assert!(!stderr.contains("warning[METADATA]"), "{stderr}");
+    let report: Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    let warnings = report["warnings"].as_array().unwrap();
+    let summary = warnings.iter().find(|w| w["code"] == "METADATA").unwrap();
+    assert_eq!(summary["severity"], "info");
+    assert!(warnings
+        .iter()
+        .filter(|w| w["code"] != "METADATA")
+        .all(|w| w.get("severity").is_none()));
+}
