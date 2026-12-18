@@ -162,6 +162,12 @@ behind it where one exists.
 - **Windows.** The Windows binary is built and tested in CI, and raw devices
   were tested against a simulated device; device paths and console behaviour
   on real Windows hardware have not been validated by the authors.
+- **Same-device check.** The refusal to write outputs onto the source device
+  follows partitions and stacked volumes on Linux and volume extents on
+  Windows. On macOS and other Unix systems it recognises only an output on the
+  very device named as the source, not on a partition of a whole-disk source.
+  On Windows a volume mounted in a folder rather than at a drive letter is not
+  recognised. When the layout cannot be worked out the run is not refused.
 - **macOS and Windows signing.** Release binaries are not code-signed or
   notarized. macOS may need `xattr -d com.apple.quarantine lazare` after a
   browser download, and Windows SmartScreen may warn.

@@ -12,7 +12,7 @@ use crate::ui;
 use crate::util::{human_size, parse_size};
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The container `lazare image` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -83,6 +83,9 @@ pub(super) struct ImageArgs {
     /// Replace an existing image or map
     #[arg(help_heading = "Output", display_order = 610, long)]
     force: bool,
+    /// Allow the image or map on the device being copied
+    #[arg(help_heading = "Output", display_order = 615, long)]
+    allow_same_device: bool,
     /// Leave holes for all-zero blocks (the SHA-256 is still of the full image)
     #[arg(help_heading = "Output", display_order = 620, long)]
     sparse: bool,
@@ -129,6 +132,19 @@ pub(super) struct ImageArgs {
     /// Bytes read per request, 4K to 256M
     #[arg(help_heading = "Limits", display_order = 890, long, value_name = "SIZE", value_parser = parse_chunk_size, default_value = "1M")]
     chunk_size: usize,
+}
+
+/// D-161: the source and the files this run writes, for the same-device check
+/// in `cli::run`; empty when `--allow-same-device` was given.
+pub(super) fn device_guard_paths(args: &ImageArgs) -> (&Path, Vec<(&'static str, &Path)>) {
+    let mut outputs = Vec::new();
+    if !args.allow_same_device {
+        outputs.push(("--output", args.output.as_path()));
+        if let Some(map) = &args.map {
+            outputs.push(("--map", map.as_path()));
+        }
+    }
+    (args.source.as_path(), outputs)
 }
 
 fn parse_chunk_size(text: &str) -> Result<usize, String> {

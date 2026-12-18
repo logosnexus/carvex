@@ -4921,3 +4921,16 @@ Tests: cargo test --all-features --locked (all pass, 4 new d160_* tests that
         --all-features --locked -D warnings, cargo fmt --check.
 Decision: D-160.
 ```
+
+### Refuse outputs on the device being recovered — D-161 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: outputs could be written onto the
+        device being recovered.
+Change: src/device_guard.rs (new), cli::run calls it before ui::init;
+        --allow-same-device on scan and image; lazare-winio gains
+        device_number and volume_extents; USAGE and LIMITATIONS updated.
+Tests: device_guard unit tests (4 new), loop-device check by hand,
+        cargo check --target x86_64-pc-windows-msvc.
+Decision: D-161.
+```

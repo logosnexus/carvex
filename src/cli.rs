@@ -41,6 +41,7 @@ pub fn run() -> Result<i32> {
             refuse_scan_outputs_over(args, std::slice::from_ref(&args.image))?;
         }
     }
+    refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
     for notice in &notices {
         ui::warn(format_args!(
@@ -365,6 +366,28 @@ fn scan_file_paths(args: &ScanArgs) -> Vec<(&'static str, &Path)> {
     .into_iter()
     .filter_map(|(flag, path)| path.map(|p| (flag, p)))
     .collect()
+}
+
+/// D-161: refuse a carve directory, report, session or log file on the device
+/// being recovered, before the log file is opened or anything is written.
+fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
+    let (source, outputs) = match &cli.command {
+        Command::Scan(args) => {
+            if args.allow_same_device {
+                return Ok(());
+            }
+            let mut outputs = vec![("--output", args.output.as_path())];
+            outputs.extend(
+                scan_file_paths(args)
+                    .into_iter()
+                    .filter(|(flag, _)| *flag != "--resume"),
+            );
+            (args.image.as_path(), outputs)
+        }
+        Command::Image(args) => image_cmd::device_guard_paths(args),
+        Command::Info(_) | Command::Signatures => return Ok(()),
+    };
+    crate::device_guard::refuse_outputs_on_source(&[source], &outputs)
 }
 
 /// D-135 (review bug 2): refuse a session, report or log path that is one of

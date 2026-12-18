@@ -505,6 +505,9 @@ pub(super) struct ScanArgs {
     /// Allow writing into a non-empty output directory
     #[arg(help_heading = "Output", display_order = 610, long)]
     pub(super) force: bool,
+    /// Allow outputs on the device being recovered (they can overwrite deleted data)
+    #[arg(help_heading = "Output", display_order = 615, long)]
+    pub(super) allow_same_device: bool,
     /// Write SHA256SUMS for the carved files
     #[arg(help_heading = "Output", display_order = 620, long)]
     pub(super) manifest: bool,

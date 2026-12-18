@@ -6210,3 +6210,32 @@ decision, and the consequences.
   scratch stays inside `-o` with an unusable `TMPDIR`, no false `SKIPPED`
   warnings with `--recover=fragments,images,index`). The four fail on the
   previous code.
+
+## D-161. Refuse outputs on the device being recovered (2026-12-18)
+
+- **Context:** the only guard against writing onto the evidence was a same-file
+  check (`refuse_same_file`). `lazare scan /dev/sdb -o /media/sdb1/out` was
+  accepted and wrote carved files into the free space it was recovering from.
+- **Decision:** a new `device_guard` module runs in `cli::run` before the log
+  file is opened. Device sources are mapped to (disk, byte range) pieces and
+  so is the file system of each output's nearest existing directory; any
+  overlap is refused, naming the flag, the path and the source.
+  1. Linux: `/sys/dev/block/MAJ:MIN`, a partition becomes its parent disk with
+     `start`/`size` in 512-byte sectors, a stacked device (dm, md) follows
+     `slaves/` to the disks under it (depth 8); anonymous device numbers
+     (btrfs) are resolved through `/proc/self/mountinfo`.
+  2. Windows: `IOCTL_STORAGE_GET_DEVICE_NUMBER` for `\\.\PhysicalDriveN` and
+     `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` for volumes, added to
+     `lazare-winio`; handles are opened with no access rights.
+  3. Other Unix: the output's `st_dev` against the source's `st_rdev` only.
+  4. Unknown layouts are not refused: a false refusal blocks valid work and
+     the override would be learned as a reflex.
+  5. `--allow-same-device` on `scan` and `image` turns the check off.
+- **Alternatives considered:** a warning instead of a refusal (rejected: the
+  damage is done before anyone reads it); comparing only `st_dev` on Linux
+  (rejected: misses the common whole-disk source with output on one of its
+  partitions).
+- **Tests:** `device_guard` unit tests (`d161_*`: overlap rules, `dev_t` split,
+  a made-up sysfs with partitions and a dm device, mountinfo lookup); checked
+  by hand on a mounted loop device for `scan -o`, `--json-report`, `image -o`,
+  `--map` and the override.

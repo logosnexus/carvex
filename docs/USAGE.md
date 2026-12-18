@@ -72,6 +72,15 @@ than read partially: EWF2/Ex01, Lx01, LVF/L01, encrypted E01, differencing VHD,
 ESX/COWD and compressed streamOptimized VMDK. Convert those with another
 forensic tool first.
 
+When the input is a device, Lazare refuses to put any output on it: the
+carve directory, reports, session file, log file, and the image and map of
+`lazare image` must be on another disk. Writing to the disk being recovered
+reuses the free space that deleted files still occupy. A partition of the
+source disk counts as the same disk, and so does a volume (LVM, dm-crypt, RAID)
+built on it; another partition of a disk that is not the source does not.
+Pass `--allow-same-device` to override, for example when imaging one partition
+to another partition of the same disk.
+
 When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;
 `--on-read-error abort` stops instead.

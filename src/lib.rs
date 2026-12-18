@@ -21,6 +21,8 @@
 
 /// Command-line argument parsing and top-level command dispatch.
 pub mod cli;
+/// Refuse outputs on the disk being recovered.
+pub mod device_guard;
 /// EWF-E01 writer behind `lazare image --output-format e01`.
 pub mod ewf_write;
 pub mod fs;

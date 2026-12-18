@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Outputs on the device being recovered are refused.** When the input is a
+  device, `scan` and `image` stop before writing if the output directory, a
+  report, the session, the log, the image or the map would land on the same
+  disk area: the device itself, one of its partitions, or a volume built on
+  it. `--allow-same-device` overrides the check.
+
 ### Fixed
 
 - **Warnings, verbose lines and report notes no longer show internal record
