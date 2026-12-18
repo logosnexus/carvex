@@ -6,57 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-
-- **Outputs on the device being recovered are refused.** When the input is a
-  device, `scan` and `image` stop before writing if the output directory, a
-  report, the session, the log, the image or the map would land on the same
-  disk area: the device itself, one of its partitions, or a volume built on
-  it. `--allow-same-device` overrides the check.
-- Fuzz targets for exFAT directory entries, HTML preview decoding, `--resume` session files and `--config` files; the CI fuzz job runs them with the existing targets.
-- `lazare info` and `lazare image` accept `-q`, `-v` and `--log-file`, like `scan`. A log file that names the source, the image or map being written, or a path on the device being read (without `--allow-same-device`) is refused before anything is opened.
-
-### Changed
-
-- **A file built from joined fragments has `source: "joined"`** in the JSON
-  report instead of the internal name `bgc`. The schema now lists the four
-  values (`carve`, `joined`, `metadata`, `free-stream`) and says what each
-  means.
-- The technical report no longer refers to internal record numbers.
-- **Summaries of opt-in methods are notes, not warnings.** `FREE_STREAM`,
-  `INDEX_REASSEMBLY`, `METADATA` and `METADATA_HISTORY` are printed as
-  `note[CODE]`, shown without the warning border in the HTML report, and
-  carry `"severity": "info"` in `warnings[]`. They never changed the exit
-  code and still do not.
-- LIMITATIONS.md states which E01 checks were run with libewf: `ewfacquire` single and multi-segment sets read back with the source SHA-256, and `ewfverify` accepts the E01 that `lazare image` writes. EnCase and FTK Imager are still untested.
-- A scan of an image that holds no filesystem and no partition table now exits 0 with the note `NO_FILESYSTEM_FOUND` instead of exit 3 with `FS_DETECTION_FAILED`; the whole image is scanned either way. A damaged supported volume, or a recognised filesystem Lazare does not parse (ext2/3/4, XFS, Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS, BitLocker), still warns `FS_DETECTION_FAILED` with exit 3, and the message names what was found.
-- `cargo-deny` now fails on an unmaintained advisory against any dependency, direct or transitive (it only reported them before). No current dependency has one. DEPENDENCIES.md notes that `jpeg-decoder` is in maintenance mode upstream and how it is contained.
-
-### Deprecated
-
-- `--max-candidates 0` and `--max-validator-memory 0`, which mean the default limit rather than unlimited, now print a `DEPRECATED_OPTION` warning; leave the option out instead.
-
-### Fixed
-
-- **Warnings, verbose lines and report notes no longer show internal record
-  numbers.** They name the method instead: "fragment recovery", "image
-  reassembly" and "index-guided reassembly". Warning codes such as
-  `FRAGMENT_TIME_LIMIT` are unchanged.
-- The `WORK_LIMIT` warning no longer has a run of spaces in the middle of its
-  message.
-- **`--recover free-stream` follows the run's limits and write path.**
-  Files it adds are now listed in `SHA256SUMS` with `--manifest`; it writes no
-  more than what is left of `--max-output` (an `OUTPUT_LIMIT` warning and exit
-  3 when results were left out); its scratch files stay in a hidden directory
-  inside `-o` instead of the system temporary directory; accepted files are
-  moved into place with the atomic, symlink-safe rename used by the normal
-  pass instead of being copied; and it no longer reports `fragments`, `images`
-  or `index` as skipped when those methods ran in the normal pass.
-- **A preview that crashes its decoder no longer stops the HTML report.** The
-  file is listed without a preview, as when a preview bound is reached.
-- `--recover free-stream` no longer adds the free-space stream to `bytes_scanned`; the field again counts image bytes once and matches the scanned regions.
-- Giving a directory as the image now fails with "'PATH' is a directory; give a disk image file or a device" instead of a bare "Is a directory (os error 21)".
-
 ## [0.1.0] — 2026-12-18
 
 First public version, *Lazare, veni foras*.
@@ -199,6 +148,18 @@ First public version, *Lazare, veni foras*.
 - **Cross-reference notes.** A `--recover metadata` row that extends a carved prefix at
   the same offset carries `extends_seq_N` in `metadata_notes`; the carved row
   gains `extended_by_seq_M`. Neither row is rewritten.
+- **Outputs on the device being recovered are refused.** When the input is a
+  device, `scan` and `image` stop before writing if the output directory, a
+  report, the session, the log, the image or the map would land on the same
+  disk area: the device itself, one of its partitions, or a volume built on
+  it. `--allow-same-device` overrides the check.
+- Fuzz targets for exFAT directory entries, HTML preview decoding, `--resume`
+  session files and `--config` files; the CI fuzz job runs them with the
+  existing targets.
+- `lazare info` and `lazare image` accept `-q`, `-v` and `--log-file`, like
+  `scan`. A log file that names the source, the image or map being written, or
+  a path on the device being read (without `--allow-same-device`) is refused
+  before anything is opened.
 
 #### Changed
 
@@ -311,6 +272,37 @@ First public version, *Lazare, veni foras*.
 - **Library API:** `lazare::fs::MetadataLimits` loses `max_bytes`, `max_size`,
   `max_data_bytes`, `max_total_bytes` and `max_memory` and gains
   `max_entry_bytes`.
+- **A file built from joined fragments has `source: "joined"`** in the JSON
+  report instead of the internal name `bgc`. The schema now lists the four
+  values (`carve`, `joined`, `metadata`, `free-stream`) and says what each
+  means.
+- The technical report no longer refers to internal record numbers.
+- **Summaries of opt-in methods are notes, not warnings.** `FREE_STREAM`,
+  `INDEX_REASSEMBLY`, `METADATA` and `METADATA_HISTORY` are printed as
+  `note[CODE]`, shown without the warning border in the HTML report, and carry
+  `"severity": "info"` in `warnings[]`. They never changed the exit code and
+  still do not.
+- LIMITATIONS.md states which E01 checks were run with libewf: `ewfacquire`
+  single and multi-segment sets read back with the source SHA-256, and
+  `ewfverify` accepts the E01 that `lazare image` writes. EnCase and FTK
+  Imager are still untested.
+- A scan of an image that holds no filesystem and no partition table now exits
+  0 with the note `NO_FILESYSTEM_FOUND` instead of exit 3 with
+  `FS_DETECTION_FAILED`; the whole image is scanned either way. A damaged
+  supported volume, or a recognised filesystem Lazare does not parse
+  (ext2/3/4, XFS, Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS, BitLocker), still
+  warns `FS_DETECTION_FAILED` with exit 3, and the message names what was
+  found.
+- `cargo-deny` now fails on an unmaintained advisory against any dependency,
+  direct or transitive (it only reported them before). No current dependency
+  has one. DEPENDENCIES.md notes that `jpeg-decoder` is in maintenance mode
+  upstream and how it is contained.
+
+#### Deprecated
+
+- `--max-candidates 0` and `--max-validator-memory 0`, which mean the default
+  limit rather than unlimited, now print a `DEPRECATED_OPTION` warning; leave
+  the option out instead.
 
 #### Fixed
 
@@ -349,6 +341,28 @@ First public version, *Lazare, veni foras*.
   for a buffer cut inside `mdat` or `moof`, where the box exists but runs past
   the end. The note is no longer wrong; a file without `moov` whose `mdat` is
   cut is still rejected.
+- **Warnings, verbose lines and report notes no longer show internal record
+  numbers.** They name the method instead: "fragment recovery", "image
+  reassembly" and "index-guided reassembly". Warning codes such as
+  `FRAGMENT_TIME_LIMIT` are unchanged.
+- The `WORK_LIMIT` warning no longer has a run of spaces in the middle of its
+  message.
+- **`--recover free-stream` follows the run's limits and write path.** Files
+  it adds are now listed in `SHA256SUMS` with `--manifest`; it writes no more
+  than what is left of `--max-output` (an `OUTPUT_LIMIT` warning and exit 3
+  when results were left out); its scratch files stay in a hidden directory
+  inside `-o` instead of the system temporary directory; accepted files are
+  moved into place with the atomic, symlink-safe rename used by the normal
+  pass instead of being copied; and it no longer reports `fragments`, `images`
+  or `index` as skipped when those methods ran in the normal pass.
+- **A preview that crashes its decoder no longer stops the HTML report.** The
+  file is listed without a preview, as when a preview bound is reached.
+- `--recover free-stream` no longer adds the free-space stream to
+  `bytes_scanned`; the field again counts image bytes once and matches the
+  scanned regions.
+- Giving a directory as the image now fails with "'PATH' is a directory; give
+  a disk image file or a device" instead of a bare "Is a directory (os error
+  21)".
 
 #### Removed
 
