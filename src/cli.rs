@@ -1061,12 +1061,85 @@ fn run_free_stream_pass<'a>(
     Ok((stream, Some(report)))
 }
 
+/// H-27: rewrite one free-stream result in physical image coordinates and
+/// return its physical start offset.
+fn relocate_free_stream_file(
+    file: &mut scan::CarvedFile,
+    stream: &FreeStreamSource<'_>,
+    volume: &FsInfo,
+    mode: ScanMode,
+) -> u64 {
+    let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
+    let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty() {
+        file.fragments
+            .iter()
+            .flat_map(|fragment| {
+                stream
+                    .physical_ranges(fragment.offset, fragment.len)
+                    .into_iter()
+            })
+            .collect()
+    } else {
+        stream.physical_ranges(file.offset, file.carved_size.max(1))
+    };
+    file.fragments = physical_fragments
+        .into_iter()
+        .map(|extent| Fragment {
+            offset: extent.offset,
+            len: extent.len,
+        })
+        .collect();
+    file.offset = physical_offset;
+    file.source = "free-stream".to_string();
+    let (lba, cluster, partition_index) = free_stream_allocation_metadata(physical_offset, volume);
+    file.lba = lba;
+    file.cluster = cluster;
+    file.allocated = match mode {
+        ScanMode::Allocated => Some(true),
+        _ => Some(false),
+    };
+    file.partition_index = partition_index;
+    physical_offset
+}
+
+/// H-27: add the free-stream pass's counters to the physical report.
+fn add_free_stream_stats(
+    report: &mut ScanReport,
+    stream_report: &ScanReport,
+    added: usize,
+    duplicates: usize,
+    copied_bytes: u64,
+) {
+    report.bytes_scanned = report
+        .bytes_scanned
+        .saturating_add(stream_report.bytes_scanned);
+    report.duration_ms = report.duration_ms.saturating_add(stream_report.duration_ms);
+    report.stats.candidates = report
+        .stats
+        .candidates
+        .saturating_add(stream_report.stats.candidates);
+    report.stats.carved = report.stats.carved.saturating_add(added);
+    report.stats.duplicate_hashes = report
+        .stats
+        .duplicate_hashes
+        .saturating_add(duplicates + usize::from(stream_report.stats.duplicate_hashes > 0));
+    report.stats.bytes_written = report.stats.bytes_written.saturating_add(copied_bytes);
+    report.stats.truncated = report
+        .stats
+        .truncated
+        .saturating_add(stream_report.stats.truncated);
+    report.stats.repaired = report
+        .stats
+        .repaired
+        .saturating_add(stream_report.stats.repaired);
+}
+
 /// H-27: translate the free-stream report into physical image coordinates and
 /// merge it into the physical report. Results already produced by the normal
 /// pass are removed by SHA-256, not by name or offset.
 fn merge_free_stream_report(
     report: &mut ScanReport,
-    stream_report: ScanReport,
+    mut stream_report: ScanReport,
     stream: &FreeStreamSource<'_>,
     volume: &FsInfo,
     spec: &FreeStreamRunSpec<'_>,
@@ -1095,7 +1168,7 @@ fn merge_free_stream_report(
     let mut duplicates = 0usize;
     let mut copied_bytes = 0u64;
 
-    for mut file in stream_report.files {
+    for mut file in std::mem::take(&mut stream_report.files) {
         if !known.insert(file.sha256.clone()) {
             duplicates += 1;
             continue;
@@ -1112,38 +1185,7 @@ fn merge_free_stream_report(
         // preserve that name for the source path while reporting physical
         // coordinates to the examiner.
         let stream_name = file.path.clone();
-        let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
-        let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty()
-        {
-            file.fragments
-                .iter()
-                .flat_map(|fragment| {
-                    stream
-                        .physical_ranges(fragment.offset, fragment.len)
-                        .into_iter()
-                })
-                .collect()
-        } else {
-            stream.physical_ranges(file.offset, file.carved_size.max(1))
-        };
-        file.fragments = physical_fragments
-            .into_iter()
-            .map(|extent| Fragment {
-                offset: extent.offset,
-                len: extent.len,
-            })
-            .collect();
-        file.offset = physical_offset;
-        file.source = "free-stream".to_string();
-        let (lba, cluster, partition_index) =
-            free_stream_allocation_metadata(physical_offset, volume);
-        file.lba = lba;
-        file.cluster = cluster;
-        file.allocated = match mode {
-            ScanMode::Allocated => Some(true),
-            _ => Some(false),
-        };
-        file.partition_index = partition_index;
+        let physical_offset = relocate_free_stream_file(&mut file, stream, volume, mode);
 
         let filename = format!(
             "{:05}_{}_{:016x}.{}",
@@ -1168,28 +1210,7 @@ fn merge_free_stream_report(
         seq += 1;
     }
 
-    report.bytes_scanned = report
-        .bytes_scanned
-        .saturating_add(stream_report.bytes_scanned);
-    report.duration_ms = report.duration_ms.saturating_add(stream_report.duration_ms);
-    report.stats.candidates = report
-        .stats
-        .candidates
-        .saturating_add(stream_report.stats.candidates);
-    report.stats.carved = report.stats.carved.saturating_add(added);
-    report.stats.duplicate_hashes = report
-        .stats
-        .duplicate_hashes
-        .saturating_add(duplicates + usize::from(stream_report.stats.duplicate_hashes > 0));
-    report.stats.bytes_written = report.stats.bytes_written.saturating_add(copied_bytes);
-    report.stats.truncated = report
-        .stats
-        .truncated
-        .saturating_add(stream_report.stats.truncated);
-    report.stats.repaired = report
-        .stats
-        .repaired
-        .saturating_add(stream_report.stats.repaired);
+    add_free_stream_stats(report, &stream_report, added, duplicates, copied_bytes);
     if added > 0 && !matches!(spec.opts.sync, scan::SyncMode::None) {
         crate::util::sync_directory(out_dir)
             .with_context(|| format!("cannot flush output directory '{}'", out_dir.display()))?;
