@@ -72,6 +72,7 @@
 [scan.output]                         # the carved files
 # output = "recovered"                # same as -o; must be empty unless force
 # force = false                       # allow a folder that is not empty
+# allow-same-device = false           # allow output on the device being recovered
 # manifest = false                    # write SHA256SUMS
 # sync = "batch"                      # batch | each | none (when files are flushed to disk)
 # max-output = "4G"                   # most bytes written, 0 = unlimited
@@ -137,6 +138,7 @@
 # output = "evidence.E01"             # same as -o; never replaced unless force
 # output-format = "auto"              # auto | raw | e01 (auto: e01 for a name ending in .E01)
 # force = false                       # replace an existing image or map
+# allow-same-device = false           # allow output on the device being imaged
 # sparse = false                      # leave holes for all-zero blocks
 # json = false                        # print the map as JSON on stdout
 
