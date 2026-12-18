@@ -1416,7 +1416,7 @@ fn foreign_filesystem(source: &dyn ImageSource, len: u64) -> Option<&'static str
 
 /// [`detect_all`] found no filesystem signature at offset 0 and no partition
 /// table: the image holds nothing a filesystem parser recognises (D-168).
-/// Displays as [`NOT_FOUND_AT_ZERO`], like the error for a damaged volume.
+/// Displays as the "not found at offset 0" message, like the error for a damaged volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoFilesystem;
 
