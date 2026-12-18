@@ -160,7 +160,7 @@ for the common two-fragment case inside a FAT, exFAT or NTFS volume:
   a repeated pattern with a period of at most 32 bytes) and a gap that starts
   with **another file's header**. Random, high-entropy gaps are deliberately
   not joined.
-- A stitch is written only with a proof that depends on the type (D-152). This
+- A stitch is written only with a proof that depends on the type. This
   favours precision over recall: a random gap can leave a file unrecovered, but
   no stitch is accepted without it:
   - JPEG, PNG and PDF end at their footer and must decode: `verified`.

@@ -39,13 +39,12 @@ whether you have already disclosed it publicly.
 
 - **No `unsafe`** in the Lazare crate (`#![forbid(unsafe_code)]` at the crate
   root). The Windows device-geometry queries need `DeviceIoControl` and live in
-  the separate `lazare-winio` crate (D-136), the only place `unsafe` is allowed.
+  the separate `lazare-winio` crate, the only place `unsafe` is allowed.
 - **The source image is opened read-only**; all write paths are confined to the
   output directory.
 - **No panics on image data:** the `src/fs/*` and `src/signatures/*` modules
   deny `unwrap_used`/`expect_used`/`indexing_slicing`; corrupt-data errors
-  return `Err` or are filtered out rather than crashing the process (see
-  `docs/DECISIONS.md` D-03).
+  return `Err` or are filtered out rather than crashing the process.
 - **Image-derived memory limits:** every allocation derived from image data is
   bounded by `--max-memory` / `--max-size` / `--max-truncated-size`.
 - Fuzzing: every parser has a cargo-fuzz target (18 targets). CI fuzzes each

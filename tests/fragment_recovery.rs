@@ -175,7 +175,7 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
                 "{name}: missing confidence"
             );
             assert!(
-                file.notes.iter().any(|n| n.contains("B-06")),
+                file.notes.iter().any(|n| n.contains("fragment recovery")),
                 "{name}: B-06 note missing"
             );
         }

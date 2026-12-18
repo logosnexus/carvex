@@ -6135,3 +6135,38 @@ decision, and the consequences.
   typed ones win, section tables, every kind of mistake with exit 2 and the
   file's name, `--config` after the command and values starting with `-`, the
   example file valid for every command).
+
+## D-159. Internal record ids stay in source comments (2026-12-18)
+
+- **Context:** a 0.1.0 scan printed
+  `warning[FRAGMENT_TIME_LIMIT]: B-06 stopped after reaching the wall-clock
+  --fragment-time-limit safety net`. The ids of this file, `PROGRESS.md` and
+  the reviews (B-06, D-155, H-28 and the like) mean nothing to a user. The
+  owner set the rule: they may appear only in source comments, never in a log
+  line, a warning, an error or any other output.
+- **Decision:**
+  1. **Output names the method, not its record.** B-06 becomes "fragment
+     recovery", D-155 "image reassembly" and D-156 "index-guided
+     reassembly", in warnings, verbose lines, `notes` of report rows and the
+     purpose of memory reservations that errors quote. The warning `code`
+     values (`FRAGMENT_TIME_LIMIT`, `INDEX_REASSEMBLY` and the rest) are
+     stable API and do not change.
+  2. **User documents follow the same rule:** README, CHANGELOG, SECURITY,
+     docs/README, QUICKSTART, INSTALL, USAGE, FAQ, HOW_IT_WORKS, LIMITATIONS,
+     REPORTS, the report JSON Schema descriptions and the example config.
+     The development records (DECISIONS, PROGRESS, REVIEW_RESPONSE,
+     ARCHITECTURE, UI, VALIDATION, PERFORMANCE, the technical report and the
+     benchmark files) define the ids and keep them, so a comment's id still
+     leads somewhere.
+  3. **Test assertion messages inside `src`** lose their ids too, so every
+     string literal in the crate is held to one rule.
+- **Also fixed:** the `WORK_LIMIT` message for ordinary candidates had a run
+  of 18 spaces in the middle of its sentence (a lost line continuation).
+- **Tests:** `tests/no_internal_codes.rs` reads every string literal of
+  `src/`, `crates/` and `build.rs` outside comments, reads the user documents
+  above, and runs the binary (help of every command, `signatures`, `info`,
+  usage and config errors, an old option name, and three scans with every
+  recovery method, `-vv`, the JSON, CSV and HTML reports and a log file,
+  including the work-limit and no-volume warnings); it fails on any id.
+- **Report schema:** unchanged; only free-text `message` and `notes` wording
+  changes.
