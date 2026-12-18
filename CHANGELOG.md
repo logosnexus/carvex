@@ -6,8 +6,74 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-18
+
+First public version, *Lazare, veni foras*.
+
 ### Added
 
+- **Carving with validation** of JPEG, PNG, PDF, DOCX, XLSX and SQLite 3. Each
+  candidate is parsed (JPEG markers and scans, PNG chunks and CRC-32, PDF xref
+  and trailer, the ZIP directory and OOXML main part, the SQLite header and
+  page count) and labelled `verified`, `structural`, `suspect`, `partial` or
+  `repaired`. `--validate decode` adds full decoding.
+- **Filesystem awareness** for FAT12/16/32, exFAT and NTFS inside MBR, GPT or
+  superfloppy layouts: `--mode unallocated` (default) scans only free clusters,
+  with `allocated` and `raw` modes, partition selection, backup boot sectors
+  and `--free-stream` for one volume's free space.
+- **Inputs:** raw/dd, split raw, EnCase E01 segment sets, VHD (fixed and
+  dynamic), VMDK (flat and sparse), stdin and raw disk or volume devices on
+  Linux and Windows, all opened read-only.
+- **`lazare image`** copies a disk or image to raw or E01 with SHA-256 (and MD5
+  for E01) and a map of unreadable ranges.
+- **Reports:** JSON report (schema 2, with `--report-schema 1` for the older
+  shape) and its JSON Schema, CSV, a self-contained HTML review page,
+  `--manifest` SHA256SUMS, coded warnings and a coverage map.
+- **Opt-in depth:** `--repair` for truncated files, `--fragment-recovery` and
+  `--max-fragments` for split files, `--metadata` for deleted directory entries,
+  `--save-session` / `--resume` for header discovery.
+- **Operations:** parallel extent scanning, memory, output and time budgets,
+  cooperative Ctrl-C with a partial report, exit codes 0/1/2/3/4/130, and a
+  terminal UI that keeps stdout for machine output.
+- **Release tooling:** release archives for Linux (glibc, musl, ARM64), macOS
+  and Windows, a Debian package, `install.sh`, SHA-256 checksums and build
+  provenance attestations.
+- **Documentation:** README with banner and terminal recording; user guide,
+  reports reference, how it works, benchmark, limitations and FAQ under
+  `docs/`. `bench/render_docs.py` (gate G9) checks the generated option table
+  in `docs/USAGE.md` and the test count in `CONTRIBUTING.md`, and
+  `scripts/readme_assets.py` regenerates the images.
+
+### Changes during release preparation
+
+#### Added
+
+- **PPTX, MP4, ZIP and RAR carving (D-142).** PowerPoint packages (`.pptx`,
+  slide shows and templates) are carved like DOCX and XLSX. Plain ZIP
+  archives that are not Office packages (including JAR and EPUB) are carved
+  as `zip`; stored and deflated entries are checked with their CRC-32 and the
+  archive is `verified`, entries packed with other methods or encrypted keep
+  it `structural`. MP4, MOV, M4V and 3GP files are carved by walking their
+  top-level boxes from the `ftyp` box; every sample in the `moov` tables must
+  fall inside an `mdat` box and H.264/H.265 samples must split into whole NAL
+  units. Frames are not decoded, so an MP4 is never better than
+  `structural`. HEIC, AVIF and other still-image `ftyp` brands are skipped.
+  RAR 1.5–4.x and RAR 5 archives are carved by walking their block chains
+  with the header CRCs; stored, unencrypted files are checked with their
+  CRC-32 and a fully checked archive is `verified`. Archives with encrypted
+  headers are skipped. New fuzz target `archives_media`.
+- **RPM package (D-146).** Releases now also publish
+  `lazare-<version>-1.x86_64.rpm` for Fedora, RHEL and their rebuilds. It
+  carries the same static musl binary as the `.deb`, declares no
+  requirements, is listed in `SHA256SUMS` and attested; the release workflow
+  installs and runs it in Fedora and Rocky Linux 9 containers before
+  publishing.
+- **SBOM release asset (D-147).** Releases attach
+  `lazare-<version>.spdx.json`, the SPDX bill of materials of the build,
+  listed in `SHA256SUMS` and attested with the binaries.
+- **Release checks (D-147).** A tag is published only when the `ci`
+  workflow passed on that commit, and the x86_64 macOS binary is run under
+  Rosetta 2 before it is packaged.
 - **`--config FILE`** (D-158): options read from a TOML file. Keys are the long
   option names without dashes, in one table per command (`[scan]`, `[info]`,
   `[image]`) and optionally in a table per help section (`[scan.recovery]`);
@@ -83,8 +149,52 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the same offset carries `extends_seq_N` in `metadata_notes`; the carved row
   gains `extended_by_seq_M`. Neither row is rewritten.
 
-### Changed
+#### Changed
 
+- **The default `--types` now also covers `pptx`, `mp4`, `zip` and `rar`**
+  (D-141 made every supported type the default). `--types` narrows the set
+  as before; `--types zip` never carves an Office package.
+- A JPEG or PNG inside a complete ZIP, PPTX, RAR or MP4 is now suppressed as
+  nested by default, as it already was inside DOCX and XLSX; `--keep-nested`
+  keeps it.
+- `--repair` rebuilds the directory of a cut PPTX or ZIP like DOCX and XLSX.
+  MP4 and RAR repair is not supported: their candidates stay `partial`.
+- **Library:** `ScanOptions::default()` now leaves B-06 fragment recovery off,
+  matching `lazare scan` without `--fragment-recovery` (D-143, LZ-09).
+- Sizes such as `--max-memory` are parsed exactly; a value above
+  18446744073709551615 bytes is an error instead of meaning "no limit"
+  (D-143, LZ-10).
+- CSV report cells that start with `=`, `+`, `-`, `@`, a tab or a carriage
+  return get a leading `'` so spreadsheets do not run them as formulas
+  (D-143, LZ-06).
+- The panic and write-failure injection hooks (`LAZARE_TEST_PANIC_AT_OFFSET`,
+  `LAZARE_TEST_WRITE_FAIL_*`) are no longer in release builds; they need the
+  `test-hooks` feature (D-143, LZ-11).
+- The JSON, CSV and HTML reports follow `--sync`: they are flushed before
+  their rename and the report directory after it, unless `--sync none`
+  (D-144, LZ-15). **Library:** new `write_json_with_sync` and
+  `write_csv_with_sync`.
+- Under a tight `--max-memory`, B-06 gap flags for nearby fragment heads are
+  computed once and shared instead of re-read for every head (D-144, LZ-16).
+- **Internal:** `src/scan.rs` was split into one submodule per scan stage
+  (`src/scan/`). Nothing a user or a library caller sees changed: options,
+  output, reports, exit codes and the `lazare::scan::` paths are the same
+  (D-145, LZ-13).
+- **Library:** `image::fuzz_support`, `scan::fuzz_fragment_join` and
+  `scan::fuzz_png_crc_oracle` are only built with the new `fuzzing` feature
+  (or in tests), so release binaries no longer contain them (D-147).
+- The crates.io package holds only the sources (76 files instead of 549
+  files and 28.9 MB), and `lazare-winio` is publishable (D-147).
+- **Internal:** CI jobs have time limits and cancel superseded runs, actions
+  are pinned by commit, the toolchain is read from `rust-toolchain.toml`
+  only, fuzzing runs in its own workflow with a cached corpus, and
+  Dependabot proposes weekly updates (D-147).
+- `sha2` and `md-5` move to 0.11 together; the minimum supported Rust
+  version rises from 1.85 to 1.88, which `sha2` 0.11.1 and later require
+  (D-149).
+- The pinned build toolchain moves from Rust 1.100.0 to 1.100.1 (D-149).
+- GitHub Actions, `windows-sys` 0.101 and patch releases of `anyhow`,
+  `clap`, `serde` and others updated by Dependabot.
 - **The `scan` options are grouped and renamed (D-157).** `lazare scan --help`
   now lists them in sections that follow a scan: Input, Volumes, Find, Keep,
   Recovery, Output, Reports, Limits, Display. The six opt-in analyses become
@@ -157,140 +267,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `max_data_bytes`, `max_total_bytes` and `max_memory` and gains
   `max_entry_bytes`.
 
-### Fixed
-
-- **`--recover metadata` skipped deleted ZIP, DOCX, XLSX and PPTX files** (D-154) on
-  NTFS, FAT and exFAT: a deleted record or directory entry was kept only when
-  its first bytes named one type, and those four share the ZIP header. Any
-  supported header now keeps it; the type is still decided from the content.
-  On the D-154 evaluation image 16 of 16 deleted files come back instead of 4.
-
-- **A deleted NTFS file above 64 MiB was dropped whatever `--max-size` said.**
-  A hard-coded 64 MiB limit on one data attribute made the whole entry
-  unsupported, and the only trace was "1 deleted metadata candidate(s) could
-  not be parsed". A fragmented 478 MiB MP4 could not be recovered with
-  `--recover metadata` for that reason.
-- **MP4: "tracks index samples but the file has no mdat box"** was reported
-  for a buffer cut inside `mdat` or `moof`, where the box exists but runs past
-  the end. The note is no longer wrong; a file without `moov` whose `mdat` is
-  cut is still rejected.
-
-## [0.1.0] — 2026-12-16
-
-First public version, *Lazare, veni foras*.
-
-### Added
-
-- **Carving with validation** of JPEG, PNG, PDF, DOCX, XLSX and SQLite 3. Each
-  candidate is parsed (JPEG markers and scans, PNG chunks and CRC-32, PDF xref
-  and trailer, the ZIP directory and OOXML main part, the SQLite header and
-  page count) and labelled `verified`, `structural`, `suspect`, `partial` or
-  `repaired`. `--validate decode` adds full decoding.
-- **Filesystem awareness** for FAT12/16/32, exFAT and NTFS inside MBR, GPT or
-  superfloppy layouts: `--mode unallocated` (default) scans only free clusters,
-  with `allocated` and `raw` modes, partition selection, backup boot sectors
-  and `--free-stream` for one volume's free space.
-- **Inputs:** raw/dd, split raw, EnCase E01 segment sets, VHD (fixed and
-  dynamic), VMDK (flat and sparse), stdin and raw disk or volume devices on
-  Linux and Windows, all opened read-only.
-- **`lazare image`** copies a disk or image to raw or E01 with SHA-256 (and MD5
-  for E01) and a map of unreadable ranges.
-- **Reports:** JSON report (schema 2, with `--report-schema 1` for the older
-  shape) and its JSON Schema, CSV, a self-contained HTML review page,
-  `--manifest` SHA256SUMS, coded warnings and a coverage map.
-- **Opt-in depth:** `--repair` for truncated files, `--fragment-recovery` and
-  `--max-fragments` for split files, `--metadata` for deleted directory entries,
-  `--save-session` / `--resume` for header discovery.
-- **Operations:** parallel extent scanning, memory, output and time budgets,
-  cooperative Ctrl-C with a partial report, exit codes 0/1/2/3/4/130, and a
-  terminal UI that keeps stdout for machine output.
-- **Release tooling:** release archives for Linux (glibc, musl, ARM64), macOS
-  and Windows, a Debian package, `install.sh`, SHA-256 checksums and build
-  provenance attestations.
-- **Documentation:** README with banner and terminal recording; user guide,
-  reports reference, how it works, benchmark, limitations and FAQ under
-  `docs/`. `bench/render_docs.py` (gate G9) checks the generated option table
-  in `docs/USAGE.md` and the test count in `CONTRIBUTING.md`, and
-  `scripts/readme_assets.py` regenerates the images.
-
-### Changes during release preparation
-
-#### Added
-
-- **PPTX, MP4, ZIP and RAR carving (D-142).** PowerPoint packages (`.pptx`,
-  slide shows and templates) are carved like DOCX and XLSX. Plain ZIP
-  archives that are not Office packages (including JAR and EPUB) are carved
-  as `zip`; stored and deflated entries are checked with their CRC-32 and the
-  archive is `verified`, entries packed with other methods or encrypted keep
-  it `structural`. MP4, MOV, M4V and 3GP files are carved by walking their
-  top-level boxes from the `ftyp` box; every sample in the `moov` tables must
-  fall inside an `mdat` box and H.264/H.265 samples must split into whole NAL
-  units. Frames are not decoded, so an MP4 is never better than
-  `structural`. HEIC, AVIF and other still-image `ftyp` brands are skipped.
-  RAR 1.5–4.x and RAR 5 archives are carved by walking their block chains
-  with the header CRCs; stored, unencrypted files are checked with their
-  CRC-32 and a fully checked archive is `verified`. Archives with encrypted
-  headers are skipped. New fuzz target `archives_media`.
-- **RPM package (D-146).** Releases now also publish
-  `lazare-<version>-1.x86_64.rpm` for Fedora, RHEL and their rebuilds. It
-  carries the same static musl binary as the `.deb`, declares no
-  requirements, is listed in `SHA256SUMS` and attested; the release workflow
-  installs and runs it in Fedora and Rocky Linux 9 containers before
-  publishing.
-- **SBOM release asset (D-147).** Releases attach
-  `lazare-<version>.spdx.json`, the SPDX bill of materials of the build,
-  listed in `SHA256SUMS` and attested with the binaries.
-- **Release checks (D-147).** A tag is published only when the `ci`
-  workflow passed on that commit, and the x86_64 macOS binary is run under
-  Rosetta 2 before it is packaged.
-
-#### Changed
-
-- **The default `--types` now also covers `pptx`, `mp4`, `zip` and `rar`**
-  (D-141 made every supported type the default). `--types` narrows the set
-  as before; `--types zip` never carves an Office package.
-- A JPEG or PNG inside a complete ZIP, PPTX, RAR or MP4 is now suppressed as
-  nested by default, as it already was inside DOCX and XLSX; `--keep-nested`
-  keeps it.
-- `--repair` rebuilds the directory of a cut PPTX or ZIP like DOCX and XLSX.
-  MP4 and RAR repair is not supported: their candidates stay `partial`.
-- **Library:** `ScanOptions::default()` now leaves B-06 fragment recovery off,
-  matching `lazare scan` without `--fragment-recovery` (D-143, LZ-09).
-- Sizes such as `--max-memory` are parsed exactly; a value above
-  18446744073709551615 bytes is an error instead of meaning "no limit"
-  (D-143, LZ-10).
-- CSV report cells that start with `=`, `+`, `-`, `@`, a tab or a carriage
-  return get a leading `'` so spreadsheets do not run them as formulas
-  (D-143, LZ-06).
-- The panic and write-failure injection hooks (`LAZARE_TEST_PANIC_AT_OFFSET`,
-  `LAZARE_TEST_WRITE_FAIL_*`) are no longer in release builds; they need the
-  `test-hooks` feature (D-143, LZ-11).
-- The JSON, CSV and HTML reports follow `--sync`: they are flushed before
-  their rename and the report directory after it, unless `--sync none`
-  (D-144, LZ-15). **Library:** new `write_json_with_sync` and
-  `write_csv_with_sync`.
-- Under a tight `--max-memory`, B-06 gap flags for nearby fragment heads are
-  computed once and shared instead of re-read for every head (D-144, LZ-16).
-- **Internal:** `src/scan.rs` was split into one submodule per scan stage
-  (`src/scan/`). Nothing a user or a library caller sees changed: options,
-  output, reports, exit codes and the `lazare::scan::` paths are the same
-  (D-145, LZ-13).
-- **Library:** `image::fuzz_support`, `scan::fuzz_fragment_join` and
-  `scan::fuzz_png_crc_oracle` are only built with the new `fuzzing` feature
-  (or in tests), so release binaries no longer contain them (D-147).
-- The crates.io package holds only the sources (76 files instead of 549
-  files and 28.9 MB), and `lazare-winio` is publishable (D-147).
-- **Internal:** CI jobs have time limits and cancel superseded runs, actions
-  are pinned by commit, the toolchain is read from `rust-toolchain.toml`
-  only, fuzzing runs in its own workflow with a cached corpus, and
-  Dependabot proposes weekly updates (D-147).
-- `sha2` and `md-5` move to 0.11 together; the minimum supported Rust
-  version rises from 1.85 to 1.88, which `sha2` 0.11.1 and later require
-  (D-149).
-- The pinned build toolchain moves from Rust 1.100.0 to 1.100.1 (D-149).
-- GitHub Actions, `windows-sys` 0.101 and patch releases of `anyhow`,
-  `clap`, `serde` and others updated by Dependabot.
-
 #### Fixed
 
 - A VHD block allocation table, a VMDK embedded descriptor and VMDK grain
@@ -316,6 +292,21 @@ First public version, *Lazare, veni foras*.
 - `lazare scan --help` lists DOCX, XLSX, PPTX and ZIP under `--repair`, and
   the user guide, README and reference pages were brought up to date with
   the code (D-150).
+- **`--recover metadata` skipped deleted ZIP, DOCX, XLSX and PPTX files** (D-154) on
+  NTFS, FAT and exFAT: a deleted record or directory entry was kept only when
+  its first bytes named one type, and those four share the ZIP header. Any
+  supported header now keeps it; the type is still decided from the content.
+  On the D-154 evaluation image 16 of 16 deleted files come back instead of 4.
+
+- **A deleted NTFS file above 64 MiB was dropped whatever `--max-size` said.**
+  A hard-coded 64 MiB limit on one data attribute made the whole entry
+  unsupported, and the only trace was "1 deleted metadata candidate(s) could
+  not be parsed". A fragmented 478 MiB MP4 could not be recovered with
+  `--recover metadata` for that reason.
+- **MP4: "tracks index samples but the file has no mdat box"** was reported
+  for a buffer cut inside `mdat` or `moof`, where the box exists but runs past
+  the end. The note is no longer wrong; a file without `moov` whose `mdat` is
+  cut is still rejected.
 
 #### Removed
 
