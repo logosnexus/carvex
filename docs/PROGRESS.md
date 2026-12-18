@@ -4889,3 +4889,19 @@ Tests: cargo test --locked (all pass, 5 new d158_* tests), cargo clippy
         scripts/gate.sh.
 Decision: D-158.
 ```
+
+### No internal ids in output — D-159 (2026-12-18, branch `fix/no-internal-codes-in-output`)
+
+```text
+Task: owner request: ids such as B-06, H-01, D-01 may appear only in source
+        comments, never in logs or the tool's output.
+Change: warnings, verbose lines, report notes and memory-reservation purposes
+        name the method (fragment recovery, image reassembly, index-guided
+        reassembly) instead of B-06, D-155 and D-156; ids removed from the
+        user documents and the report schema descriptions; WORK_LIMIT message
+        lost its run of spaces. Warning codes and schema unchanged.
+Tests: cargo test --locked (all pass, new tests/no_internal_codes.rs),
+        cargo clippy --all-targets --all-features --locked -D warnings,
+        cargo fmt --check, scripts/gate.sh.
+Decision: D-159.
+```

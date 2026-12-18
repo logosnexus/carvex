@@ -71,7 +71,7 @@ fn warnings_aggregate_by_code_and_type_with_a_count() {
     let single = serde_json::to_value(&aggregated[1]).unwrap();
     assert!(
         single.get("count").is_none(),
-        "a single warning keeps the pre-H-42 shape: {single}"
+        "a single warning keeps the uncollapsed shape: {single}"
     );
 }
 

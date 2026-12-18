@@ -286,7 +286,7 @@ usage error (exit 2), not a silent no-op.
   `extended_by_seq_M` in `metadata_notes`.
 - **`--recover ntfs-history`** (with `--history-sources logfile,usn,vss`,
   default `all`) looks further on NTFS for deleted files whose `$MFT` record a new file has
-  taken (D-153). `logfile` rebuilds old record images from `$LogFile`, `vss`
+  taken. `logfile` rebuilds old record images from `$LogFile`, `vss`
   reads the `$MFT` of each Volume Shadow Copy snapshot (and the file's bytes as
   they were then), and `usn` names the deletions `$UsnJrnl` records, so a
   name can be put on a rebuilt record and a deletion that nothing could
@@ -294,7 +294,7 @@ usage error (exit 2), not a silent no-op.
   `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
   `mft_record_reused`; they are at most `structural`, never `verified`, and a
   `METADATA_HISTORY` warning counts what each source read and added.
-- **`--recover index`** (experimental, D-156) follows the index of an MP4
+- **`--recover index`** (experimental) follows the index of an MP4
   (its sample table), a ZIP, DOCX, XLSX or PPTX (its central directory) or a
   SQLite database (its b-tree pages) through the free space of a detected
   volume, so a file split into any number of pieces, in any order and with
@@ -307,7 +307,7 @@ usage error (exit 2), not a silent no-op.
   `index_mp4_sample_table`, `index_zip_central_directory` or
   `index_sqlite_btree`. The `INDEX_REASSEMBLY` warning counts what the stage
   did. It runs after `--recover fragments` when both are given and leaves a
-  head that B-06 joined alone.
+  head that `--recover fragments` joined alone.
 - **`--recover fragments`** joins a file split into two fragments when the gap
   between them is filler (zeroes, a few distinct bytes or a short repeating
   pattern) or starts with another file's header. It works for every type; a
@@ -318,7 +318,7 @@ usage error (exit 2), not a silent no-op.
   proved it. `--fragment-max-gap`, `--fragment-max-candidates` and `--fragment-time-limit` bound
   it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
   `--fragment-max-pieces N` (up to 8) chains more than two PNG pieces.
-- **`--recover images`** (experimental, D-155; turns on `fragments` too)
+- **`--recover images`** (experimental; turns on `fragments` too)
   reassembles JPEG and PNG files split into any number of fragments with other
   data between them, by how well the picture continues across each cluster
   boundary. JPEG results are always `suspect`; PNG results are kept only when
@@ -341,7 +341,7 @@ How each of these works, and the evidence behind it, is in
 
 ### How the options are organised
 
-The command line follows a few rules (D-157), so an option you have not used
+The command line follows a few rules, so an option you have not used
 before can be guessed:
 
 - **One section per stage.** `--help` groups options in the order a scan

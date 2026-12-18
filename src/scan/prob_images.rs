@@ -691,11 +691,11 @@ pub(super) fn reassemble_images(
     if stopped {
         warnings.push(Warning::new(
             "IMAGE_REASSEMBLY_LIMIT",
-            "D-155 image reassembly stopped at a work, time or memory limit; some heads were not completed",
+            "image reassembly stopped at a work, time or memory limit; some heads were not completed",
         ));
     }
     if opts.verbose && joined > 0 {
-        crate::ui::negative(format_args!("D-155 reassembled {joined} image(s)"));
+        crate::ui::negative(format_args!("image reassembly joined {joined} image(s)"));
     }
     Ok(())
 }
@@ -717,7 +717,7 @@ fn attempt_one(
         warnings.push(Warning::new(
             "CANDIDATE_SKIPPED_BUDGET",
             format!(
-                "D-155 head at byte {} needs {} which exceeds the validator memory {}",
+                "image reassembly: head at byte {} needs {} which exceeds the validator memory {}",
                 cand.offset,
                 human_size(need),
                 human_size(limit)
@@ -731,7 +731,7 @@ fn attempt_one(
     let _guard = match BudgetGuard::reserve_interruptible(
         ctx.budget,
         held,
-        "holding a D-155 image decoder",
+        "holding an image-reassembly decoder",
         ctx.stop,
     ) {
         Ok(guard) => guard,
@@ -800,7 +800,7 @@ fn read_pieces(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
-        .context("cannot reserve the D-155 image buffer")?;
+        .context("cannot reserve the image-reassembly buffer")?;
     for piece in pieces {
         let start = bytes.len();
         bytes.resize(
@@ -811,7 +811,7 @@ fn read_pieces(
             return Ok(None);
         };
         read_exact_at(source, buf, piece.offset)
-            .with_context(|| format!("cannot read D-155 fragment at {}", piece.offset))?;
+            .with_context(|| format!("cannot read the image fragment at {}", piece.offset))?;
     }
     Ok(Some(bytes))
 }
@@ -845,7 +845,7 @@ fn build(ctx: &ReassemblyCtx<'_>, cand: &Candidate, found: &Found) -> Result<Att
     let _guard = match BudgetGuard::reserve_interruptible(
         ctx.budget,
         total,
-        "allocating a D-155 image buffer",
+        "allocating an image-reassembly buffer",
         ctx.stop,
     ) {
         Ok(guard) => guard,
@@ -900,7 +900,7 @@ fn build(ctx: &ReassemblyCtx<'_>, cand: &Candidate, found: &Found) -> Result<Att
         ),
     };
     analysis.notes.push(format!(
-        "D-155 reassembled {} fragments by boundary continuity ({} decisions, {} ambiguous, {} backtracks, costliest jump {:.2})",
+        "image reassembly joined {} fragments by boundary continuity ({} decisions, {} ambiguous, {} backtracks, costliest jump {:.2})",
         pieces.len(),
         found.decisions,
         found.ambiguous,

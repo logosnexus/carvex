@@ -248,7 +248,7 @@ mod tests {
             "usn,vss",
             "--include-gaps",
             "--case-id",
-            "C-1",
+            "CASE-1",
             "--max-regions=10",
         ]);
         assert_eq!(
@@ -267,7 +267,7 @@ mod tests {
                 "--recover=metadata",
                 "--recover=ntfs-history",
                 "--history-sources=usn,vss",
-                "--case-number=C-1",
+                "--case-number=CASE-1",
                 "--report-max-regions=10",
             ]
         );

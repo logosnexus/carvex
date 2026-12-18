@@ -646,7 +646,7 @@ impl GapFlagCache {
         // H-53: a non-blocking probe cannot make the fragment stage wait
         // while it holds other buffers.
         if budget
-            .try_reserve(want, "caching B-06 gap flags")
+            .try_reserve(want, "caching fragment-recovery gap flags")
             .unwrap_or(false)
         {
             if let Some(flags) =
@@ -670,7 +670,7 @@ impl GapFlagCache {
         let count = (last.saturating_sub(start) / cluster_size).saturating_add(1);
         let want = gap_flag_bytes(count);
         if budget
-            .try_reserve(want, "B-06 gap flags for one head")
+            .try_reserve(want, "fragment-recovery gap flags for one head")
             .unwrap_or(false)
         {
             let guard = BudgetGuard::assume(budget, want);
@@ -715,14 +715,14 @@ impl GapFlagCache {
         }
         let want = gap_flag_bytes(count);
         let mut reserved = budget
-            .try_reserve(want, "caching B-06 gap flags for nearby heads")
+            .try_reserve(want, "caching fragment-recovery gap flags for nearby heads")
             .unwrap_or(false);
         if !reserved && !self.windows.is_empty() {
             while let Some((_, _, held)) = self.windows.pop_front() {
                 self.release_window(budget, held);
             }
             reserved = budget
-                .try_reserve(want, "caching B-06 gap flags for nearby heads")
+                .try_reserve(want, "caching fragment-recovery gap flags for nearby heads")
                 .unwrap_or(false);
         }
         if !reserved {

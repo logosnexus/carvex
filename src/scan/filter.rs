@@ -243,7 +243,7 @@ fn work_limit_warning(first: &WorkLimit, count: usize) -> Warning {
     Warning::new(
         "WORK_LIMIT",
         format!(
-            "{} candidate(s) exceeded --max-work-per-candidate {} bytes;                  first at byte {} ({}) examined {} bytes",
+            "{} candidate(s) exceeded --max-work-per-candidate {} bytes; first at byte {} ({}) examined {} bytes",
             count,
             limit,
             offset,

@@ -139,7 +139,7 @@ fn d155_jpeg_fragments_far_apart_are_joined_and_labelled_suspect() {
             let join = entry.join.as_ref().unwrap();
             assert_eq!(join.method, "jpeg_boundary_match");
             assert!(!join.unique, "a JPEG join is never proved unique");
-            assert!(entry.notes.iter().any(|n| n.contains("D-155")));
+            assert!(entry.notes.iter().any(|n| n.contains("image reassembly")));
         }
     }
 }
@@ -172,7 +172,7 @@ fn d155_the_default_scan_is_unchanged_without_the_flag() {
     assert!(report
         .files
         .iter()
-        .all(|f| f.notes.iter().all(|n| !n.contains("D-155"))));
+        .all(|f| f.notes.iter().all(|n| !n.contains("image reassembly"))));
 }
 
 #[test]

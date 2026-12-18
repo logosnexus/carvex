@@ -54,7 +54,7 @@ behind it where one exists.
   encrypted OOXML packages, `.xlsb` as a type of its own (it is carved as
   ZIP), SQLite headers older than 3.7.0, SQLite repair and `-wal` files are
   not supported.
-- **Fragment recovery by type (D-152).** It applies to every type, with a
+- **Fragment recovery by type.** It applies to every type, with a
   different proof. A ZIP, DOCX, XLSX, PPTX or RAR stitch is `verified` by the
   CRC-32 of every entry, so an archive with a bzip2 entry or compressed RAR
   data is not stitched. A SQLite stitch is `verified` by the page walk and by
@@ -67,7 +67,7 @@ behind it where one exists.
   MP4 with its index first is taken to end with the last box its head reads. A
   second stitch that also passes makes the first `suspect`. An interior entry
   of a stitched archive that the carver also found stays as its own row.
-- **Index-guided reassembly (D-156, `--recover index`, experimental).**
+- **Index-guided reassembly (`--recover index`, experimental).**
   It needs a detected FAT32, exFAT or NTFS volume and looks only in its free
   space. A ZIP entry stored without compression that crosses two or more
   breaks cannot be placed (only its CRC-32 at the end could prove it); a
@@ -84,7 +84,7 @@ behind it where one exists.
   last pages of overflow chains is `suspect` even when its bytes are exact:
   nothing in those pages shows they belong there. The stage
   has a wall-clock budget of 30 s per head and 120 s in all.
-- **Archives (D-142).** Lazare does not decompress RAR data or ZIP methods
+- **Archives.** Lazare does not decompress RAR data or ZIP methods
   other than stored and deflate. Only stored RAR files and stored/deflated
   ZIP entries are checked by CRC; others leave the archive `structural`.
   RAR archives with encrypted headers, RAR 1.4 (`RE~^`) archives and
@@ -93,7 +93,7 @@ behind it where one exists.
   checked. A RAR 2.x archive has no end-of-archive block, so it ends where its
   blocks stop. A plain ZIP that is a DOCX, XLSX or PPTX package is carved
   only as that type, so `--types zip` alone skips Office files.
-- **MP4 (D-142).** Frames are not decoded and MP4 has no checksum, so an MP4
+- **MP4.** Frames are not decoded and MP4 has no checksum, so an MP4
   is never `verified`; fragmented MP4 (`moof`) gets no sample check. A file
   whose last box has size 0 ("to end of file") is carved to the read limit
   and reported truncated. MKV, AVI and other video containers are not

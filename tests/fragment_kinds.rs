@@ -115,7 +115,10 @@ fn assert_stitched(name: &str, file: &[u8], cut: usize, report: &ScanReport, lab
         file.len() as u64,
         "{name}"
     );
-    assert!(row.notes.iter().any(|n| n.contains("B-06")), "{name}");
+    assert!(
+        row.notes.iter().any(|n| n.contains("fragment recovery")),
+        "{name}"
+    );
     // The carve of the head alone is replaced by the stitch. Rows that the
     // carver finds elsewhere, such as an interior ZIP entry, are not B-06's.
     assert!(
