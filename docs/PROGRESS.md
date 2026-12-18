@@ -4946,3 +4946,13 @@ Change: scan::file_source constants; joined replaces bgc; schema enum;
 Tests: affected integration tests and no_internal_codes pass.
 Decision: D-162.
 ```
+
+### Contain panics in HTML preview decoding — D-163 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: a panic in a preview decoder
+        aborted the HTML report.
+Change: src/html.rs contained() around thumbnail and EXIF steps; test hook.
+Tests: panic_containment (1 new).
+Decision: D-163.
+```

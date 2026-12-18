@@ -6258,3 +6258,17 @@ decision, and the consequences.
   version, so the change costs no consumer anything).
 - **Tests:** `png_chain`, `fragment_kinds`, `pdf_interleaved_footers` expect
   `joined`; `no_internal_codes` covers `docs/REPORT.md`.
+
+## D-163. Contain panics in HTML preview decoding (2026-12-18)
+
+- **Context:** `--html-report` decodes carved JPEG and PNG bytes with
+  third-party decoders to draw previews and reads their EXIF block. The scan
+  contains a panic per candidate, but the report writer did not, so one
+  hostile carved file could end the run after all the carving was done.
+- **Decision:** each preview decode and each EXIF read runs under
+  `catch_unwind`; a panic means no preview (or no camera line) for that file.
+  A `test-hooks` seam, `html::set_test_panic_in_thumbnail`, injects a panic.
+- **Alternatives considered:** running previews in a child process
+  (rejected: a second binary mode for a report convenience).
+- **Tests:** `tests/panic_containment.rs`
+  (`d163_preview_panic_does_not_stop_the_html_report`).

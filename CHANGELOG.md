@@ -38,6 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moved into place with the atomic, symlink-safe rename used by the normal
   pass instead of being copied; and it no longer reports `fragments`, `images`
   or `index` as skipped when those methods ran in the normal pass.
+- **A preview that crashes its decoder no longer stops the HTML report.** The
+  file is listed without a preview, as when a preview bound is reached.
 
 ## [0.1.0] — 2026-12-18
 

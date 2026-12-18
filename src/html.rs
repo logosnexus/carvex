@@ -212,7 +212,7 @@ fn gather<'a>(report: &'a ScanReport, opts: &HtmlOptions) -> (Vec<Card<'a>>, usi
             let exif = (file.file_type == FileType::Jpeg)
                 .then(|| path.as_deref().and_then(|p| read_prefix(p, EXIF_PREFIX)))
                 .flatten()
-                .and_then(|bytes| exif::parse_jpeg(&bytes));
+                .and_then(|bytes| contained(|| exif::parse_jpeg(&bytes)));
             Card {
                 file,
                 path,
@@ -250,17 +250,53 @@ fn gather<'a>(report: &'a ScanReport, opts: &HtmlOptions) -> (Vec<Card<'a>>, usi
         }
         bytes_used = bytes_used.saturating_add(size);
         card.thumb = read_prefix(&path, opts.max_source_bytes).and_then(|bytes| {
-            thumb::thumbnail(
-                card.file.file_type,
-                &bytes,
-                opts.thumb_side,
-                opts.max_decode_memory,
-            )
+            contained(|| {
+                test_panic_probe();
+                thumb::thumbnail(
+                    card.file.file_type,
+                    &bytes,
+                    opts.thumb_side,
+                    opts.max_decode_memory,
+                )
+            })
         });
         made += usize::from(card.thumb.is_some());
     }
     (cards, skipped)
 }
+
+/// D-163: run one preview step on carved (hostile) bytes so that a panic in
+/// a decoder costs that file its preview or camera line, not the report. The
+/// release profile unwinds on panic, which is what makes this work.
+fn contained<T>(step: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
+        .ok()
+        .flatten()
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_PANIC_IN_THUMBNAIL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only seam: make every preview decode panic. Present only with the
+/// non-default `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_test_panic_in_thumbnail(enabled: bool) {
+    TEST_PANIC_IN_THUMBNAIL.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "test-hooks")]
+fn test_panic_probe() {
+    assert!(
+        !TEST_PANIC_IN_THUMBNAIL.load(std::sync::atomic::Ordering::SeqCst),
+        "test-only panic injected in a preview decode"
+    );
+}
+
+#[cfg(not(feature = "test-hooks"))]
+#[inline(always)]
+fn test_panic_probe() {}
 
 const STYLE: &str = "\
 :root{color-scheme:light dark;--bg:#fff;--fg:#1d2330;--mut:#5b6475;--line:#d8dce5;--card:#f6f7fa}\
