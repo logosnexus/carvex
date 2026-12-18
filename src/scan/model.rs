@@ -252,6 +252,9 @@ pub struct ReportOptions {
     /// Most fragments of one PNG chain (omitted unless above 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_fragments: Option<u64>,
+    /// D-155 image reassembly was enabled (omitted otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_reassembly: Option<bool>,
     /// H-27 free-space stream pass was enabled (omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_stream: Option<bool>,

@@ -417,6 +417,12 @@ struct ScanArgs {
         default_value_t = DEFAULT_MAX_FRAGMENTS as u64
     )]
     max_fragments: u64,
+    /// Experimental (D-155): reassemble JPEG and PNG files in any number of
+    /// fragments by how well each cluster continues the image; JPEG results
+    /// are always suspect, PNG results are kept only when every chunk CRC
+    /// matches (needs --fragment-recovery)
+    #[arg(help_heading = "Detection", display_order = 386, long)]
+    image_reassembly: bool,
     /// H-27: add a second pass over one volume's free-space stream (concatenated free extents).
     /// Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires
     /// exactly one selected volume and filesystem detection.
@@ -818,6 +824,9 @@ fn validate_scan_args(args: &ScanArgs) -> Result<()> {
     {
         bail!("B-06 limits require --fragment-recovery");
     }
+    if args.image_reassembly && !args.fragment_recovery {
+        bail!("--image-reassembly requires --fragment-recovery");
+    }
     if args.free_stream && args.no_fs {
         bail!("--free-stream requires filesystem detection (remove --no-fs)");
     }
@@ -1195,6 +1204,7 @@ fn build_scan_options(
         max_frag_candidates: args.max_frag_candidates as usize,
         frag_time_limit: std::time::Duration::from_millis(args.frag_time_limit),
         max_fragments: usize::try_from(args.max_fragments).unwrap_or(DEFAULT_MAX_FRAGMENTS),
+        image_reassembly: args.image_reassembly,
         free_stream: args.free_stream,
         metadata: args.metadata,
         metadata_history: history_sources(&args.metadata_history),

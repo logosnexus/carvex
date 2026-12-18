@@ -278,6 +278,11 @@ default.
   proved it. `--max-gap`, `--max-frag-candidates` and `--frag-time-limit` bound
   it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
   `--max-fragments N` (up to 8) chains more than two PNG pieces.
+- **`--image-reassembly`** (experimental, D-155, needs `--fragment-recovery`)
+  reassembles JPEG and PNG files split into any number of fragments with other
+  data between them, by how well the picture continues across each cluster
+  boundary. JPEG results are always `suspect`; PNG results are kept only when
+  every chunk CRC matches. `--max-gap` and the B-06 budgets bound it.
 - **`--free-stream`** adds a pass over one volume's free space read as a single
   stream of concatenated free extents, to catch files fragmented in ascending
   order. It needs exactly one selected volume and never reads allocated
@@ -475,6 +480,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--max-frag-candidates <MAX_FRAG_CANDIDATES>` | `1024` | Maximum candidate joins evaluated by B-06 |
 | `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |
 | `--max-fragments <MAX_FRAGMENTS>` | `2` | Join a PNG of up to this many fragments, closing each break with the chunk CRC-32 (experimental; needs --fragment-recovery and --validate decode; 2 keeps B-06 as it was) |
+| `--image-reassembly` | `off` | Experimental (D-155): reassemble JPEG and PNG files in any number of fragments by how well each cluster continues the image; JPEG results are always suspect, PNG results are kept only when every chunk CRC matches (needs --fragment-recovery) |
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
 | `--metadata` | `off` | H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records. Requires filesystem detection and at least one selected volume |
 | `--metadata-history <SOURCES>` | `off` | D-153: with --metadata on NTFS, also look for deleted files whose MFT record was reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all |

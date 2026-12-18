@@ -104,6 +104,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fuzz_image_reassembly"
+path = "fuzz_targets/fuzz_image_reassembly.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "free_stream"
 path = "fuzz_targets/free_stream.rs"
 test = false

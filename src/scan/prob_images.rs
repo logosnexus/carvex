@@ -1,0 +1,1027 @@
+//! D-155 (experimental): probabilistic reassembly of JPEG and PNG files in
+//! any number of fragments (`--image-reassembly`).
+//!
+//! B-06 joins two fragments when a footer, a filler gap or a chunk CRC says
+//! where the second one is, and D-131 chains PNG chunk CRCs. Neither reaches
+//! a JPEG in three or more pieces, or a PNG whose chunks are broken more than
+//! once. This module follows the approach of Pal, Shanmugasundaram and Memon
+//! (sequential hypothesis testing, `SmartCarving`): decode the file cluster
+//! by cluster; while the next cluster continues the image well, keep it; when
+//! it does not, score every cluster of the forward gap window by how well it
+//! continues the image and take the best. A dead end backtracks to the last
+//! few decisions. The choice is a likelihood, not a proof, so a JPEG built
+//! this way is always `suspect`; a PNG is written only when every chunk CRC
+//! and the decode verify it.
+//!
+//! Bounds: forward fragments only, at most `--max-gap` clusters apart; a work
+//! budget of cluster decodes per head (`--max-frag-candidates` x 64), the
+//! wall-clock `--frag-time-limit`, the memory budget for the decoder state,
+//! and a bounded number of backtracks.
+
+pub(super) mod jpeg;
+pub(super) mod png;
+
+use super::{
+    analyze_with_limits_meter, base_validity_checks, effective_max_work, human_size,
+    is_cluster_boundary, panic_message, validate_deep_detail_meter, volume_at, BudgetGuard,
+    BudgetWaitError, Candidate, CarvedData, Extent, Fragment, FragmentScanState, FsInfo,
+    ImageSource, InternalError, JoinEvidence, MemoryBudget, Need, PayloadSpec, ScanOptions, Stop,
+    ValidationCheck, ValidationLimits, Validity, Warning, WorkCounter,
+};
+use crate::io::read_exact_at;
+use crate::signatures::{FileType, Validation};
+use crate::util::sha256_hex;
+use anyhow::{Context, Result};
+use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Mean normalised cost under which the next cluster is kept without
+/// looking at alternatives.
+const ACCEPT: f64 = 1.2;
+/// A cluster kept at a cost above this is worth reconsidering after a dead
+/// end even when a later choice was made.
+const CONFIDENT: f64 = 0.9;
+/// How many clusters before a dead end such marginal clusters are retried.
+const NEAR: usize = 3;
+/// Candidates within this cost of the best are a tie, which the nearer
+/// cluster wins: gaps are usually short, and a far cluster of the same file
+/// decodes as smoothly as the right one but ends the file too early.
+const TIE: f64 = 0.15;
+/// A JPEG whose costliest jump (the first cluster of a later fragment) is
+/// above this is not written: no checksum backs a JPEG join, and wrong
+/// joins mostly show up as poor jumps.
+const EMIT_MAX_JPEG: f64 = 1.2;
+/// Highest cost a candidate may have and still be chosen.
+const MAX_COST: f64 = 3.0;
+/// A runner-up within this factor of the winner makes the decision ambiguous.
+const AMBIGUOUS_RATIO: f64 = 1.25;
+/// Pseudo-samples at cost 1 added to every score (few samples, little say).
+const PRIOR_WEIGHT: f64 = 2.0;
+/// Clusters a dead end may reconsider, counted back from the end.
+const WINDOW: usize = 8;
+/// Choices among several clusters keep their rollback point for this many
+/// later choices, however many contiguous clusters follow them: a skip to
+/// a later cluster of the same file decodes plausibly and is only refuted
+/// at the end of the scan, far past the window.
+const DEPTH: usize = 6;
+/// Alternatives tried after dead ends, per head.
+const MAX_BACKTRACKS: usize = 64;
+/// Cluster decodes per head for each unit of `--max-frag-candidates`.
+const FEEDS_PER_UNIT: usize = 64;
+
+/// Evidence one cluster gave.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Score {
+    /// Sum of normalised per-sample costs (1 = as smooth as the image so far).
+    pub(super) sum: f64,
+    /// Samples behind `sum`.
+    pub(super) n: u32,
+    /// A checksum over bytes from an earlier cluster matched in this one.
+    pub(super) proof: bool,
+}
+
+impl Score {
+    fn cost(&self) -> f64 {
+        if self.proof {
+            0.0
+        } else {
+            (self.sum + PRIOR_WEIGHT) / (f64::from(self.n) + PRIOR_WEIGHT)
+        }
+    }
+}
+
+/// What feeding one cluster showed.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Step {
+    /// The cluster was consumed; the file goes on.
+    More(Score),
+    /// The file ends after `used` bytes of this cluster.
+    End { used: usize, score: Score },
+    /// These bytes cannot continue the file.
+    Invalid,
+}
+
+/// A decoder that is fed one cluster at a time and can be rolled back.
+pub(super) trait ClusterDecoder {
+    type Snap;
+    fn snapshot(&self) -> Self::Snap;
+    fn restore(&mut self, snap: &Self::Snap);
+    fn feed(&mut self, bytes: &[u8]) -> Step;
+    /// Keep the cluster just fed: fold its statistics into the baseline.
+    fn commit(&mut self);
+    /// No snapshot older than `snap` will be restored again.
+    fn forget_before(&mut self, _snap: &Self::Snap) {}
+    /// Memory the decoder holds now.
+    fn held_bytes(&self) -> u64;
+}
+
+/// Where clusters are read from.
+pub(super) trait ClusterReader {
+    /// Fill `buf` with the cluster at `pos`; false outside the readable data.
+    fn read(&self, pos: u64, buf: &mut Vec<u8>) -> bool;
+}
+
+/// Bounds of one search.
+pub(super) struct Limits {
+    pub(super) cluster: u64,
+    pub(super) max_gap: u64,
+    pub(super) max_size: u64,
+    pub(super) max_feeds: usize,
+    pub(super) max_held: u64,
+    pub(super) deadline: Instant,
+}
+
+/// A result, fragments in file order, with the search's own statistics.
+#[derive(Debug, Default)]
+pub(super) struct Found {
+    pub(super) pieces: Vec<Fragment>,
+    pub(super) decisions: u32,
+    pub(super) ambiguous: u32,
+    pub(super) backtracks: u32,
+    pub(super) feeds: usize,
+    /// At the first decision the contiguous cluster did not decode at all
+    /// (rather than decoding poorly).
+    pub(super) contiguous_invalid: bool,
+    /// The costliest first cluster of a fragment after the first: where
+    /// the final path jumps over other data.
+    pub(super) worst_cost: f64,
+}
+
+#[derive(Debug)]
+pub(super) enum Outcome {
+    Found(Found),
+    NotFound,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cand {
+    pos: u64,
+    k: u64,
+    cost: f64,
+    end: Option<usize>,
+}
+
+struct Node<S> {
+    snap: Option<S>,
+    pos: u64,
+    cost: f64,
+    /// Alternatives left at this decision; `None` = never evaluated.
+    alts: Option<Vec<Cand>>,
+    barrier: bool,
+    end: Option<usize>,
+}
+
+struct Run<'a, D: ClusterDecoder> {
+    dec: &'a mut D,
+    reader: &'a dyn ClusterReader,
+    lim: &'a Limits,
+    stop: &'a Stop,
+    buf: Vec<u8>,
+    found: Found,
+    nodes: Vec<Node<D::Snap>>,
+    /// Indices of the choice nodes that still hold a rollback point.
+    choices: std::collections::VecDeque<usize>,
+    stopped: bool,
+}
+
+impl<D: ClusterDecoder> Run<'_, D> {
+    /// Give up the oldest rollback points until the decoder fits its
+    /// memory limit again; progressive JPEG refinement scans touch most
+    /// blocks in every cluster, so their undo log outgrows the window.
+    fn shrink(&mut self) {
+        while self.dec.held_bytes() > self.lim.max_held {
+            let Some(oldest) = self.nodes.iter().position(|node| node.snap.is_some()) else {
+                return;
+            };
+            if oldest + 1 >= self.nodes.len() {
+                return;
+            }
+            self.drop_snap(oldest);
+            self.choices.retain(|&index| index != oldest);
+            let next = (oldest + 1..self.nodes.len()).find(|&index| {
+                self.nodes
+                    .get(index)
+                    .is_some_and(|node| node.snap.is_some())
+            });
+            match next.and_then(|index| self.nodes.get(index)?.snap.as_ref()) {
+                Some(next) => self.dec.forget_before(next),
+                None => return,
+            }
+        }
+    }
+
+    fn exhausted(&mut self) -> bool {
+        self.shrink();
+        if self.found.feeds >= self.lim.max_feeds
+            || Instant::now() >= self.lim.deadline
+            || self.dec.held_bytes() > self.lim.max_held
+            || self.stop.check()
+        {
+            self.stopped = true;
+        }
+        self.stopped
+    }
+
+    fn feed_at(&mut self, pos: u64) -> Option<Step> {
+        if self.exhausted() {
+            return None;
+        }
+        let mut buf = std::mem::take(&mut self.buf);
+        let readable = self.reader.read(pos, &mut buf);
+        // A cluster of one repeated byte (zeroed or wiped space) is never the
+        // inside of compressed image data, though it may decode: all-zero
+        // bits are a run of the shortest Huffman codes.
+        let uniform = buf.first().is_some_and(|&b| buf.iter().all(|&x| x == b));
+        let step = readable.then(|| {
+            if uniform {
+                Step::Invalid
+            } else {
+                self.dec.feed(&buf)
+            }
+        });
+        self.buf = buf;
+        self.found.feeds += 1;
+        step
+    }
+
+    /// Score every cluster of the window that starts at `from`.
+    fn candidates(&mut self, snap: &D::Snap, from: u64, exclude: Option<u64>) -> Vec<Cand> {
+        let mut out = Vec::new();
+        for k in 0..=self.lim.max_gap {
+            let pos = from.saturating_add(k.saturating_mul(self.lim.cluster));
+            if Some(pos) == exclude {
+                continue;
+            }
+            self.dec.restore(snap);
+            let Some(step) = self.feed_at(pos) else {
+                break;
+            };
+            let (score, end) = match step {
+                Step::More(score) => (score, None),
+                Step::End { used, score } => (score, Some(used)),
+                Step::Invalid => continue,
+            };
+            let cost = score.cost();
+            if cost <= MAX_COST {
+                out.push(Cand { pos, k, cost, end });
+            }
+        }
+        self.dec.restore(snap);
+        out.sort_by(|a, b| a.cost.total_cmp(&b.cost).then(a.k.cmp(&b.k)));
+        out
+    }
+
+    fn file_len(&self) -> u64 {
+        (self.nodes.len() as u64).saturating_mul(self.lim.cluster)
+    }
+
+    fn push(&mut self, snap: D::Snap, cand: Cand, alts: Option<Vec<Cand>>, barrier: bool) {
+        let is_choice = alts.is_some();
+        self.nodes.push(Node {
+            snap: Some(snap),
+            pos: cand.pos,
+            cost: cand.cost,
+            alts,
+            barrier,
+            end: cand.end,
+        });
+        let len = self.nodes.len();
+        if is_choice {
+            self.choices.push_back(len - 1);
+        }
+        // The last WINDOW clusters and the last DEPTH choices can be
+        // reconsidered; every other rollback point is given up.
+        let window_start = len.saturating_sub(WINDOW + 1);
+        if self.choices.len() > DEPTH {
+            if let Some(index) = self.choices.pop_front() {
+                if index < window_start {
+                    self.drop_snap(index);
+                }
+            }
+        }
+        if let Some(index) = len.checked_sub(WINDOW + 2) {
+            if !self.choices.contains(&index) {
+                self.drop_snap(index);
+            }
+        }
+        self.forget_old();
+    }
+
+    fn drop_snap(&mut self, index: usize) {
+        if let Some(node) = self.nodes.get_mut(index) {
+            node.snap = None;
+        }
+    }
+
+    /// Let the decoder discard history older than every rollback point left.
+    fn forget_old(&mut self) {
+        let window_start = self.nodes.len().saturating_sub(WINDOW + 1);
+        let oldest = self
+            .choices
+            .front()
+            .copied()
+            .map_or(window_start, |index| index.min(window_start));
+        let Some(index) = (oldest..self.nodes.len()).find(|&index| {
+            self.nodes
+                .get(index)
+                .is_some_and(|node| node.snap.is_some())
+        }) else {
+            return;
+        };
+        if let Some(snap) = self.nodes.get(index).and_then(|node| node.snap.as_ref()) {
+            self.dec.forget_before(snap);
+        }
+    }
+
+    /// Take `cand` from the state in `snap`. Returns false if it no longer
+    /// decodes (it always should: the decoder is deterministic).
+    fn take(&mut self, snap: D::Snap, cand: Cand, alts: Option<Vec<Cand>>) -> bool {
+        self.dec.restore(&snap);
+        let proof = match self.feed_at(cand.pos) {
+            Some(Step::More(score) | Step::End { score, .. }) => score.proof,
+            _ => return false,
+        };
+        self.dec.commit();
+        self.push(snap, cand, alts, proof);
+        true
+    }
+
+    fn decide(&mut self, snap: D::Snap, from: u64, exclude: Option<u64>) -> Option<bool> {
+        let mut cands = self.candidates(&snap, from, exclude);
+        if self.stopped {
+            return None;
+        }
+        if cands.is_empty() {
+            return Some(false);
+        }
+        self.found.decisions += 1;
+        let best = pick(&mut cands);
+        if cands
+            .first()
+            .is_some_and(|second| second.cost <= best.cost * AMBIGUOUS_RATIO + 0.05)
+        {
+            self.found.ambiguous += 1;
+        }
+        Some(self.take(snap, best, Some(cands)))
+    }
+
+    /// Reconsider the latest decisions after a dead end.
+    fn backtrack(&mut self) -> Option<bool> {
+        let mut points = 0usize;
+        let mut popped = 0usize;
+        let mut past_choice = false;
+        while let Some(mut node) = self.nodes.pop() {
+            while self
+                .choices
+                .back()
+                .is_some_and(|&index| index >= self.nodes.len())
+            {
+                self.choices.pop_back();
+            }
+            if node.barrier || points >= WINDOW + DEPTH || self.nodes.is_empty() {
+                self.nodes.push(node);
+                return Some(false);
+            }
+            // A kept contiguous cluster is reconsidered only right before
+            // the dead end, and only if it was kept at a marginal cost.
+            let choice = node.alts.is_some() || (node.cost > CONFIDENT && popped < NEAR);
+            popped += 1;
+            // A cluster without a rollback point is undone by an older one;
+            // so is a contiguous cluster before the latest choice, which is
+            // the likelier mistake.
+            let Some(snap) = node.snap.take().filter(|_| choice || !past_choice) else {
+                past_choice |= node.alts.is_some();
+                continue;
+            };
+            past_choice |= node.alts.is_some();
+            points += 1;
+            let from = self.nodes.last()?.pos.saturating_add(self.lim.cluster);
+            let mut alts = match node.alts.take() {
+                Some(alts) => alts,
+                None => {
+                    let cands = self.candidates(&snap, from, Some(node.pos));
+                    if self.stopped {
+                        return None;
+                    }
+                    cands
+                }
+            };
+            alts.retain(|cand| cand.pos != node.pos);
+            if alts.is_empty() {
+                self.dec.restore(&snap);
+                continue;
+            }
+            if self.found.backtracks as usize >= MAX_BACKTRACKS {
+                return Some(false);
+            }
+            self.found.backtracks += 1;
+            let next = pick(&mut alts);
+            return Some(self.take(snap, next, Some(alts)));
+        }
+        Some(false)
+    }
+
+    fn pieces(&self) -> Vec<Fragment> {
+        let mut pieces: Vec<Fragment> = Vec::new();
+        for node in &self.nodes {
+            let len = node.end.map_or(self.lim.cluster, |used| used as u64);
+            match pieces.last_mut() {
+                Some(last) if last.offset + last.len == node.pos => last.len += len,
+                _ => pieces.push(Fragment {
+                    offset: node.pos,
+                    len,
+                }),
+            }
+        }
+        pieces
+    }
+}
+
+/// Take the candidate to try next from `cands` (sorted by cost, not empty):
+/// the nearest of those tied with the cheapest.
+fn pick(cands: &mut Vec<Cand>) -> Cand {
+    let best = cands.first().map_or(f64::INFINITY, |cand| cand.cost);
+    let index = cands
+        .iter()
+        .enumerate()
+        .filter(|(_, cand)| cand.cost <= best + TIE)
+        .min_by_key(|(_, cand)| cand.k)
+        .map_or(0, |(index, _)| index);
+    cands.remove(index)
+}
+
+/// Reassemble the file whose first cluster is at `head`.
+pub(super) fn search<D: ClusterDecoder>(
+    dec: &mut D,
+    reader: &dyn ClusterReader,
+    head: u64,
+    lim: &Limits,
+    stop: &Stop,
+) -> Outcome {
+    let mut run = Run {
+        dec,
+        reader,
+        lim,
+        stop,
+        buf: Vec::new(),
+        found: Found::default(),
+        nodes: Vec::new(),
+        choices: std::collections::VecDeque::new(),
+        stopped: false,
+    };
+    let first = run.dec.snapshot();
+    match run.feed_at(head) {
+        Some(Step::More(_)) => run.dec.commit(),
+        None if run.stopped => return Outcome::Stopped,
+        _ => return Outcome::NotFound,
+    }
+    run.nodes.push(Node {
+        snap: Some(first),
+        pos: head,
+        cost: 0.0,
+        alts: Some(Vec::new()),
+        barrier: true,
+        end: None,
+    });
+    let mut first_refusal: Option<bool> = None;
+    loop {
+        if run.nodes.last().is_some_and(|node| node.end.is_some()) {
+            let mut found = std::mem::take(&mut run.found);
+            found.pieces = run.pieces();
+            found.worst_cost = run
+                .nodes
+                .windows(2)
+                .filter_map(|pair| match pair {
+                    [before, after] if after.pos != before.pos.saturating_add(lim.cluster) => {
+                        Some(after.cost)
+                    }
+                    _ => None,
+                })
+                .fold(0.0, f64::max);
+            found.contiguous_invalid = first_refusal.unwrap_or(false);
+            return Outcome::Found(found);
+        }
+        if run.exhausted() {
+            return Outcome::Stopped;
+        }
+        if run.file_len() >= lim.max_size {
+            return Outcome::NotFound;
+        }
+        let Some(last) = run.nodes.last().map(|node| node.pos) else {
+            return Outcome::NotFound;
+        };
+        let next = last.saturating_add(lim.cluster);
+        let snap = run.dec.snapshot();
+        let step = run.feed_at(next);
+        let keep = match step {
+            Some(Step::More(score)) if score.cost() <= ACCEPT => Some((score, None)),
+            Some(Step::End { used, score }) if score.cost() <= ACCEPT => Some((score, Some(used))),
+            Some(Step::Invalid) => {
+                first_refusal.get_or_insert(true);
+                None
+            }
+            _ => {
+                first_refusal.get_or_insert(false);
+                None
+            }
+        };
+        if let Some((score, end)) = keep {
+            run.dec.commit();
+            let cand = Cand {
+                pos: next,
+                k: 0,
+                cost: score.cost(),
+                end,
+            };
+            run.push(snap, cand, None, score.proof);
+            continue;
+        }
+        if run.stopped {
+            return Outcome::Stopped;
+        }
+        run.dec.restore(&snap);
+        match run.decide(snap, next, None) {
+            None => return Outcome::Stopped,
+            Some(true) => continue,
+            Some(false) => {}
+        }
+        match run.backtrack() {
+            None => return Outcome::Stopped,
+            Some(true) => {}
+            Some(false) if run.stopped => return Outcome::Stopped,
+            Some(false) => return Outcome::NotFound,
+        }
+    }
+}
+
+/// Reads clusters from the image, inside the scanned extents only.
+struct SourceReader<'a> {
+    source: &'a dyn ImageSource,
+    extents: &'a [Extent],
+    cluster: u64,
+}
+
+impl ClusterReader for SourceReader<'_> {
+    fn read(&self, pos: u64, buf: &mut Vec<u8>) -> bool {
+        let end = pos.saturating_add(self.cluster);
+        let inside = self
+            .extents
+            .iter()
+            .any(|e| e.offset <= pos && end <= e.offset.saturating_add(e.len));
+        if !inside {
+            return false;
+        }
+        buf.resize(usize::try_from(self.cluster).unwrap_or(0), 0);
+        read_exact_at(self.source, buf, pos).is_ok()
+    }
+}
+
+/// Bytes held in memory for the decoder of the file at `cand`, and the
+/// decoder's own limit.
+fn decoder_bytes(source: &dyn ImageSource, cand: &Candidate) -> Option<u64> {
+    let mut head = vec![0u8; 64 * 1024];
+    let len = head
+        .len()
+        .min(usize::try_from(source.len().saturating_sub(cand.offset)).ok()?);
+    let head = head.get_mut(..len)?;
+    read_exact_at(source, head, cand.offset).ok()?;
+    match cand.kind {
+        FileType::Jpeg => jpeg::store_bytes(head),
+        FileType::Png => png::store_bytes(head),
+        _ => None,
+    }
+}
+
+/// Inputs of the D-155 stage.
+pub(super) struct ReassemblyCtx<'a> {
+    pub(super) source: &'a dyn ImageSource,
+    pub(super) candidates: &'a [Candidate],
+    pub(super) extents: &'a [Extent],
+    pub(super) volumes: &'a [FsInfo],
+    pub(super) opts: &'a ScanOptions,
+    pub(super) budget: &'a Arc<MemoryBudget>,
+    pub(super) stop: &'a Stop,
+}
+
+/// What became of one head.
+enum Attempt {
+    Joined(Box<CarvedData>),
+    Nothing,
+    Stopped,
+}
+
+/// Run D-155 over the JPEG and PNG heads B-06 did not join.
+pub(super) fn reassemble_images(
+    ctx: &ReassemblyCtx<'_>,
+    kept: &[CarvedData],
+    state: &mut FragmentScanState,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<()> {
+    let opts = ctx.opts;
+    let deadline = Instant::now() + opts.frag_time_limit;
+    let mut stopped = false;
+    let mut joined = 0u64;
+    let mut tried: HashSet<(u64, FileType)> = HashSet::new();
+    for cand in ctx.candidates {
+        if !matches!(cand.kind, FileType::Jpeg | FileType::Png) {
+            continue;
+        }
+        let key = (cand.offset, cand.kind);
+        if state.successful_keys.contains(&key) || !tried.insert(key) {
+            continue;
+        }
+        let Some(fs) = volume_at(ctx.volumes, cand.offset) else {
+            continue;
+        };
+        if !is_cluster_boundary(cand.offset, fs) {
+            continue;
+        }
+        let carve = kept
+            .iter()
+            .find(|f| f.candidate.offset == cand.offset && f.candidate.kind == cand.kind);
+        // A carve that B-06 joined, or a PNG whose chunk CRCs prove it
+        // contiguous, is not reconsidered.
+        if let Some(carve) = carve {
+            if !carve.fragments.is_empty()
+                || carve.repaired
+                || (cand.kind == FileType::Png && carve.validity == Validity::Verified)
+            {
+                continue;
+            }
+        }
+        if ctx.stop.check() || Instant::now() >= deadline {
+            stopped = true;
+            break;
+        }
+        let attempt = match catch_unwind(AssertUnwindSafe(|| {
+            attempt_one(ctx, cand, fs, carve, deadline, warnings)
+        })) {
+            Ok(Ok(attempt)) => attempt,
+            Ok(Err(error)) => {
+                if error.to_string().contains("--max-memory") {
+                    return Err(error);
+                }
+                Attempt::Nothing
+            }
+            Err(payload) => {
+                internal_errors.push(InternalError {
+                    offset: cand.offset,
+                    file_type: cand.kind,
+                    message: panic_message(payload.as_ref()),
+                });
+                Attempt::Nothing
+            }
+        };
+        match attempt {
+            Attempt::Joined(data) => {
+                if state.seen_hashes.insert(data.sha256.clone()) {
+                    state.successful_keys.insert(key);
+                    state.successes.push(*data);
+                    joined += 1;
+                }
+            }
+            Attempt::Nothing => {}
+            Attempt::Stopped => stopped = true,
+        }
+    }
+    if stopped {
+        warnings.push(Warning::new(
+            "IMAGE_REASSEMBLY_LIMIT",
+            "D-155 image reassembly stopped at a work, time or memory limit; some heads were not completed",
+        ));
+    }
+    if opts.verbose && joined > 0 {
+        crate::ui::negative(format_args!("D-155 reassembled {joined} image(s)"));
+    }
+    Ok(())
+}
+
+fn attempt_one(
+    ctx: &ReassemblyCtx<'_>,
+    cand: &Candidate,
+    fs: &FsInfo,
+    carve: Option<&CarvedData>,
+    deadline: Instant,
+    warnings: &mut Vec<Warning>,
+) -> Result<Attempt> {
+    let opts = ctx.opts;
+    let Some(need) = decoder_bytes(ctx.source, cand) else {
+        return Ok(Attempt::Nothing);
+    };
+    let limit = opts.max_validator_memory.min(ctx.budget.limit());
+    if need > limit {
+        warnings.push(Warning::new(
+            "CANDIDATE_SKIPPED_BUDGET",
+            format!(
+                "D-155 head at byte {} needs {} which exceeds the validator memory {}",
+                cand.offset,
+                human_size(need),
+                human_size(limit)
+            ),
+        ));
+        return Ok(Attempt::Nothing);
+    }
+    // The decoder state plus its snapshots and undo log: room for one
+    // cluster that rewrites every block (a progressive refinement scan).
+    let held = need.saturating_mul(3).min(limit);
+    let _guard = match BudgetGuard::reserve_interruptible(
+        ctx.budget,
+        held,
+        "holding a D-155 image decoder",
+        ctx.stop,
+    ) {
+        Ok(guard) => guard,
+        Err(BudgetWaitError::Interrupted) => return Ok(Attempt::Stopped),
+        Err(BudgetWaitError::TooLarge(_)) => return Ok(Attempt::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    let lim = Limits {
+        cluster: fs.cluster_size,
+        max_gap: opts.max_gap,
+        max_size: opts.max_size,
+        max_feeds: opts
+            .max_frag_candidates
+            .saturating_mul(FEEDS_PER_UNIT)
+            .max(1024),
+        max_held: held,
+        deadline,
+    };
+    let reader = SourceReader {
+        source: ctx.source,
+        extents: ctx.extents,
+        cluster: fs.cluster_size,
+    };
+    let outcome = match cand.kind {
+        FileType::Jpeg => {
+            let mut dec = jpeg::JpegDecoder::new(need);
+            search(&mut dec, &reader, cand.offset, &lim, ctx.stop)
+        }
+        _ => {
+            let row = usize::try_from(need).unwrap_or(usize::MAX);
+            let mut dec = png::PngDecoder::new(row);
+            search(&mut dec, &reader, cand.offset, &lim, ctx.stop)
+        }
+    };
+    let found = match outcome {
+        Outcome::Found(found) => found,
+        Outcome::NotFound => return Ok(Attempt::Nothing),
+        Outcome::Stopped => return Ok(Attempt::Stopped),
+    };
+    // One fragment is the contiguous file the carve already has.
+    if found.pieces.len() < 2 {
+        return Ok(Attempt::Nothing);
+    }
+    if cand.kind == FileType::Jpeg && found.worst_cost > EMIT_MAX_JPEG {
+        return Ok(Attempt::Nothing);
+    }
+    // A JPEG carve that decodes is replaced only when the cluster after it
+    // does not decode at all: a poorer score alone does not overrule it.
+    if let Some(carve) = carve {
+        if cand.kind == FileType::Jpeg
+            && carve.validity == Validity::Verified
+            && !found.contiguous_invalid
+        {
+            return Ok(Attempt::Nothing);
+        }
+    }
+    build(ctx, cand, &found)
+}
+
+/// The bytes of `pieces`, read in order into one buffer of `total` bytes.
+fn read_pieces(
+    source: &dyn ImageSource,
+    pieces: &[Fragment],
+    total: u64,
+) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
+        .context("cannot reserve the D-155 image buffer")?;
+    for piece in pieces {
+        let start = bytes.len();
+        bytes.resize(
+            start + usize::try_from(piece.len).context("fragment length")?,
+            0,
+        );
+        let Some(buf) = bytes.get_mut(start..) else {
+            return Ok(None);
+        };
+        read_exact_at(source, buf, piece.offset)
+            .with_context(|| format!("cannot read D-155 fragment at {}", piece.offset))?;
+    }
+    Ok(Some(bytes))
+}
+
+/// The check that says what chose the fragments and what proves them.
+fn join_check(pieces: usize, validity: Validity) -> ValidationCheck {
+    ValidationCheck::new(
+        "boundary_match_join",
+        Some(validity == Validity::Verified),
+        if validity == Validity::Verified {
+            format!("{pieces} fragments chosen by row continuity; every chunk CRC-32 matches")
+        } else {
+            format!(
+                "{pieces} fragments chosen by block-edge continuity; no checksum proves the order"
+            )
+        },
+    )
+}
+
+/// Read, analyse and deep-validate the assembled bytes, and label them.
+fn build(ctx: &ReassemblyCtx<'_>, cand: &Candidate, found: &Found) -> Result<Attempt> {
+    let opts = ctx.opts;
+    let pieces = &found.pieces;
+    let total = pieces
+        .iter()
+        .try_fold(0u64, |sum, piece| sum.checked_add(piece.len))
+        .filter(|&total| total > 0 && total <= opts.max_size);
+    let Some(total) = total else {
+        return Ok(Attempt::Nothing);
+    };
+    let _guard = match BudgetGuard::reserve_interruptible(
+        ctx.budget,
+        total,
+        "allocating a D-155 image buffer",
+        ctx.stop,
+    ) {
+        Ok(guard) => guard,
+        Err(BudgetWaitError::Interrupted) => return Ok(Attempt::Stopped),
+        Err(BudgetWaitError::TooLarge(_)) => return Ok(Attempt::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(bytes) = read_pieces(ctx.source, pieces, total)? else {
+        return Ok(Attempt::Nothing);
+    };
+    let work_limit = effective_max_work(opts);
+    let mut work = WorkCounter::new(work_limit);
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(ctx.budget.limit()));
+    if !work.add(total) {
+        return Ok(Attempt::Nothing);
+    }
+    let meter = work.meter();
+    let need =
+        analyze_with_limits_meter(cand.kind, &bytes, true, opts.pdf_eof, limits, Some(&meter));
+    work.absorb(&meter);
+    let Need::Analyzed(mut analysis) = need else {
+        return Ok(Attempt::Nothing);
+    };
+    if !analysis.complete || analysis.score < opts.min_score || analysis.end != bytes.len() {
+        return Ok(Attempt::Nothing);
+    }
+    let meter = work.meter();
+    let detail = validate_deep_detail_meter(cand.kind, &bytes, &analysis, limits, Some(&meter));
+    work.absorb(&meter);
+    let Ok(detail) = detail else {
+        return Ok(Attempt::Nothing);
+    };
+    let status = analysis.status(false);
+    let decoded = Validity::from_legacy(detail.validation, status);
+    // Nothing that fails the deep decode is written. The deep validator
+    // does not decode progressive JPEG (it stops at `structural`); the D-155
+    // decoder itself decoded every scan of every MCU, so that is accepted.
+    let progressive = cand.kind == FileType::Jpeg
+        && crate::signatures::jpeg::frame_claim(&bytes).is_some_and(|claim| claim.progressive);
+    let accepted =
+        decoded == Validity::Verified || (progressive && decoded == Validity::Structural);
+    if !accepted {
+        return Ok(Attempt::Nothing);
+    }
+    let (method, validity, validation) = match cand.kind {
+        // Every chunk CRC-32 matched: the bytes are proven, whatever chose them.
+        FileType::Png => ("png_boundary_match", Validity::Verified, detail.validation),
+        _ => (
+            "jpeg_boundary_match",
+            Validity::Suspect,
+            Validation::Structure,
+        ),
+    };
+    analysis.notes.push(format!(
+        "D-155 reassembled {} fragments by boundary continuity ({} decisions, {} ambiguous, {} backtracks, costliest jump {:.2})",
+        pieces.len(),
+        found.decisions,
+        found.ambiguous,
+        found.backtracks,
+        found.worst_cost
+    ));
+    let confidence = analysis.score;
+    let super::ValidationDetail {
+        notes: validation_notes,
+        checks: detail_checks,
+        validated_bytes,
+        ..
+    } = detail;
+    let mut validation_checks =
+        base_validity_checks(cand.kind, validation, status, &validation_notes);
+    validation_checks.extend(detail_checks);
+    validation_checks.push(join_check(pieces.len(), validity));
+    let first_cut = pieces
+        .first()
+        .map_or(cand.offset, |piece| piece.offset.saturating_add(piece.len));
+    let second = pieces.get(1).map_or(first_cut, |piece| piece.offset);
+    let cluster = volume_at(ctx.volumes, cand.offset).map_or(1, |fs| fs.cluster_size.max(1));
+    let data = CarvedData {
+        candidate: cand.clone(),
+        tail_trimmed_bytes: 0,
+        payload: PayloadSpec::Join {
+            fragments: pieces.clone(),
+        },
+        output_len: analysis.end as u64,
+        analysis,
+        sha256: sha256_hex(&bytes),
+        sha256_original: None,
+        repaired: false,
+        repair_suffix: Vec::new(),
+        repair_replacement: None,
+        recovered_rows: None,
+        total_rows: None,
+        validation,
+        validity,
+        validation_notes,
+        validated_bytes,
+        validation_checks,
+        fragments: pieces.clone(),
+        checks: Some(found.feeds as u64),
+        confidence: Some(confidence),
+        alternatives: Some(u64::from(found.ambiguous)),
+        join: Some(JoinEvidence {
+            method: method.to_string(),
+            cut: first_cut,
+            tail_start: second,
+            gap_clusters: second.saturating_sub(first_cut) / cluster,
+            unique: found.ambiguous == 0 && validity == Validity::Verified,
+        }),
+        join_alternatives: None,
+    };
+    Ok(Attempt::Joined(Box::new(data)))
+}
+
+/// Hidden fuzz entry point for the D-155 decoders: the input is cut into
+/// 512-byte clusters and searched as one JPEG and one PNG.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub fn fuzz_image_reassembly(data: &[u8]) {
+    struct Mem<'a>(&'a [u8]);
+    impl ClusterReader for Mem<'_> {
+        fn read(&self, pos: u64, buf: &mut Vec<u8>) -> bool {
+            let Ok(start) = usize::try_from(pos) else {
+                return false;
+            };
+            match start
+                .checked_add(512)
+                .and_then(|end| self.0.get(start..end))
+            {
+                Some(bytes) => {
+                    buf.clear();
+                    buf.extend_from_slice(bytes);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+    let data = data.get(..256 * 1024).unwrap_or(data);
+    let lim = Limits {
+        cluster: 512,
+        max_gap: 4,
+        max_size: data.len() as u64,
+        max_feeds: 4096,
+        max_held: 64 * 1024 * 1024,
+        deadline: Instant::now() + std::time::Duration::from_secs(5),
+    };
+    let stop = Stop::new(Instant::now(), std::time::Duration::ZERO, None);
+    let reader = Mem(data);
+    let mut dec = jpeg::JpegDecoder::new(16 * 1024 * 1024);
+    let _ = search(&mut dec, &reader, 0, &lim, &stop);
+    let mut dec = png::PngDecoder::new(1024 * 1024);
+    let _ = search(&mut dec, &reader, 0, &lim, &stop);
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests {
+    /// The fuzz entry runs to the end on the committed seeds, on every
+    /// truncation of them and on byte flips spread over them.
+    #[test]
+    fn d155_fuzz_entry_survives_seeds_truncations_and_flips() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fuzz/corpus/fuzz_image_reassembly");
+        let mut seeds = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let data = std::fs::read(entry.unwrap().path()).unwrap();
+            seeds += 1;
+            for end in (0..=data.len()).step_by(97) {
+                super::fuzz_image_reassembly(&data[..end]);
+            }
+            for (i, at) in (0..data.len()).step_by(53).enumerate() {
+                let mut flipped = data.clone();
+                flipped[at] ^= 1 << (i % 8);
+                super::fuzz_image_reassembly(&flipped);
+            }
+        }
+        assert!(seeds >= 3);
+    }
+}

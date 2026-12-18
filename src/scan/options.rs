@@ -186,6 +186,9 @@ pub struct ScanOptions {
     pub frag_time_limit: Duration,
     /// Most fragments one PNG may be assembled from (2 = B-06 as before).
     pub max_fragments: usize,
+    /// D-155 (experimental): reassemble JPEG and PNG files in any number of
+    /// fragments by boundary continuity; needs `fragment_recovery`.
+    pub image_reassembly: bool,
     /// H-27: opt in to a second pass over one volume's free-space stream.
     pub free_stream: bool,
     /// H-28/H-29: opt in to deleted filesystem metadata recovery.
@@ -240,6 +243,7 @@ impl ScanOptions {
                 .then_some(self.frag_time_limit.as_millis() as u64),
             max_fragments: (self.fragment_recovery && self.max_fragments > DEFAULT_MAX_FRAGMENTS)
                 .then_some(self.max_fragments as u64),
+            image_reassembly: (self.fragment_recovery && self.image_reassembly).then_some(true),
             free_stream: self.free_stream.then_some(true),
             metadata: self.metadata.then_some(true),
             metadata_history: (self.metadata && self.metadata_history.any())
@@ -290,6 +294,7 @@ impl Default for ScanOptions {
             max_frag_candidates: DEFAULT_MAX_FRAG_CANDIDATES,
             frag_time_limit: Duration::from_millis(DEFAULT_FRAG_TIME_LIMIT_MS),
             max_fragments: DEFAULT_MAX_FRAGMENTS,
+            image_reassembly: false,
             free_stream: false,
             metadata: false,
             metadata_history: HistorySources::NONE,

@@ -5701,6 +5701,109 @@ decision, and the consequences.
   - Add only `FileType::Zip` to `header_named()`: its callers would then name
     every Office file `.zip`.
 
+## D-155. Experimental probabilistic reassembly of JPEG and PNG fragments (2026-12-17)
+
+- **Context:** B-06 (D-127, D-131, D-152) joins a split file when the end of
+  the file can be found and a deep check proves the stitch. For JPEG this
+  means two fragments, a footer, and a gap made of filler or short enough to
+  enumerate. Measured on synthetic FAT32 volumes (4 KiB clusters, random
+  filler, see Consequences), B-06 joined a two-piece baseline JPEG only when
+  the gap was at most three clusters, and no progressive JPEG and no JPEG in
+  three or more pieces. A PNG in more pieces is joined only by its chunk CRCs
+  with `--max-fragments`. The owner asked for an experiment in the style of
+  Pal and Memon's sequential hypothesis testing and SmartCarving: choose each
+  next cluster by how well the image continues across the cluster boundary,
+  allow other files' data between the pieces, and keep the result `suspect`
+  unless a checksum proves it.
+- **Decision:**
+  1. A new opt-in flag, `--image-reassembly`, requires `--fragment-recovery`
+     and runs after B-06 over the JPEG and PNG heads B-06 did not join. The
+     default scan, and a scan with `--fragment-recovery` alone, are unchanged.
+     The code is `src/scan/prob_images.rs` with one incremental decoder per
+     type (`prob_images/jpeg.rs`, `prob_images/png.rs`).
+  2. Each decoder takes one cluster at a time, can be snapshotted and
+     restored, and returns a score for the cluster: `Invalid` (the bytes cannot
+     continue this file), `More(score)` or `End`. The JPEG decoder is its own
+     Huffman decoder for baseline and progressive scans (restart markers
+     included). Its score is the mean absolute difference between the pixels
+     on both sides of every block edge that the cluster completed, normalised
+     by a running mean of the same image so that a busy picture is not
+     penalised (for progressive JPEG the statistics are reset at each scan).
+     The PNG decoder inflates the IDAT stream with `miniz_oxide`, checks every
+     completed chunk's CRC-32 (a matching CRC is a proof, score 0), and scores
+     the byte difference between each filtered row and the row above it.
+     The cost of a cluster is `(sum + 2) / (n + 2)`, which pulls a score made
+     of few edges toward neutral; the first cluster of a component is neutral.
+     A cluster of one repeated byte is `Invalid` without decoding, because a
+     zeroed cluster decodes as a flat picture.
+  3. The search keeps the contiguous next cluster when its cost is at most
+     1.2. Otherwise it scores the clusters `k = 0 ..= --max-gap` after the
+     current end, keeps those of cost at most 3.0 and takes the cheapest,
+     preferring the nearest within 0.15 of it. A choice whose runner-up costs
+     less than 1.25 times as much is counted as ambiguous. A dead end
+     (`Invalid` everywhere, or nothing below 3.0) backtracks to the latest
+     choices: each keeps its rollback point for six later choices, contiguous
+     clusters only within the last eight, and at most 64 backtracks per head.
+  4. A JPEG result is written only when it has at least two fragments, its
+     costliest jump to a new fragment is at most 1.2, and its bytes decode in
+     the deep validator (`verified`, or `structural` for a progressive file,
+     which that validator does not decode). It is always `suspect`, because
+     nothing proves the order. A PNG result is written only when the deep
+     validator calls it `verified`, which means every chunk CRC matched; it is
+     then `verified`. A head whose carve already decodes is not tried.
+  5. Rows carry `join.method` `jpeg_boundary_match` or `png_boundary_match`,
+     the fragments, `checks` (clusters fed), `alternatives` (ambiguous
+     choices) and a note: `D-155 reassembled N fragments by boundary
+     continuity (decisions, ambiguous, backtracks, costliest jump)`.
+  6. Budgets: `--frag-time-limit` for the whole pass, `--max-frag-candidates
+     x 64` clusters fed per head, `--max-gap`, `--max-size`, and a memory
+     reservation of three times the decoder's size, capped by
+     `--max-validator-memory` and charged to `--max-memory`. Rollback points
+     are dropped oldest first to stay inside it. Hitting a budget adds the
+     warning `IMAGE_REASSEMBLY_LIMIT`. A panic in a decoder is caught and
+     reported as an internal error for that head.
+  7. `fuzz_image_reassembly` runs both decoders and the search over arbitrary
+     input cut into 512-byte clusters; seeds are split images.
+- **Consequences:**
+  - Measured with the harness in the experiment folder (synthetic FAT32
+    volumes; each image cut into 1, 2, 3, 4 or 6 pieces with 1 to 8 clusters of
+    random bytes, ASCII text or another image's data between them, plus pairs
+    of images interleaved piece by piece). The thresholds were tuned on a
+    development set of 630 cases (50 images, including the 20 of
+    `bench/corpus`) and then measured once on 774 new cases (60 new pictures,
+    other seeds):
+
+    | held-out set | B-06 recall | D-155 recall | D-155 wrong joins |
+    |---|---|---|---|
+    | baseline JPEG | 29/289 | 287/289 | 0/267 |
+    | progressive JPEG | 20/273 | 270/273 | 2/252 |
+    | PNG | 183/260 | 260/260 | 0/240 |
+
+    On the development set: baseline JPEG 212/239 (B-06 24), progressive
+    151/157 (B-06 12), PNG 257/259 (B-06 172), one wrong join. Every wrong
+    join is a progressive JPEG with ASCII text in the gaps and two or more
+    ambiguous choices, labelled `suspect`. No wrong join was `verified`.
+  - The development misses are mostly `bench/corpus` JPEGs whose gaps hold
+    another JPEG's entropy-coded data, which decodes as plausibly as the right
+    cluster; the gate then withholds the result rather than writing a wrong
+    one.
+  - Per scan of these small volumes the median time went from 0.008 s to
+    0.036 s (p95 0.065 s to 0.085 s); peak RSS stayed at about 35 MiB.
+  - Synthetic pictures are smoother than many photographs, so these figures
+    are an upper bound for real evidence until measured on camera images.
+  - Not handled: fragments stored out of order (the search only moves
+    forward), interlaced PNG beyond what CRCs prove, arithmetic-coded and
+    lossless JPEG, and JPEGs whose first fragment is shorter than the headers.
+- **Alternatives considered:**
+  - Label JPEG results `verified` when the stitched file decodes: rejected; a
+    wrong cluster of entropy data usually decodes too.
+  - Greedy search without backtracking: it followed the file's own later
+    cluster past a gap and failed at the end; backtracking over the last six
+    choices recovered most of those cases.
+  - Drop progressive results with two or more ambiguous choices: it removes
+    the three wrong joins seen but also 20 of 250 correct ones on the held-out
+    set. Left to the owner, since the rows are already `suspect`.
+
 ## D-156. Index-guided reassembly of MP4, ZIP-family and SQLite files (`--index-reassembly`, experimental) (2026-12-17)
 
 - **Numbering:** this was D-153 on its experimental branch

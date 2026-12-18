@@ -308,8 +308,8 @@ fn classify_fragment_heads(
 pub(super) struct FragmentScanState {
     started: Instant,
     panicked: HashSet<(u64, FileType)>,
-    successes: Vec<CarvedData>,
-    successful_keys: HashSet<(u64, FileType)>,
+    pub(super) successes: Vec<CarvedData>,
+    pub(super) successful_keys: HashSet<(u64, FileType)>,
     pub(super) seen_hashes: HashSet<String>,
     pub(super) work_units: usize,
     candidate_limit: bool,
@@ -1140,6 +1140,25 @@ pub(super) fn recover_fragments(
     }
 
     budget.release(gap_flags.borrow().bytes);
+    // D-155: the JPEG and PNG heads left over, reassembled by boundary score.
+    if opts.image_reassembly {
+        let reassembly = super::prob_images::ReassemblyCtx {
+            source,
+            candidates,
+            extents,
+            volumes,
+            opts,
+            budget,
+            stop,
+        };
+        super::prob_images::reassemble_images(
+            &reassembly,
+            &kept,
+            &mut state,
+            warnings,
+            internal_errors,
+        )?;
+    }
     append_fragment_warnings(&state, warnings);
     Ok(finalize_fragment_files(kept, state))
 }

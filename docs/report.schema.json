@@ -214,6 +214,7 @@
         "max_frag_candidates": { "type": "integer", "minimum": 1, "description": "B-06 candidate-join bound" },
         "frag_time_limit_ms": { "type": "integer", "minimum": 1, "description": "B-06 wall-clock budget in milliseconds" },
         "max_fragments": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Most fragments of one PNG chain (D-131; omitted unless above 2)" },
+        "image_reassembly": { "type": "boolean", "description": "D-155 experimental JPEG/PNG reassembly by boundary continuity was enabled (omitted otherwise)" },
         "free_stream": { "type": "boolean", "description": "H-27 free-space stream pass was enabled (omitted otherwise)" },
         "metadata": { "type": "boolean", "description": "H-28/H-29 deleted-metadata pass was enabled (omitted otherwise)" }
       }
@@ -316,7 +317,7 @@
       "required": ["method", "cut", "tail_start", "gap_clusters", "unique"],
       "additionalProperties": false,
       "properties": {
-        "method": { "enum": ["png_chunk_crc", "sqlite_page_walk", "mp4_nal_walk", "index_mp4_sample_table", "index_zip_central_directory", "index_sqlite_btree"], "description": "What proved the stitch: PNG chunk CRCs (H-30), the SQLite page walk or the MP4 NAL walk (D-152), or the index that placed every piece (D-156)" },
+        "method": { "enum": ["png_chunk_crc", "sqlite_page_walk", "mp4_nal_walk", "jpeg_boundary_match", "png_boundary_match", "index_mp4_sample_table", "index_zip_central_directory", "index_sqlite_btree"], "description": "What proved or chose the stitch: PNG chunk CRCs (H-30), the SQLite page walk or the MP4 NAL walk (D-152); jpeg_boundary_match and png_boundary_match are D-155 reassemblies chosen by boundary continuity (a JPEG one is always suspect); the index_* methods name the index that placed every piece (D-156)" },
         "cut": { "type": "integer", "minimum": 0 },
         "tail_start": { "type": "integer", "minimum": 0 },
         "gap_clusters": { "type": "integer", "minimum": 1 },

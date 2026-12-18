@@ -79,6 +79,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         time_budget: std::time::Duration::from_secs(lazare::scan::DEFAULT_TIME_BUDGET_SECS),
         max_regions: lazare::scan::DEFAULT_MAX_REGIONS,
         fragment_recovery: false,
+        image_reassembly: false,
         max_gap: lazare::scan::DEFAULT_MAX_GAP_CLUSTERS,
         max_frag_candidates: lazare::scan::DEFAULT_MAX_FRAG_CANDIDATES,
         frag_time_limit: std::time::Duration::from_millis(lazare::scan::DEFAULT_FRAG_TIME_LIMIT_MS),

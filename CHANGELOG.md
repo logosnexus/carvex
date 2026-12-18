@@ -29,6 +29,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `join.method` gains `index_mp4_sample_table`, `index_zip_central_directory`
   and `index_sqlite_btree`; `options.index_reassembly` is new. Off by default:
   a scan without the flag is unchanged.
+- **`--image-reassembly`** (experimental, D-155, needs `--fragment-recovery`)
+  reassembles JPEG and PNG files whose fragments are separated by other data,
+  choosing each next cluster by how well the picture continues across the
+  boundary and backtracking from dead ends. JPEG results are always `suspect`;
+  PNG results are written only when every chunk CRC matches. On synthetic
+  volumes it recovered 99 % of the JPEG and all PNG cases of a held-out set,
+  against about 9 % and 70 % for B-06 alone; 3 of the 1,330 joins made on the
+  development and held-out sets were wrong, all `suspect`. `join.method`
+  gains `jpeg_boundary_match` and `png_boundary_match`.
 - **`--fragment-recovery` joins every supported type** (D-152): DOCX, XLSX,
   PPTX, ZIP, RAR, SQLite and MP4 now join JPEG, PNG and PDF. The ZIP family and
   RAR end at their end record and are `verified` by the CRC-32 of every entry;

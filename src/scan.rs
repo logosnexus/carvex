@@ -87,6 +87,7 @@ mod options;
 mod output;
 mod plan;
 mod png_chain;
+mod prob_images;
 mod reassemble;
 mod repair;
 mod summary;
@@ -107,6 +108,8 @@ pub use model::*;
 pub use options::*;
 pub use output::*;
 pub use plan::*;
+#[cfg(any(test, feature = "fuzzing"))]
+pub use prob_images::fuzz_image_reassembly;
 #[cfg(any(test, feature = "fuzzing"))]
 pub use reassemble::fuzz_index_reassembly;
 use repair::*;
