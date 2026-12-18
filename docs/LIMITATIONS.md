@@ -10,7 +10,11 @@ behind it where one exists.
 - **Filesystems.** Only FAT12, FAT16, FAT32, exFAT and NTFS allocation
   metadata is read. ext4, APFS, HFS+, XFS, Btrfs and other filesystems are not
   parsed: such a volume (or one Lazare cannot parse) is scanned raw with the
-  warning `FS_DETECTION_FAILED`, which includes live files.
+  warning `FS_DETECTION_FAILED`, which includes live files. An unpartitioned
+  volume is recognised as foreign only by its signature (ext2/3/4, XFS,
+  Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS or BitLocker); anything else with no
+  partition table is treated as raw data and gets the note
+  `NO_FILESYSTEM_FOUND`.
 - **Tested writers.** The FAT12/16 and exFAT readers were verified against
   `mkfs.fat`, `fsck.exfat`, `dump.exfat` and Lazare's own fixture writers, and
   NTFS against ntfs-3g volumes; volumes written by other implementations have
@@ -20,11 +24,13 @@ behind it where one exists.
   is no decryption, and no claim is made that every encrypted variant is
   detected before parsing. The dynamic VHD reader ignores the per-sector
   presence bitmap unless `--vhd-sector-bitmap honour` is given.
-- **Container fixtures.** The E01, VHD and VMDK readers were verified with
-  generated images, not with `ewfacquire` or `ewfexport` output.
+- **Container fixtures.** The E01 reader was checked against `ewfacquire`
+  output (one segment and a seven-segment set); both read back with the same
+  SHA-256 as the source. The VHD and VMDK readers were verified with generated
+  images only, not with `qemu-img` or hypervisor output.
 - **E01 output.** `lazare image` writes one segment file, without the SHA-1
-  `digest` section, EWF2 or passwords. Its E01 files have not yet been opened
-  in EnCase, FTK Imager or libewf.
+  `digest` section, EWF2 or passwords. libewf's `ewfverify` accepts these files
+  and matches their MD5. They have not been opened in EnCase or FTK Imager.
 - **Imaging failing disks.** `lazare image` is a single pass with sector
   retries, not a data-recovery imager. Use a dedicated tool such as GNU
   ddrescue for a failing drive.
@@ -162,6 +168,12 @@ behind it where one exists.
 - **Windows.** The Windows binary is built and tested in CI, and raw devices
   were tested against a simulated device; device paths and console behaviour
   on real Windows hardware have not been validated by the authors.
+- **Same-device check.** The refusal to write outputs onto the source device
+  follows partitions and stacked volumes on Linux and volume extents on
+  Windows. On macOS and other Unix systems it recognises only an output on the
+  very device named as the source, not on a partition of a whole-disk source.
+  On Windows a volume mounted in a folder rather than at a drive letter is not
+  recognised. When the layout cannot be worked out the run is not refused.
 - **macOS and Windows signing.** Release binaries are not code-signed or
   notarized. macOS may need `xattr -d com.apple.quarantine lazare` after a
   browser download, and Windows SmartScreen may warn.

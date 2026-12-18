@@ -1,6 +1,6 @@
 # Fuzz smoke on every push and PR, longer nightly runs (D-147).
 #
-# Split out of ci.yml so the 18-target matrix no longer reruns the whole CI on
+# Split out of ci.yml so the target matrix no longer reruns the whole CI on
 # the nightly schedule.  The checked-in seeds in fuzz/corpus/ stay read-only;
 # inputs that libFuzzer finds are kept in fuzz/corpus-cache/ and carried
 # between nightly runs with actions/cache.
@@ -42,8 +42,9 @@ jobs:
         target:
           [jpeg, png, pdf, fat32_boot, ntfs_boot, ntfs_mft, partition_table,
            fuzz_e01, fuzz_vhd, fuzz_vmdk, fuzz_split_names, fuzz_open_image,
-           fuzz_fragment_join, free_stream, fat32_dir, ntfs_deleted_mft, ntfs_history,
-           office_sqlite, archives_media, index_reassembly, fuzz_image_reassembly]
+           fuzz_fragment_join, free_stream, fat32_dir, exfat_dir, ntfs_deleted_mft, ntfs_history,
+           office_sqlite, archives_media, index_reassembly, fuzz_image_reassembly,
+           thumbnail, session_file, config_file]
     env:
       FUZZ_SECONDS: >-
         ${{ github.event_name == 'workflow_dispatch' && inputs.seconds

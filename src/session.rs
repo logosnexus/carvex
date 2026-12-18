@@ -279,7 +279,20 @@ pub fn load(
         "session '{}' is {size} bytes; the limit is {MAX_SESSION_BYTES}",
         path.display()
     );
-    let session: Session = serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES)))
+    load_from_reader(BufReader::new(file), path, source, image_len, current)
+}
+
+/// [`load`] for a session already open as `reader`; `path` only names it in
+/// messages. At most the session size limit is read. The `session_file` fuzz
+/// target enters here.
+pub fn load_from_reader(
+    reader: impl Read,
+    path: &Path,
+    source: &dyn ImageSource,
+    image_len: u64,
+    current: &Discovery,
+) -> Result<Loaded> {
+    let session: Session = serde_json::from_reader(reader.take(MAX_SESSION_BYTES))
         .with_context(|| format!("'{}' is not a Lazare session", path.display()))?;
     let refuse = |reason: String| -> anyhow::Error {
         anyhow::anyhow!("cannot resume from '{}': {reason}", path.display())

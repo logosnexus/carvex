@@ -115,3 +115,53 @@ impl Drop for ResetOpenPanic {
         set_test_panic_in_open(false);
     }
 }
+
+/// D-163: a panic while decoding a preview leaves that file without a
+/// preview; the HTML report is still written with every file listed.
+#[test]
+fn d163_preview_panic_does_not_stop_the_html_report() {
+    let mut image = vec![0u8; 4096];
+    for payload in [JPEG_1X1.to_vec(), common::png_1x1()] {
+        image.extend_from_slice(&payload);
+        image.resize(image.len().div_ceil(4096) * 4096 + 4096, 0);
+    }
+    let mut opts = scan_options(vec![FileType::Jpeg, FileType::Png], ScanMode::Raw);
+    opts.min_size = 1;
+    let source = MemSource::new(image.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let regions = Arc::new(Mutex::new(Vec::new()));
+    let input = ScanInput {
+        source: &source,
+        image: "card.img",
+        image_identity: None,
+        image_len: image.len() as u64,
+        volumes: &[],
+        extra_extents: &[],
+        out_dir: dir.path(),
+        unreadable_regions: &regions,
+        skip_unreadable: false,
+        interrupt: None,
+    };
+    let report = run_scan(&input, &opts, &ScanContext::default()).unwrap();
+    assert_eq!(report.files.len(), 2);
+    let page = dir.path().join("report.html");
+    let options = lazare::html::HtmlOptions::default();
+
+    lazare::html::set_test_panic_in_thumbnail(true);
+    let reset = ResetThumbnailPanic;
+    let summary = lazare::html::write_html_report(&report, &page, &options).unwrap();
+    assert_eq!((summary.cards, summary.thumbnails), (2, 0));
+    assert!(std::fs::read_to_string(&page).unwrap().contains("</html>"));
+    drop(reset);
+
+    let summary = lazare::html::write_html_report(&report, &page, &options).unwrap();
+    assert_eq!((summary.cards, summary.thumbnails), (2, 2));
+}
+
+struct ResetThumbnailPanic;
+
+impl Drop for ResetThumbnailPanic {
+    fn drop(&mut self) {
+        lazare::html::set_test_panic_in_thumbnail(false);
+    }
+}

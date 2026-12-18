@@ -1,0 +1,157 @@
+# Lazare configuration
+#
+#   lazare --config lazare.toml scan disk.img -o recovered
+#   lazare --config lazare.toml info disk.img
+#   lazare --config lazare.toml image /dev/sdb -o evidence.E01
+#
+# Every option is listed below with its default. Remove the leading "# " to set it.
+# - A key is the option's long name without "--"; `lazare <command> --help` has the same names.
+# - An option typed on the command line replaces the value here (a list as a whole).
+# - Sizes: 512, 64K, 16M, 4G, 1T.  Durations: 250ms, 30s, 15m, 2h (a bare number is seconds).
+# - Switches: true or false.  Lists: ["a", "b"].  Relative paths start in the working directory.
+# - A key may also sit directly under [scan], [info] or [image]; set each option once.
+# - Mistakes (unknown key, wrong section, bad value) stop Lazare before it reads the image.
+
+# Every command
+# color = "auto"                      # auto | always | never (NO_COLOR is honoured)
+# no-banner = false                   # hide the logo, tagline and disclaimer
+# debug = false                       # full error chains; implies verbose = 2
+
+# ─── lazare scan IMAGE ─────────────────────────────────────────────────────────
+
+[scan.input]                          # how the image is read
+# input-format = "auto"               # auto | raw | split | e01 | vhd | vmdk | stdin
+# on-read-error = "zero-fill"         # zero-fill | abort | skip (skip candidates that need bad bytes)
+# hash-image = false                  # SHA-256 of the whole image (reads it all once more)
+# vhd-sector-bitmap = "ignore"        # ignore | honour (zeroes where a dynamic VHD bitmap is clear)
+# allow-external-extents = false      # VMDK extents outside the descriptor's folder (unsafe)
+# max-stdin-bytes = "0"               # stdin spool limit, 0 = unlimited
+# spool-dir = "/var/tmp"              # stdin spool folder; unset = system temp folder
+
+[scan.volumes]                        # which volumes and which space in them
+# mode = "auto"                       # auto | unallocated | allocated | raw
+# partition = "all"                   # all | largest | 1, 2, ...
+# offset = "1M"                       # one volume at this byte offset instead of partitions; unset
+# no-fs = false                       # no filesystem detection: the image is raw bytes
+# no-gaps = false                     # skip gaps between partitions and unsupported volumes
+
+[scan.find]                           # what is looked for
+# types = ["jpeg", "png", "pdf", "docx", "xlsx", "sqlite", "pptx", "mp4", "zip", "rar"]
+# align = "none"                      # none | auto | cluster | sector (where a header may start)
+# max-size = "64M"                    # bytes read after a header before giving up
+# pdf-eof = "smart"                   # smart | first | last (which %%EOF ends a PDF)
+# save-session = "case.session"       # save what discovery found; unset
+# resume = "case.session"             # reuse a saved discovery instead of searching; unset
+
+[scan.keep]                           # what is written
+# validate = "structure"              # structure | decode (also decode the content)
+# min-size = "256"                    # smallest file written
+# min-score = 50                      # lowest validation score written, 0 to 100
+# max-truncated-size = "16M"          # largest truncated file written without repair, 0 = any
+# complete-only = false               # only files whose footer was found
+# verified-only = false               # only files whose content was verified
+# repair = false                      # rebuild truncated PDF, ZIP family, JPEG and PNG when provable
+# no-repair-rescore = false           # score a repaired file on the carved bytes
+# dedupe-hashes = false               # drop later files with the same SHA-256
+# keep-nested = false                 # keep images and PDFs found inside a carved container
+
+[scan.recovery]                       # extra methods, all off by default
+# recover = ["metadata", "fragments"] # metadata | ntfs-history | fragments | images | index | free-stream
+#   metadata      deleted entries of FAT, exFAT and NTFS, with names and times
+#   ntfs-history  also old MFT records from $LogFile, $UsnJrnl and shadow copies (adds metadata)
+#   fragments     joins a file split around a small gap
+#   images        JPEG and PNG reassembled across larger gaps (adds fragments; experimental)
+#   index         MP4, ZIP family and SQLite rebuilt from their own index (experimental)
+#   free-stream   one stream over all free clusters of a volume (needs one volume)
+# history-sources = ["all"]           # logfile | usn | vss | all        (with ntfs-history)
+# fragment-max-gap = 16               # largest gap between two pieces, in clusters (with fragments)
+# fragment-max-candidates = 1024      # most joins tried                    (with fragments)
+# fragment-time-limit = "5s"          # time for all joins, 1ms to 10m      (with fragments)
+# fragment-max-pieces = 2             # pieces joined into one PNG, 2 to 8; above 2 needs decode
+
+[scan.output]                         # the carved files
+# output = "recovered"                # same as -o; must be empty unless force
+# force = false                       # allow a folder that is not empty
+# manifest = false                    # write SHA256SUMS
+# sync = "batch"                      # batch | each | none (when files are flushed to disk)
+# max-output = "4G"                   # most bytes written, 0 = unlimited
+# json = false                        # one JSON line per finding on stdout
+
+[scan.reports]                        # report files and case details
+# json-report = "report.json"         # unset = no JSON report
+# csv-report = "report.csv"           # unset = no CSV report
+# html-report = "report.html"         # unset = no HTML review page
+# report-schema = 2                   # 2 | 1 (older JSON shape)
+# report-max-regions = 4096           # region rows before similar ones are summarised, 0 = all
+# case-number = "2026-0042"           # unset
+# examiner = "J. Doe"                 # unset
+
+[scan.limits]                         # time, memory and work
+# time-budget = "0"                   # stop and write a partial report after this long, 0 = none
+# max-memory = "1G"                   # carve, join and write buffers
+# max-candidates = 1000000            # header candidates evaluated
+# max-work-per-candidate = "256M"     # bytes analysed for one candidate, 0 = unlimited
+# max-validator-memory = "256M"       # memory of one decode validator
+# max-container-sections = 1048576    # sections in one E01/VMDK segment, 0 = unlimited
+# threads = 0                         # worker threads, 0 = one per CPU
+# chunk-size = "4M"                   # bytes read per chunk
+
+[scan.display]                        # what is printed (never what is carved)
+# quiet = false                       # only findings, warnings and errors
+# verbose = 0                         # 1 = rejected candidates, 2 = also offsets and matches
+# log-file = "run.log"                # append a plain copy of the run; unset
+
+# ─── lazare info IMAGE ─────────────────────────────────────────────────────────
+
+[info.input]
+# input-format = "auto"               # as in [scan.input]
+# on-read-error = "zero-fill"         # zero-fill | abort | skip
+# vhd-sector-bitmap = "ignore"        # ignore | honour
+# allow-external-extents = false
+# max-stdin-bytes = "0"
+# spool-dir = "/var/tmp"
+
+[info.volumes]
+# partition = "all"                   # all | largest | 1, 2, ...
+# offset = "1M"                       # one volume at this byte offset; unset
+
+[info.output]
+# json = false                        # JSON on stdout
+
+[info.limits]
+# max-memory = "1G"                   # container metadata memory
+# max-container-sections = 1048576
+
+# ─── lazare image SOURCE ───────────────────────────────────────────────────────
+
+[image.input]
+# input-format = "auto"               # as in [scan.input]
+# on-read-error = "zero-fill"         # zero-fill | abort
+# retries = 2                         # extra reads of a failing sector (not for E01 sources)
+# vhd-sector-bitmap = "ignore"
+# allow-external-extents = false
+# max-stdin-bytes = "0"
+# spool-dir = "/var/tmp"
+
+[image.output]
+# output = "evidence.E01"             # same as -o; never replaced unless force
+# output-format = "auto"              # auto | raw | e01 (auto: e01 for a name ending in .E01)
+# force = false                       # replace an existing image or map
+# sparse = false                      # leave holes for all-zero blocks
+# json = false                        # print the map as JSON on stdout
+
+[image.reports]
+# map = "evidence.map.json"           # SHA-256 and unreadable ranges; unset
+
+[image.e01]                           # stored in the E01 header
+# compression = "fast"                # none | fast | best
+# case-number = "2026-0042"
+# evidence-number = "1"
+# description = "Laptop disk"
+# examiner = "J. Doe"
+# notes = "Seized 2026-12-18"
+
+[image.limits]
+# max-memory = "1G"
+# max-container-sections = 1048576
+# chunk-size = "1M"                   # bytes read per request, 4K to 256M

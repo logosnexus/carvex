@@ -72,6 +72,7 @@
 [scan.output]                         # the carved files
 # output = "recovered"                # same as -o; must be empty unless force
 # force = false                       # allow a folder that is not empty
+# allow-same-device = false           # allow output on the device being recovered
 # manifest = false                    # write SHA256SUMS
 # sync = "batch"                      # batch | each | none (when files are flushed to disk)
 # max-output = "4G"                   # most bytes written, 0 = unlimited
@@ -116,11 +117,17 @@
 # offset = "1M"                       # one volume at this byte offset; unset
 
 [info.output]
+# allow-same-device = false           # allow the log file on the device described
 # json = false                        # JSON on stdout
 
 [info.limits]
 # max-memory = "1G"                   # container metadata memory
 # max-container-sections = 1048576
+
+[info.display]
+# quiet = false                       # only results, warnings and errors
+# verbose = 0
+# log-file = "info.log"               # append a plain copy of the run; unset
 
 # ─── lazare image SOURCE ───────────────────────────────────────────────────────
 
@@ -137,6 +144,7 @@
 # output = "evidence.E01"             # same as -o; never replaced unless force
 # output-format = "auto"              # auto | raw | e01 (auto: e01 for a name ending in .E01)
 # force = false                       # replace an existing image or map
+# allow-same-device = false           # allow output on the device being imaged
 # sparse = false                      # leave holes for all-zero blocks
 # json = false                        # print the map as JSON on stdout
 
@@ -155,3 +163,8 @@
 # max-memory = "1G"
 # max-container-sections = 1048576
 # chunk-size = "1M"                   # bytes read per request, 4K to 256M
+
+[image.display]
+# quiet = false                       # only results, warnings and errors
+# verbose = 0
+# log-file = "image.log"              # append a plain copy of the run; unset

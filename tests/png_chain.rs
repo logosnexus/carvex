@@ -182,7 +182,7 @@ fn three_and_four_fragment_pngs_are_assembled_exactly_only_when_asked() {
         let report = scan(image, |o| o.max_fragments = pieces);
         let found = exact(&report, &file)
             .unwrap_or_else(|| panic!("{pieces} fragments not assembled: {:#?}", report.files));
-        assert_eq!(found.source, "bgc");
+        assert_eq!(found.source, "joined");
         assert_eq!(found.validity, Validity::Verified);
         assert_eq!(found.fragments.len(), pieces);
         let join = found.join.as_ref().expect("join evidence");
@@ -200,7 +200,7 @@ fn three_and_four_fragment_pngs_are_assembled_exactly_only_when_asked() {
         }
         assert_eq!(found.fragments[0].offset, found.offset);
         // Exactly one such record, and nothing else claims to be a stitch.
-        let stitched = report.files.iter().filter(|f| f.source == "bgc").count();
+        let stitched = report.files.iter().filter(|f| f.source == "joined").count();
         assert_eq!(stitched, 1, "{:#?}", report.files);
     }
 }
@@ -381,7 +381,7 @@ mod robustness {
             image[at..at + noise.len()].copy_from_slice(&noise);
             let report = scan(image, |o| o.max_fragments = 4);
             for f in report.files.iter().filter(|f| f.fragments.len() >= 3) {
-                prop_assert_eq!(f.source.as_str(), "bgc");
+                prop_assert_eq!(f.source.as_str(), "joined");
                 let total: u64 = f.fragments.iter().map(|p| p.len).sum();
                 prop_assert_eq!(total, f.size);
             }

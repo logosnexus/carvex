@@ -4921,3 +4921,115 @@ Tests: cargo test --all-features --locked (all pass, 4 new d160_* tests that
         --all-features --locked -D warnings, cargo fmt --check.
 Decision: D-160.
 ```
+
+### Refuse outputs on the device being recovered — D-161 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: outputs could be written onto the
+        device being recovered.
+Change: src/device_guard.rs (new), cli::run calls it before ui::init;
+        --allow-same-device on scan and image; lazare-winio gains
+        device_number and volume_extents; USAGE and LIMITATIONS updated.
+Tests: device_guard unit tests (4 new), loop-device check by hand,
+        cargo check --target x86_64-pc-windows-msvc.
+Decision: D-161.
+```
+
+### Name the joined-file source and clean the technical report — D-162 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: internal names left in the report
+        value `source: bgc` and in docs/REPORT.md.
+Change: scan::file_source constants; joined replaces bgc; schema enum;
+        REPORT.md rewritten without record numbers; REPORTS.md, USAGE.md and
+        scripts/review_repro.py updated.
+Tests: affected integration tests and no_internal_codes pass.
+Decision: D-162.
+```
+
+### Contain panics in HTML preview decoding — D-163 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: a panic in a preview decoder
+        aborted the HTML report.
+Change: src/html.rs contained() around thumbnail and EXIF steps; test hook.
+Tests: panic_containment (1 new).
+Decision: D-163.
+```
+
+### Show stage summaries as notes, not warnings — D-164 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: stage summaries were shown as
+        warnings.
+Change: Warning.severity, scan::INFO_CODES, note[CODE] on the terminal,
+        note style in HTML, schema and REPORTS/USAGE text.
+Tests: metadata (1 new).
+Decision: D-164.
+```
+
+### Fuzz the remaining untrusted parsers — D-165 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Added fuzz targets exfat_dir, thumbnail, session_file, config_file with seeds,
+in fuzz/Cargo.toml, .github/workflows/fuzz.yml and scripts/fuzz.sh.
+session::load_from_reader and config::load_text split out; cli::config_fuzz
+behind the fuzzing feature. Crate-wide deny of indexing_slicing, unwrap_used,
+expect_used in src/lib.rs. fuzz/Cargo.lock refreshed (cargo check --locked
+--bins passes). Each new target run 60 s locally.
+```
+
+### State what the E01 interop checks cover — D-166 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+docs/LIMITATIONS.md Container fixtures / E01 output updated.
+Checked: ewfacquire (-S 1.5GiB and -S 8MiB, 7 segments) -> lazare SHA-256
+38aea2b8... == source; lazare image -> ewfverify SUCCESS, MD5 match.
+VHD/VMDK still generated fixtures only (qemu-img not installed).
+```
+
+### Count free-stream bytes once — D-167 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/cli.rs add_free_stream_stats no longer adds stream bytes_scanned.
+Test tests/free_stream.rs d167_free_stream_does_not_count_image_bytes_twice
+(same bytes_scanned with and without --recover free-stream, <= image_size).
+```
+
+### A whole-image scan of an image with no filesystem is complete — D-168 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/fs.rs: NoFilesystem error, FOREIGN_SIGNATURES + foreign_filesystem();
+src/cli.rs detect_all_selection maps NoFilesystem to NO_FILESYSTEM_FOUND;
+INFO_CODES gains it. Tests: fs d168 unit test; cli_contract
+auto_mode_without_a_filesystem_scans_raw_and_exits_zero and
+auto_mode_on_an_unsupported_filesystem_exits_three; evidence_formats stdin and
+ui_output quiet test updated. Docs: USAGE exit codes, REPORTS, LIMITATIONS,
+report.schema.json.
+```
+
+### One display contract for every command, and 0 limits warned — D-169 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/cli/args.rs RunDisplay, InfoArgs.allow_same_device + display;
+src/cli/image_cmd.rs display + written_files/source; src/cli.rs ui_config for
+info/image, refuse_log_file_over_inputs, device guard for info/image log,
+zero_meaning_default warning. Example config gains [info.display] and
+[image.display]. Tests: ui_output d169_info_and_image_write_a_log_file,
+d169_log_file_over_the_source_or_output_is_refused,
+d169_zero_meaning_default_is_deprecated.
+```
+
+### Name a directory given as the image — D-170 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/image.rs open_guarded checks is_dir before opening. Test
+tests/ui_output.rs d170_a_directory_input_is_named_in_the_error (info, scan).
+```
+
+### Fail the gate on unmaintained dependencies — D-171 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+deny.toml unmaintained = "all"; docs/DEPENDENCIES.md policy text and a
+jpeg-decoder note. RustSec db scan of Cargo.lock: 0 unmaintained hits.
+```

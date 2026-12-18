@@ -127,7 +127,11 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
         // H-29: A always needs stitching. For PDF, B's contiguous carve also
         // contains A's trailer, so its multiple-EOF signal forces a B-06 join
         // even though the legacy deep validator accepts that splice.
-        let stitched: Vec<_> = report.files.iter().filter(|f| f.source == "bgc").collect();
+        let stitched: Vec<_> = report
+            .files
+            .iter()
+            .filter(|f| f.source == lazare::scan::file_source::JOINED)
+            .collect();
         let expected_stitched = if kind == FileType::Pdf { 2 } else { 1 };
         assert_eq!(
             stitched.len(),
@@ -197,7 +201,8 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
             report
                 .files
                 .iter()
-                .all(|f| f.validation != Validation::Decoded || f.source == "bgc"),
+                .all(|f| f.validation != Validation::Decoded
+                    || f.source == lazare::scan::file_source::JOINED),
             "{name}: only stitched files may claim decode validation"
         );
     }
@@ -454,7 +459,7 @@ fn h30_png_crc_join_recovers_random_and_other_png_gaps() {
             let joined = report
                 .files
                 .iter()
-                .find(|f| f.source == "bgc")
+                .find(|f| f.source == lazare::scan::file_source::JOINED)
                 .unwrap_or_else(|| panic!("{name}/{kind}: no B-06 join: {:#?}", report.files));
             assert_eq!(joined.sha256, lazare::util::sha256_hex(&data));
             assert_eq!(joined.validity, Validity::Verified);
@@ -478,7 +483,10 @@ fn h30_controls_leave_intact_and_missing_pngs_unchanged() {
     intact[first..first + data.len()].copy_from_slice(&data);
     let (_dir, report) = run_bgc(intact, &h30_opts());
     assert!(
-        report.files.iter().all(|f| f.source != "bgc"),
+        report
+            .files
+            .iter()
+            .all(|f| f.source != lazare::scan::file_source::JOINED),
         "intact PNG must not be joined"
     );
 
@@ -490,7 +498,8 @@ fn h30_controls_leave_intact_and_missing_pngs_unchanged() {
         report
             .files
             .iter()
-            .all(|f| f.source != "bgc" || f.validity != Validity::Verified),
+            .all(|f| f.source != lazare::scan::file_source::JOINED
+                || f.validity != Validity::Verified),
         "a missing tail must never be verified"
     );
     assert!(data.len() > 9 * CLUSTER);
@@ -506,7 +515,7 @@ fn h30_live_island_is_not_read_in_unallocated_mode() {
         report
             .files
             .iter()
-            .all(|f| f.source != "bgc" || f.allocated != Some(true)),
+            .all(|f| f.source != lazare::scan::file_source::JOINED || f.allocated != Some(true)),
         "unallocated mode must not join an allocated island"
     );
 }
@@ -526,7 +535,7 @@ fn h30_ambiguous_png_crc_joins_are_suspect() {
     let joined = report
         .files
         .iter()
-        .find(|f| f.source == "bgc")
+        .find(|f| f.source == lazare::scan::file_source::JOINED)
         .expect("a splice must still be reported");
     assert!(
         joined.join_alternatives.is_some() || joined.validity == Validity::Suspect,

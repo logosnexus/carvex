@@ -4,8 +4,8 @@
 //! sized with `File::metadata` (it fails with "Incorrect function"), and it
 //! only accepts reads whose offset and length are multiples of its logical
 //! sector size.  Both facts come from `DeviceIoControl`, which is an `unsafe`
-//! FFI call.  The lazare crate forbids `unsafe`, so the three device queries
-//! live here, behind two small `unsafe` calls, each with its safety argument
+//! FFI call.  The lazare crate forbids `unsafe`, so the device queries
+//! live here, behind small `unsafe` calls, each with its safety argument
 //! written next to it.
 //!
 //! On other platforms this crate is empty.
@@ -23,9 +23,20 @@ pub struct DeviceGeometry {
     pub logical_sector: Option<u32>,
 }
 
+/// One piece of a volume on a physical disk (`DISK_EXTENT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskExtent {
+    /// The disk number, as in `\\.\PhysicalDrive<N>`.
+    pub disk: u32,
+    /// Byte offset of the piece on that disk.
+    pub start: u64,
+    /// Length of the piece in bytes.
+    pub length: u64,
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::DeviceGeometry;
+    use super::{DeviceGeometry, DiskExtent};
     use std::ffi::c_void;
     use std::fs::File;
     use std::io;
@@ -33,9 +44,28 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::ptr;
     use windows_sys::Win32::System::Ioctl::{
-        DISK_GEOMETRY, DISK_GEOMETRY_EX, FSCTL_ALLOW_EXTENDED_DASD_IO, GET_LENGTH_INFORMATION,
-        IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_DISK_GET_LENGTH_INFO,
+        DISK_EXTENT, DISK_GEOMETRY, DISK_GEOMETRY_EX, FSCTL_ALLOW_EXTENDED_DASD_IO,
+        GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_DISK_GET_LENGTH_INFO,
+        IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
     };
+
+    /// `CTL_CODE(IOCTL_VOLUME_BASE, 0, METHOD_BUFFERED, FILE_ANY_ACCESS)`; the
+    /// constant lives in another windows-sys feature, so it is spelled here.
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+
+    /// Most extents read for one volume.  A spanned or striped volume with
+    /// more pieces makes the call fail with `ERROR_MORE_DATA`, which the
+    /// caller treats as "unknown", never as "no overlap".
+    const MAX_EXTENTS: usize = 16;
+
+    /// `VOLUME_DISK_EXTENTS` with room for [`MAX_EXTENTS`] entries instead
+    /// of the declared one.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct VolumeExtents {
+        count: u32,
+        extents: [DISK_EXTENT; MAX_EXTENTS],
+    }
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
     /// Issue one synchronous `DeviceIoControl` whose output is a plain `T`.
@@ -103,6 +133,50 @@ mod imp {
         })
     }
 
+    pub fn device_number(file: &File) -> io::Result<u32> {
+        let (number, returned) =
+            ioctl_out::<STORAGE_DEVICE_NUMBER>(file, IOCTL_STORAGE_GET_DEVICE_NUMBER)?;
+        if (returned as usize) < size_of::<STORAGE_DEVICE_NUMBER>() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "device returned a short device number record",
+            ));
+        }
+        Ok(number.DeviceNumber)
+    }
+
+    pub fn volume_extents(file: &File) -> io::Result<Vec<DiskExtent>> {
+        let (raw, returned) =
+            ioctl_out::<VolumeExtents>(file, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS)?;
+        let count = raw.count as usize;
+        let needed = size_of::<u64>() + count.saturating_mul(size_of::<DISK_EXTENT>());
+        if count == 0 || count > MAX_EXTENTS || (returned as usize) < needed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "volume returned an unusable extent list",
+            ));
+        }
+        raw.extents
+            .iter()
+            .take(count)
+            .map(|extent| {
+                let start = u64::try_from(extent.StartingOffset);
+                let length = u64::try_from(extent.ExtentLength);
+                match (start, length) {
+                    (Ok(start), Ok(length)) => Ok(DiskExtent {
+                        disk: extent.DiskNumber,
+                        start,
+                        length,
+                    }),
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "volume reported a negative extent",
+                    )),
+                }
+            })
+            .collect()
+    }
+
     pub fn allow_extended_volume_reads(file: &File) -> io::Result<()> {
         let mut returned = 0u32;
         // SAFETY: as in `ioctl_out`; this control code takes no input and
@@ -142,4 +216,21 @@ pub fn device_geometry(file: &std::fs::File) -> std::io::Result<DeviceGeometry> 
 #[cfg(windows)]
 pub fn allow_extended_volume_reads(file: &std::fs::File) -> std::io::Result<()> {
     imp::allow_extended_volume_reads(file)
+}
+
+/// The disk number of an opened physical disk (`IOCTL_STORAGE_GET_DEVICE_NUMBER`),
+/// the `N` of `\\.\PhysicalDrive<N>`.  The handle may be opened with no
+/// read or write access.
+#[cfg(windows)]
+pub fn device_number(file: &std::fs::File) -> std::io::Result<u32> {
+    imp::device_number(file)
+}
+
+/// Where an opened volume (`\\.\E:`) lies on the physical disks
+/// (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`).  The handle may be opened with
+/// no read or write access.  Fails for a volume of more than 16 pieces and
+/// for a handle that is not a volume.
+#[cfg(windows)]
+pub fn volume_extents(file: &std::fs::File) -> std::io::Result<Vec<DiskExtent>> {
+    imp::volume_extents(file)
 }

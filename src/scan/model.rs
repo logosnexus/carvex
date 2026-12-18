@@ -288,6 +288,9 @@ pub struct Warning {
     pub code: String,
     /// Human-readable message.
     pub message: String,
+    /// `"info"` for a note (see [`INFO_CODES`]); omitted for a warning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<&'static str>,
     /// Detected file type when the warning concerns one candidate (H-25).
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub file_type: Option<FileType>,
@@ -303,12 +306,29 @@ pub struct Warning {
     pub count: Option<u64>,
 }
 
+/// D-164: codes that summarise what an opt-in recovery method did, and
+/// (D-168) the note that an image held no filesystem at all. They are notes,
+/// not problems: shown as `note[CODE]`, written with `"severity": "info"`,
+/// and never a reason for exit code 3.
+pub const INFO_CODES: &[&str] = &[
+    "FREE_STREAM",
+    "INDEX_REASSEMBLY",
+    "METADATA",
+    "METADATA_HISTORY",
+    "NO_FILESYSTEM_FOUND",
+];
+
+fn severity_of(code: &str) -> Option<&'static str> {
+    INFO_CODES.contains(&code).then_some("info")
+}
+
 impl Warning {
     /// The `new` associated function.
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
+            severity: severity_of(code),
             file_type: None,
             offset: None,
             size: None,
@@ -327,11 +347,17 @@ impl Warning {
         Self {
             code: code.to_string(),
             message: message.into(),
+            severity: severity_of(code),
             file_type: Some(file_type),
             offset: Some(offset),
             size: Some(size),
             count: None,
         }
+    }
+
+    /// True for a note that summarises an opt-in stage (D-164).
+    pub fn is_info(&self) -> bool {
+        self.severity.is_some()
     }
 
     /// True when the warning means evidence was left unscanned or the run was
@@ -537,7 +563,7 @@ pub struct CarvedFile {
     pub extent_id: usize,
     /// Whether the source region was allocated.
     pub allocated: Option<bool>,
-    /// Carving source kind.
+    /// How the file was found: one of the [`file_source`] values.
     pub source: String,
     /// Fragment ranges composing the carved file.
     pub fragments: Vec<Fragment>,
@@ -702,4 +728,17 @@ pub struct ScanReport {
     pub interrupted: bool,
     /// Carved file records.
     pub files: Vec<CarvedFile>,
+}
+
+/// Values of [`CarvedFile::source`] (`files[].source` in the JSON report).
+pub mod file_source {
+    /// One contiguous run of bytes, found from its header.
+    pub const CARVE: &str = "carve";
+    /// Two or more fragments joined by fragment recovery or reassembly.
+    pub const JOINED: &str = "joined";
+    /// Read through a deleted directory entry (`--recover metadata`).
+    pub const METADATA: &str = "metadata";
+    /// Found in the volume's free space read as one stream
+    /// (`--recover free-stream`).
+    pub const FREE_STREAM: &str = "free-stream";
 }

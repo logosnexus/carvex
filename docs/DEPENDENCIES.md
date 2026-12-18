@@ -15,7 +15,7 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `ctrlc` | 3.5.4 | Cooperative SIGINT/Ctrl-C handler for scans (H-28) | MIT OR Apache-2.0 |
 | `crc32fast` | 1.5.6 | CRC-32 of PNG chunks and ZIP/RAR entries | MIT OR Apache-2.0 |
 | `flate2` | 1.1.11 | Inflate PNG IDAT and deflated ZIP entries when validating | MIT OR Apache-2.0 |
-| `jpeg-decoder` | 0.3.2 | JPEG decoding when `--validate decode` (not used in the benchmark) | MIT OR Apache-2.0 |
+| `jpeg-decoder` | 0.3.2 | JPEG decoding when `--validate decode` (not used in the benchmark); see the note below | MIT OR Apache-2.0 |
 | `md-5` | 0.11.0 | MD5 of E01 images written by `lazare image` | MIT OR Apache-2.0 |
 | `memchr` | 2.8.4 | Fast header/footer search on large images | Unlicense OR MIT |
 | `miniz_oxide` | 0.9.1 | Inflater state that can be cloned at a cluster boundary, to follow a deflated ZIP entry through several pieces (`--recover index`, D-156); already in the tree through `flate2` | MIT OR Zlib OR Apache-2.0 |
@@ -66,10 +66,19 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 
 ## Supply-chain controls
 
+- `jpeg-decoder` says in its README that it is in maintenance mode while the
+  image-rs project moves to `zune-jpeg`. It has no RustSec advisory. Lazare
+  calls it only for `--validate decode` and HTML previews, inside panic
+  containment and a memory limit, and its decoding is fuzzed through the
+  `thumbnail` target. If an unmaintained advisory is published, the
+  `cargo-deny` gate fails and the decoder is to be replaced rather than
+  ignored.
 - `Cargo.lock` is committed and every gate/CI command uses `--locked`.
 - `deny.toml` configures `cargo-deny`: license allow-list, bans wildcard
   versions, bans arbitrary git dependencies, fails on vulnerability
-  advisories and yanked versions; unmaintained advisories are informational.
+  advisories, unmaintained advisories (direct or transitive) and yanked
+  versions. A reviewed exception would be listed in `ignore` with its reason;
+  the list is empty.
 - `cargo deny check` runs in the `dependencies` job of
   `.github/workflows/ci.yml` and in `scripts/gate.sh` when `cargo-deny` is
   installed. `cargo-audit` is not used.

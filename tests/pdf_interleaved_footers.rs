@@ -92,7 +92,7 @@ fn a_head_that_runs_into_another_files_footer_is_still_stitched() {
         );
         assert_eq!(
             found.map(|f| f.2.as_str()),
-            Some("bgc"),
+            Some("joined"),
             "file {name} is a B-06 join: {written:#?}"
         );
     }

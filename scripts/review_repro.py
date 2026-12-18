@@ -1670,7 +1670,7 @@ def case_x15(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     if res.proc.returncode != 0:
         return f"realistic: exit {res.proc.returncode}: {res.stderr[:200]}"
     files = res.report.get("files", [])
-    stitched = [f for f in files if f.get("source") == "bgc"]
+    stitched = [f for f in files if f.get("source") == "joined"]
     bad = [f for f in stitched if f.get("sha256") not in expected]
     if bad:
         return f"realistic: {len(bad)} stitched output(s) are not the source files"
@@ -1697,7 +1697,7 @@ def case_x15(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     if bait_res.report is None:
         return f"bait: no JSON report (exit {bait_res.proc.returncode})"
     bait_stitched = [
-        f for f in bait_res.report.get("files", []) if f.get("source") == "bgc"
+        f for f in bait_res.report.get("files", []) if f.get("source") == "joined"
     ]
     if bait_stitched:
         return f"bait: {len(bait_stitched)} stitched output(s) produced"

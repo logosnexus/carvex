@@ -6210,3 +6210,161 @@ decision, and the consequences.
   scratch stays inside `-o` with an unusable `TMPDIR`, no false `SKIPPED`
   warnings with `--recover=fragments,images,index`). The four fail on the
   previous code.
+
+## D-161. Refuse outputs on the device being recovered (2026-12-18)
+
+- **Context:** the only guard against writing onto the evidence was a same-file
+  check (`refuse_same_file`). `lazare scan /dev/sdb -o /media/sdb1/out` was
+  accepted and wrote carved files into the free space it was recovering from.
+- **Decision:** a new `device_guard` module runs in `cli::run` before the log
+  file is opened. Device sources are mapped to (disk, byte range) pieces and
+  so is the file system of each output's nearest existing directory; any
+  overlap is refused, naming the flag, the path and the source.
+  1. Linux: `/sys/dev/block/MAJ:MIN`, a partition becomes its parent disk with
+     `start`/`size` in 512-byte sectors, a stacked device (dm, md) follows
+     `slaves/` to the disks under it (depth 8); anonymous device numbers
+     (btrfs) are resolved through `/proc/self/mountinfo`.
+  2. Windows: `IOCTL_STORAGE_GET_DEVICE_NUMBER` for `\\.\PhysicalDriveN` and
+     `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` for volumes, added to
+     `lazare-winio`; handles are opened with no access rights.
+  3. Other Unix: the output's `st_dev` against the source's `st_rdev` only.
+  4. Unknown layouts are not refused: a false refusal blocks valid work and
+     the override would be learned as a reflex.
+  5. `--allow-same-device` on `scan` and `image` turns the check off.
+- **Alternatives considered:** a warning instead of a refusal (rejected: the
+  damage is done before anyone reads it); comparing only `st_dev` on Linux
+  (rejected: misses the common whole-disk source with output on one of its
+  partitions).
+- **Tests:** `device_guard` unit tests (`d161_*`: overlap rules, `dev_t` split,
+  a made-up sysfs with partitions and a dm device, mountinfo lookup); checked
+  by hand on a mounted loop device for `scan -o`, `--json-report`, `image -o`,
+  `--map` and the override.
+
+## D-162. Name the joined-file source and clean the technical report (2026-12-18)
+
+- **Context:** `files[].source` used `bgc`, an internal stage name, for a
+  fragment join; the schema typed it as a free string, so a consumer could not
+  know the values. `docs/REPORT.md` is linked from the documentation index as
+  the technical report but carried decision and review numbers, and was not in
+  the internal-ID test.
+- **Decision:** the value is `joined`, the four values are constants in
+  `scan::file_source` and an `enum` with a description in the schema. Schema 1
+  does not carry `source`, so no mapping is needed. `docs/REPORT.md` names the
+  work instead of its record number and is added to the user documents that
+  `tests/no_internal_codes.rs` checks. The frozen benchmark results keep their
+  original values.
+- **Alternatives considered:** keeping `bgc` and documenting it (rejected:
+  the name means nothing to a reader of the report, and 0.1.0 is the first
+  version, so the change costs no consumer anything).
+- **Tests:** `png_chain`, `fragment_kinds`, `pdf_interleaved_footers` expect
+  `joined`; `no_internal_codes` covers `docs/REPORT.md`.
+
+## D-163. Contain panics in HTML preview decoding (2026-12-18)
+
+- **Context:** `--html-report` decodes carved JPEG and PNG bytes with
+  third-party decoders to draw previews and reads their EXIF block. The scan
+  contains a panic per candidate, but the report writer did not, so one
+  hostile carved file could end the run after all the carving was done.
+- **Decision:** each preview decode and each EXIF read runs under
+  `catch_unwind`; a panic means no preview (or no camera line) for that file.
+  A `test-hooks` seam, `html::set_test_panic_in_thumbnail`, injects a panic.
+- **Alternatives considered:** running previews in a child process
+  (rejected: a second binary mode for a report convenience).
+- **Tests:** `tests/panic_containment.rs`
+  (`d163_preview_panic_does_not_stop_the_html_report`).
+
+## D-164. Show stage summaries as notes, not warnings (2026-12-18)
+
+- **Context:** four codes only count what an opt-in stage read and added,
+  yet they were printed as `warning[...]` next to real problems such as
+  `OUTPUT_LIMIT`, which trains a reader to ignore the warning block.
+- **Decision:** `scan::INFO_CODES` lists them; `Warning` gains an optional
+  `severity` field, `"info"` for those codes and omitted otherwise, so the
+  schema change is additive and existing entries are unchanged. The terminal
+  prints them with `ui::info` as `note[CODE]`; the HTML report uses the
+  `note` style. `Warning::incomplete` is untouched.
+- **Alternatives considered:** a separate `notes[]` array (rejected: moves
+  existing codes out of `warnings[]`, which a script may already read).
+- **Tests:** `tests/metadata.rs` (`d164_metadata_summary_is_an_info_note`:
+  exit 0, `note[METADATA]`, `severity: info` only on that entry).
+
+## D-165. Fuzz the remaining untrusted parsers (2026-12-18)
+
+Four parsers that read untrusted input had no fuzz target: exFAT directory
+entries, the preview decoders used by the HTML report, session files read by
+`--resume`, and TOML config files. Each now has a target with real seeds
+(truncated exFAT images from the test writer, a small PNG and JPEG, a real
+`--save-session` file, the example config). Session and config loading were
+split so the parsers take bytes or text without touching the file system.
+
+The library already denied panicking index, `unwrap` and `expect` through
+inherited lint attributes; the crate root now states
+`#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]`
+so new modules cannot drop it by accident. `fuzz/Cargo.lock` had fallen behind
+the main lock and is refreshed to the same versions.
+
+## D-166. State what the E01 interop checks cover (2026-12-18)
+
+The limitations page said the E01 reader had only been checked with generated
+images and that Lazare's E01 output had never been opened by another tool.
+With libewf 20140816 both directions were checked: a 48 MiB random source
+acquired by `ewfacquire` as one segment and as a seven-segment set reads back
+through `lazare scan --hash-image` with the source SHA-256, and `ewfverify`
+reports SUCCESS with matching MD5 for the E01 written by `lazare image`. The
+page now says exactly that and keeps EnCase and FTK Imager as untested.
+
+## D-167. Count free-stream bytes once (2026-12-18)
+
+The free-space stream re-reads clusters that the volume pass has already
+scanned. Adding its byte count to `bytes_scanned` made the field larger than
+the image and broke the rule that it equals the sum of the scanned regions,
+which throughput and coverage checks rely on. The nested pass's duration and
+result counters are still added; its byte count is not.
+
+## D-168. A whole-image scan of an image with no filesystem is complete (2026-12-18)
+
+Exit code 3 means evidence was left unscanned or the run was degraded. In
+`auto` and `raw` mode a raw image with no filesystem (a memory card dump, a
+wiped disk, a blank image) is read in full, yet every such run exited 3, so
+scripts could not tell a clean raw scan from a skipped region.
+
+`detect_all` now returns the typed `NoFilesystem` error (same message) only
+when nothing at offset 0 is recognised, no partition table exists, and none of
+a short list of foreign filesystem and encryption signatures matches. That case
+becomes the info note `NO_FILESYSTEM_FOUND`. A supported volume that fails to
+parse, or a foreign filesystem whose live files the raw scan cannot tell apart,
+stays `FS_DETECTION_FAILED` with exit 3, and the message now names the foreign
+filesystem. `unallocated` and `allocated` modes still fail with exit 1.
+
+## D-169. One display contract for every command, and 0 limits warned (2026-12-18)
+
+Only `scan` had `-q`, `-v` and `--log-file`, so a scripted `info` or a long
+`image` run could not be quieted or logged the same way. A shared `RunDisplay`
+group adds them to `info` and `image` without changing `scan`. The log file is
+opened before the image, so it gets the same early checks as `scan`: it may
+not be the source, the image or map being written, or (unless
+`--allow-same-device`, now also on `info`) a path on the device being read.
+`image` also checks it against every backing segment once the source is open.
+
+For `--max-candidates` and `--max-validator-memory`, 0 meant "the default",
+while 0 means unlimited for `--max-output`, `--time-budget` and
+`--max-work-per-candidate`. Changing the meaning would surprise existing
+scripts, so 0 keeps working, is warned about, and the help no longer
+advertises it; a later release can reject it.
+
+## D-170. Name a directory given as the image (2026-12-18)
+
+Opening a directory reached the OS error without any path, so the message
+did not say which argument was wrong. The image opener now checks for a
+directory first (never for `-`) and names it, for `info`, `scan` and `image`.
+
+## D-171. Fail the gate on unmaintained dependencies (2026-12-18)
+
+`deny.toml` had `unmaintained = "none"`, so a dependency that RustSec marks
+unmaintained would never stop a release. For a tool that parses hostile input
+that is a supply-chain gap. The setting is now `all`; a reviewed exception
+would go in `ignore` with its reason, and the list stays empty. Checked
+against a current copy of the RustSec database: no dependency in Cargo.lock
+has an unmaintained advisory. `jpeg-decoder` has no advisory, but its README
+says it is in maintenance mode; DEPENDENCIES.md records that, how it is
+confined, and that an advisory would mean replacing it.

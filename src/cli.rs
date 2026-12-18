@@ -41,11 +41,21 @@ pub fn run() -> Result<i32> {
             refuse_scan_outputs_over(args, std::slice::from_ref(&args.image))?;
         }
     }
+    refuse_log_file_over_inputs(&cli)?;
+    refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
     for notice in &notices {
         ui::warn(format_args!(
             "warning[DEPRECATED_OPTION]: {notice}; the old name will be removed in a later release"
         ));
+    }
+    if let Command::Scan(args) = &cli.command {
+        for flag in args.zero_meaning_default() {
+            ui::warn(format_args!(
+                "warning[DEPRECATED_OPTION]: {flag} 0 means the default limit, not unlimited; \
+                 omit the option for the default, as a later release will reject 0"
+            ));
+        }
     }
     match cli.command {
         Command::Info(args) => info(args),
@@ -56,6 +66,23 @@ pub fn run() -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+/// Fuzz entry: check `text` as a config file for `scan` (the `config_file`
+/// target). Returns whether it was accepted.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn config_fuzz(text: &str) -> bool {
+    let mut command = Cli::command();
+    command.build();
+    config::load_text(
+        text,
+        "fuzz.toml",
+        &command,
+        "scan",
+        &std::collections::BTreeSet::new(),
+    )
+    .is_ok()
 }
 
 /// `--color` / `--no-color` as clap should see them. clap prints help and usage
@@ -183,9 +210,9 @@ fn from_config(
     )
 }
 
-/// Display settings for this run: the global options plus, for `scan`, the
-/// verbosity, JSON and log-file options (D-138). The signature list never
-/// shows the banner.
+/// Display settings for this run: the global options plus the verbosity and
+/// log-file options of `scan` (D-138), `info` and `image` (D-169), and the
+/// JSON option of `scan`. The signature list never shows the banner.
 fn ui_config(cli: &Cli) -> ui::Config {
     let mut config = ui::Config {
         color: cli.display.color,
@@ -195,10 +222,26 @@ fn ui_config(cli: &Cli) -> ui::Config {
         verbosity: ui::Verbosity::from_flags(false, 0, cli.display.debug),
         ..ui::Config::default()
     };
-    if let Command::Scan(args) = &cli.command {
-        config.json = args.json;
-        config.log_file = args.log_file.clone();
-        config.verbosity = ui::Verbosity::from_flags(args.quiet, args.verbose, cli.display.debug);
+    let display = match &cli.command {
+        Command::Scan(args) => {
+            config.json = args.json;
+            Some((args.quiet, args.verbose, &args.log_file))
+        }
+        Command::Info(args) => Some((
+            args.display.quiet,
+            args.display.verbose,
+            &args.display.log_file,
+        )),
+        Command::Image(args) => Some((
+            args.display.quiet,
+            args.display.verbose,
+            &args.display.log_file,
+        )),
+        Command::Signatures => None,
+    };
+    if let Some((quiet, verbose, log_file)) = display {
+        config.log_file.clone_from(log_file);
+        config.verbosity = ui::Verbosity::from_flags(quiet, verbose, cli.display.debug);
     }
     config
 }
@@ -365,6 +408,54 @@ fn scan_file_paths(args: &ScanArgs) -> Vec<(&'static str, &Path)> {
     .into_iter()
     .filter_map(|(flag, path)| path.map(|p| (flag, p)))
     .collect()
+}
+
+/// D-169: the `info` and `image` log file is opened before the image, so it
+/// is checked first against the named source and the files the run writes.
+fn refuse_log_file_over_inputs(cli: &Cli) -> Result<()> {
+    let (source, log, written) = match &cli.command {
+        Command::Info(args) => (args.image.as_path(), &args.display.log_file, Vec::new()),
+        Command::Image(args) => (args.source(), &args.display.log_file, args.written_files()),
+        Command::Scan(_) | Command::Signatures => return Ok(()),
+    };
+    let Some(log) = log else {
+        return Ok(());
+    };
+    if source != Path::new("-") {
+        imaging::refuse_same_file(&[source.to_path_buf()], log, "image")
+            .context("--log-file would overwrite the input image")?;
+    }
+    for (flag, path) in written {
+        imaging::refuse_same_file(&[path.to_path_buf()], log, &format!("{flag} file"))
+            .with_context(|| format!("{flag} and --log-file name the same file"))?;
+    }
+    Ok(())
+}
+
+/// D-161: refuse a carve directory, report, session or log file on the device
+/// being recovered, before the log file is opened or anything is written.
+fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
+    let (source, outputs) = match &cli.command {
+        Command::Scan(args) => {
+            if args.allow_same_device {
+                return Ok(());
+            }
+            let mut outputs = vec![("--output", args.output.as_path())];
+            outputs.extend(
+                scan_file_paths(args)
+                    .into_iter()
+                    .filter(|(flag, _)| *flag != "--resume"),
+            );
+            (args.image.as_path(), outputs)
+        }
+        Command::Image(args) => image_cmd::device_guard_paths(args),
+        Command::Info(args) => match (&args.display.log_file, args.allow_same_device) {
+            (Some(log), false) => (args.image.as_path(), vec![("--log-file", log.as_path())]),
+            _ => return Ok(()),
+        },
+        Command::Signatures => return Ok(()),
+    };
+    crate::device_guard::refuse_outputs_on_source(&[source], &outputs)
 }
 
 /// D-135 (review bug 2): refuse a session, report or log path that is one of
@@ -639,10 +730,21 @@ fn detect_all_selection(
                 return Err(e).context("filesystem detection failed");
             }
             let mut selection = ScanSelection::default();
-            selection.warnings.push(Warning::new(
-                "FS_DETECTION_FAILED",
-                format!("filesystem detection failed; used raw scan: {e:#}"),
-            ));
+            // D-168: an image with no filesystem signature and no partition
+            // table is scanned whole, as asked; that is a note, not a
+            // degraded run. A recognised but unreadable volume still is.
+            let warning = if e.downcast_ref::<fs::NoFilesystem>().is_some() {
+                Warning::new(
+                    "NO_FILESYSTEM_FOUND",
+                    format!("{e}; the whole image was scanned as raw data"),
+                )
+            } else {
+                Warning::new(
+                    "FS_DETECTION_FAILED",
+                    format!("filesystem detection failed; used raw scan: {e:#}"),
+                )
+            };
+            selection.warnings.push(warning);
             Ok(selection)
         }
         Ok(set) => {
@@ -963,10 +1065,14 @@ fn finish_scan_report(
     report.warnings.extend(warnings);
     scan::announce_remaining_findings(&report);
     for warning in &report.warnings {
-        ui::warn(format_args!(
-            "warning[{}]: {}",
-            warning.code, warning.message
-        ));
+        if warning.is_info() {
+            ui::info(format_args!("note[{}]: {}", warning.code, warning.message));
+        } else {
+            ui::warn(format_args!(
+                "warning[{}]: {}",
+                warning.code, warning.message
+            ));
+        }
     }
     scan::print_results(&report);
     write_reports(&report, args)?;
@@ -1070,18 +1176,19 @@ fn relocate_free_stream_file(
     mode: ScanMode,
 ) -> u64 {
     let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
-    let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty() {
-        file.fragments
-            .iter()
-            .flat_map(|fragment| {
-                stream
-                    .physical_ranges(fragment.offset, fragment.len)
-                    .into_iter()
-            })
-            .collect()
-    } else {
-        stream.physical_ranges(file.offset, file.carved_size.max(1))
-    };
+    let physical_fragments: Vec<Extent> =
+        if file.source == scan::file_source::JOINED && !file.fragments.is_empty() {
+            file.fragments
+                .iter()
+                .flat_map(|fragment| {
+                    stream
+                        .physical_ranges(fragment.offset, fragment.len)
+                        .into_iter()
+                })
+                .collect()
+        } else {
+            stream.physical_ranges(file.offset, file.carved_size.max(1))
+        };
     file.fragments = physical_fragments
         .into_iter()
         .map(|extent| Fragment {
@@ -1090,7 +1197,7 @@ fn relocate_free_stream_file(
         })
         .collect();
     file.offset = physical_offset;
-    file.source = "free-stream".to_string();
+    file.source = scan::file_source::FREE_STREAM.to_string();
     let (lba, cluster, partition_index) = free_stream_allocation_metadata(physical_offset, volume);
     file.lba = lba;
     file.cluster = cluster;
@@ -1110,9 +1217,9 @@ fn add_free_stream_stats(
     duplicates: usize,
     copied_bytes: u64,
 ) {
-    report.bytes_scanned = report
-        .bytes_scanned
-        .saturating_add(stream_report.bytes_scanned);
+    // D-167: the free stream re-reads clusters the volume pass already
+    // covered, so `bytes_scanned` keeps counting image bytes once and still
+    // equals the sum of the scanned regions.
     report.duration_ms = report.duration_ms.saturating_add(stream_report.duration_ms);
     report.stats.candidates = report
         .stats

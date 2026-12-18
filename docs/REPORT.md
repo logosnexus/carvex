@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Tool name** | Lazare |
-| **Version** | 0.0.2 (benchmark figures taken from the 0.0.1 run — carving behavior unchanged, see `docs/DECISIONS.md` D-16) |
+| **Version** | 0.0.2 (benchmark figures taken from the 0.0.1 run — carving behavior unchanged, see `docs/DECISIONS.md`) |
 | **Language** | Rust 2021 |
 | **Platforms** | Linux x86_64 (static musl), Windows x86_64 (GNU) |
 | **Source** | `$LAZARE` (repository checkout, e.g. `~/lazare`) |
@@ -59,9 +59,9 @@ Lazare was built to address these three problems for three common formats — JP
 - EWF2/Ex01, encrypted E01, L01/Lx01, AFF, differencing VHD, ESX/COWD and
   compressed streamOptimized VMDK (classic E01, split raw, fixed/dynamic VHD and
   flat/sparse VMDK are supported read-only; see §6.4 item 10).
-- ext4, APFS, HFS+. (FAT12/FAT16 and exFAT are read since D-133, §3.17.)
+- ext4, APFS, HFS+. (FAT12/FAT16 and exFAT are read by default, §3.17.)
 - Reassembling fragmented files based on the deleted file's runlist. The
-  opt-in BGC stage in §3.6 joins only two cluster-aligned fragments and does not
+  opt-in fragment-recovery stage in §3.6 joins only two cluster-aligned fragments and does not
   use metadata.
 - Decoding encrypted JPEG/PDF content.
 - Graphical user interface.
@@ -245,9 +245,9 @@ Order:
 1. If `--offset` is present, probe that offset directly.
 2. Probe offset 0 (superfloppy or single-partition image).
 3. Read the MBR; if partition type `0xEE` is present, try GPT first.
-4. For each partition, probe NTFS, FAT32, exFAT and FAT12/16 (D-133), and a backup boot sector when the primary one identifies nothing.
+4. For each partition, probe NTFS, FAT32, exFAT and FAT12/16, and a backup boot sector when the primary one identifies nothing.
 5. If `--partition` is not specified, select **all** valid volumes and also scan
-   gaps/unsupported partitions (A-07 step 2); `--partition largest --no-gaps`
+   gaps/unsupported partitions; `--partition largest --no-gaps`
    restores the 0.0.1 behavior of selecting the largest volume.
 6. If nothing is found and filesystem mode is not required, fall back to a raw scan.
 
@@ -286,22 +286,22 @@ This mechanism avoids reading the full 64 MiB for every small candidate while st
 
 Work and retained memory are bounded independently of the image. Before a carve
 buffer is allocated or grown, the scanner reserves its bytes from a shared
-`--max-memory` budget; B-06 join buffers and accepted stitches use the same
+`--max-memory` budget; fragment-recovery join buffers and accepted stitches use the same
 budget. Carved results are descriptors rather than retained carved bytes, so
 cumulative output can exceed the budget. A shared counter stops candidate
 collection as soon as `--max-candidates` (default 1,000,000) is exceeded, and
 `--time-budget` aborts after the configured wall-clock budget. The
-62,169-output H-42 measurement attributes ≈174 MiB peak RSS to the retained
+62,169-output measurement attributes ≈174 MiB peak RSS to the retained
 descriptors and scanner state without a report. `--max-memory` is not a
-process-RSS cap: carve buffers and B-06 stitch buffers are charged, while
+process-RSS cap: carve buffers and fragment-recovery stitch buffers are charged, while
 retained descriptors, the E01 chunk table, the per-thread inflate buffers,
 JPEG/PDF decoder internals and the JSON report are not fully instrumented.
-H-44 also caps the E01 chunk cache at 256 KiB as well as eight chunks, so a
+The resource-limit work also caps the E01 chunk cache at 256 KiB as well as eight chunks, so a
 4 MiB-chunk image no longer retains 8 × 4 MiB: the measured single-threaded
 peak fell from 57.7 to 24.9 MiB, while real 32 KiB chunks keep the historical
 8 × 32 KiB working set and read shape.
 
-H-38 made candidate discovery one pass and made output durability explicit. The
+The scanner rework made candidate discovery one pass and made output durability explicit. The
 scanner reads each chunk once, counts every plausible header and keeps the
 first bounded hit list per task (at most 4,096 entries, reserved in
 `MemoryBudget`); quotas are still assigned in task order after the parallel
@@ -311,7 +311,7 @@ fixture the chunk reads fall from 504.0 to 252.0 MiB; the residual small reads
 are validator/write-stage re-reads of each candidate. `--sync {each,batch,none}`
 selects the output policy: on Linux `batch` (the default after §9 Q14) stages
 up to 64 temporary files, issues one `syncfs` on the output file system,
-renames the batch, then flushes each touched directory once (H-56); non-Linux
+renames the batch, then flushes each touched directory once; non-Linux
 keeps one `fsync` per file before the renames. `each` keeps the
 historical flush-before-rename order for every file and `none` is an explicit
 opt-out. A crash can therefore lose only un-renamed batch temporaries, never
@@ -327,7 +327,7 @@ four-worker batch flush takes 2.4 s versus 5.8 s for the serial mechanism. The
 output tree, manifest bytes and report rows are byte-identical across `each`,
 `batch` and `none`, and `--threads 1/2/8` select the same files.
 
-H-56 fixed the measurement and paid the batch durability point once. The
+A later change fixed the measurement and paid the batch durability point once. The
 benchmark records the work directory's file system as `workdir_fs`; a durable
 scenario on tmpfs, ramfs or an overlay is refused with exit 2 because those
 file systems do not pay for fsync, while an explicit `--sync none` is still
@@ -339,7 +339,7 @@ deletions; that is accepted for an acquisition tool, and the data → rename →
 directory order and the manifest's own fsync are unchanged. Non-Linux builds
 keep the per-file flush; XFS, btrfs and NFS were not measured.
 
-H-58 removed the predictable temporary name from the write path. Every
+A later change removed the predictable temporary name from the write path. Every
 temporary file — carved output, `SHA256SUMS` manifest and JSON report — is now
 created as `<name>.tmp<pid>-<16 hex>` with an OS-seeded random suffix and
 opened with `O_CREAT|O_EXCL`, so a symlink or file planted at a guessed name
@@ -347,14 +347,14 @@ is refused rather than followed or truncated; a collision retries a fresh
 name. The final `rename` still replaces the destination atomically. When the
 output directory is group- or world-writable (`mode & 0o022`), the report
 carries the non-fatal `OUTPUT_DIR_INSECURE` warning naming the mode but the
-run continues (Q23, D-107): the fix removes the follow race, it does not make
+run continues: the fix removes the follow race, it does not make
 a shared directory a trusted store. A directory the run creates itself, and any
-missing parent, is made with mode `0755` before the umask (D-121), so a default
+missing parent, is made with mode `0755` before the umask, so a default
 run under the user-private-group `umask 002` does not warn about its own
 directory and `umask 077` still narrows it to `0700`; an existing directory
 keeps its mode.
 
-H-57 keeps the report as the index of evidence when the output media fills.
+The report stays the index of evidence when the output media fills.
 Every successful rename is recorded before a later write, rename or directory
 flush fails; only the failed item's temporary and the unpublished remainder of
 that batch are removed. The run then writes the report listing exactly the
@@ -379,10 +379,10 @@ are never materialized. JPEG and PDF use their own bounded checks and are not
 covered by the PNG-specific inflation bound; neither renders payload content.
 The PNG/PDF zlib back-end chosen by `flate2` is recorded in
 `tool_info.inflate_backend`. On a corrupt stream the cut is the decoder's
-first error, so that end is back-end-dependent; H-62 pins the current
-`miniz_oxide` answer instead of hiding it (D-114).
+first error, so that end is back-end-dependent; a test pins the current
+`miniz_oxide` answer instead of hiding it.
 
-H-44 made the measured PDF validator paths linear and put every analyzer,
+The resource-limit work made the measured PDF validator paths linear and put every analyzer,
 validator and repair loop under the same deterministic per-candidate work
 budget. A meter charges xref merging, token scans, decoded object-stream bytes
 and repair revalidation; when `--max-work-per-candidate` is exhausted the
@@ -438,7 +438,7 @@ mode reports zero decoded bytes. For JPEG, unsupported strict-scan variants
 are `unverified`/`structural`; a baseline tail swap between files with
 identical headers can still be self-consistent and receive `verified`. The
 measured residual rate and confidence interval are disclosed in
-`docs/baseline/jpeg_splice_v0.0.2.txt` (D-45). An output intersecting an
+`docs/baseline/jpeg_splice_v0.0.2.txt`. An output intersecting an
 unreadable source range is at best `suspect` and carries
 `overlaps_unreadable_region: false`.
 
@@ -453,7 +453,7 @@ checks visit scattered offsets rather than a contiguous decoded payload,
 `validated_bytes` remains zero for PDF even when `validation=decoded`. The
 10-file PDF corpus all reached `verified`/100 with no suspect result. External
 `qpdf`/`pdftoppm` oracles were unavailable, so that control matrix is SKIPPED;
-`pypdf` 6.9.2 opened generated fixtures for H-19 and was used as the X14
+`pypdf` 6.9.2 opened generated PDF fixtures and was used as a
 non-strict oracle for a real corpus PDF cut at 70%; `qpdf`/`pdftoppm` remain
 unavailable.
 
@@ -496,7 +496,7 @@ Scores are used to filter junk candidates. The default threshold is 50.
 | xref or `/XRef` present in the chosen revision | +10 |
 | Truncated PDF with objects | 60 (+5 if xref present) |
 
-### 3.6. Bounded bifragment gap carving (B-06)
+### 3.6. Bounded bifragment gap carving
 
 Bifragment Gap Carving (BGC) is available as an opt-in stage enabled by
 `--recover fragments`. It is not part of the default scan and was not used for
@@ -523,9 +523,9 @@ probes and join attempts. Reaching it emits `FRAGMENT_CANDIDATE_LIMIT` and exits
 3 deterministically. `--fragment-time-limit` is a wall-clock safety net; reaching
 it emits `FRAGMENT_TIME_LIMIT`, sets `nondeterministic_stop: true`, and also
 exits 3. Both paths write a partial report. Every probe and join is inside the
-H-10 panic boundary and the H-05/H-06 validator budgets.
+panic boundary and the validator memory and work budgets.
 
-H-39 bounds the stage's cost without changing a single join. The footer index
+A cost bound limits the stage without changing a single join. The footer index
 keeps only the earliest `min(4 × max-frag-candidates, 8192)` hits per type while
 scanning, charges them to `--max-memory`, and stops once every type is full or
 the remaining volume is past every head's usable window. The per-tail
@@ -538,7 +538,7 @@ peak is flat at 92–93 MiB across 192/384/768 MiB (was 158/287/541), the 192 Mi
 tail-probe case finishes in ≈1.3 s with no warning (was 41.7 s and
 `FRAGMENT_TIME_LIMIT`), and the sparse P4 case is 1.3/2.0/3.2/5.7 s at
 1/2/4/8 GiB (was 3.7/6.0/11.9/23.5 s with the limit hit at 2 GiB and above).
-The A.4 B-06 fixtures and `scripts/h17_gap_matrix.py` return byte-identical
+The fragment-recovery fixtures and `scripts/h17_gap_matrix.py` return byte-identical
 joins and hashes before and after.
 
 A join is emitted only when the authoritative `validity` is `verified`; the
@@ -546,13 +546,13 @@ stage-1 lexical PDF exception is no longer accepted. Join buffers and accepted
 stitches are charged to the same `--max-memory` budget, so budget exhaustion
 aborts the scan instead of silently continuing. Identical join-vs-join bytes
 are always collapsed; `--dedupe-hashes` additionally collapses a join that
-duplicates an earlier contiguous carve (H-41/L5). Each accepted record has
-`source="bgc"`, exactly two `fragments[]` entries, a `checks` count, a
+duplicates an earlier contiguous carve. Each accepted record has
+`source="joined"`, exactly two `fragments[]` entries, a `checks` count, a
 `confidence` score and an `alternatives` count. These JSON fields are optional
-and omitted when B-06 is disabled. Schema 1 strips `alternatives`; CSV appends
+and omitted when fragment recovery is off. Schema 1 strips `alternatives`; CSV appends
 it as an empty trailing column for non-stitches.
 
-H-30 adds a bounded PNG exception under `--validate decode`. When a PNG head
+A bounded PNG exception applies under `--validate decode`. When a PNG head
 ends inside a chunk, the scanner tests cluster-aligned `(cut, gap)` candidates
 whose chunk CRC-32 matches a suffix at the candidate tail. This is only a
 candidate oracle: the resulting bytes still have to pass the ordinary deep
@@ -566,7 +566,7 @@ fields; CSV columns are unchanged. Bounded warnings are
 `FRAGMENT_RECOVERY_SKIPPED`, `FRAGMENT_FOOTER_SCAN_FAILED`,
 `FRAGMENT_CANDIDATE_LIMIT` and `FRAGMENT_TIME_LIMIT`.
 
-**Update, 2026-12-16 (D-152).** B-06 now joins every supported type, not only
+**Update, 2026-12-16.** Fragment recovery now joins every supported type, not only
 JPEG, PNG and PDF, and the statements above that name those three describe the
 earlier build; they are not edited. A stitch of a ZIP, DOCX, XLSX, PPTX, RAR or
 SQLite file is `verified` as before; an MP4 stitch is `structural` and is
@@ -574,7 +574,7 @@ written only when the NAL units of the video samples behind the junction check
 out. `join.method` gains `sqlite_page_walk` and `mp4_nal_walk`, and a second
 stitch of a SQLite or MP4 head that also passes makes the first `suspect`,
 with `join_alternatives[]` and the check `sqlite_join_ambiguous` or
-`mp4_join_ambiguous`. `--verified-only` is applied again after B-06. A sweep
+`mp4_join_ambiguous`. `--verified-only` is applied again after fragment recovery. A sweep
 of every cut of the test fixtures (1,253 scans) found no wrong stitch and
 none when a cluster of the tail was missing. The S12 and D1 figures below
 are not repeated for the new types: they are not part of the frozen benchmark.
@@ -586,12 +586,12 @@ profile in `bench/results/d1_fragment_profile.json` measured recall 4/6 =
 66.7% (Wilson 95% [30.0%, 90.3%]), splice rate 0/4 = 0% (Wilson 95% [0%,
 49.0%]) and junk false positives 0/24 = 0% (Wilson 95% [0%, 13.8%]). X15
 additionally recalled 3/3 larger real files with zero bait stitches, identical
-plain/B-06 outputs and no ordinary-image `FRAGMENT_*` warning; `--threads 1`
+plain and fragment-recovery outputs and no ordinary-image `FRAGMENT_*` warning; `--threads 1`
 matched the default. These are development measurements, not lockbox results or
 published benchmark claims. No fragment count above two or
 metadata/runlist-assisted reassembly is implemented.
 
-### 3.6a. Opt-in free-space stream (Part T H-27)
+### 3.6a. Opt-in free-space stream
 
 `--recover free-stream` adds a second scan pass over the free extents of exactly one
 selected volume. The extents are concatenated in ascending physical order into
@@ -599,7 +599,7 @@ a read-only logical stream; the scanner sees only that stream, so allocated
 clusters are never read by the pass. The stream stores the prefix-sum start of
 each extent and locates a logical offset with a stateless binary search, so a
 read does not rescan earlier extents and the lookup stays correct for
-non-monotonic reads from parallel workers (H-37). Only files whose fragments
+non-monotonic reads from parallel workers. Only files whose fragments
 appear in ascending LBA order can be recovered this way; backwards-fragmented
 files are not supported. The flag is rejected with `--no-fs` and `--mode
 allocated`.
@@ -625,10 +625,10 @@ island: 80/80 exact SHA-256 (Wilson 95% lower bound 0.954). The matching
 dead-island series produced 0 false `verified` results. The second pass cost
 was measured per family and is recorded with the same evidence.
 
-### 3.6b. Opt-in deleted filesystem metadata (Part T H-28/H-29)
+### 3.6b. Opt-in deleted filesystem metadata
 
 `--recover metadata` adds a bounded, opt-in pass over deleted FAT32 directory entries
-(H-28) and NTFS `$MFT` records (H-29). It requires filesystem detection and at
+ and NTFS `$MFT` records. It requires filesystem detection and at
 least one selected volume; `--no-fs` and `--mode allocated` are rejected. FAT
 directory chains are assumed contiguous from a plausible start cluster, while
 NTFS runlists supply exact physical fragments, including signed backward deltas
@@ -662,7 +662,7 @@ the CSV header is unchanged. Stable warnings are `METADATA`,
 `METADATA_MFT_LIMIT` are in the exit-3 incomplete set because they indicate
 dropped evidence.
 
-With `--recover ntfs-history` (D-153), `options.metadata_history` lists the
+With `--recover ntfs-history`, `options.metadata_history` lists the
 sources read (`logfile`, `usn`, `vss`), history rows have `metadata_source`
 `ntfs_logfile` or `ntfs_vss` and a `history_source` check, and their notes say
 where the record came from (`logfile_dealloc_image`, `logfile_replayed_image`,
@@ -673,7 +673,7 @@ where the record came from (`logfile_dealloc_image`, `logfile_replayed_image`,
 `METADATA_HISTORY_UNREADABLE` (a source could not be read); the last two are
 in the exit-3 set.
 
-NTFS record provenance is physical, not index-based (H-35). For record `i` the
+NTFS record provenance is physical, not index-based. For record `i` the
 pass maps byte `i × record_size` through the parsed `$MFT` runlist to the
 volume offset of the run that owns it; `offset`, `lba`, the output file name
 and the physical fallback all use that mapping. A record in a sparse or
@@ -690,7 +690,7 @@ scanned, Y skipped, Z unscanned`) rather than new JSON keys, so the report
 schema and exact-key default-report contract are unchanged. FAT recovery is
 unaffected.
 
-**Update, 2026-12-16 (D-151).** The size bounds above changed after a deleted
+**Update, 2026-12-16.** The size bounds above changed after a deleted
 501,597,639-byte MP4 in four NTFS fragments could not be recovered. One
 entry is now read up to the smallest of `--max-size`, the memory left under
 `--max-memory` and `--max-output`; a larger one keeps its prefix as a
@@ -712,7 +712,7 @@ tests: a 10,000-case runlist round-trip property with negative offsets and
 sparse runs, fixup mismatch, hostile records, deleted/out-of-order LFN slots
 and checksum failure, deleted files in live subdirectories, reallocated
 clusters, CLI filters/bounds, manifest coverage, an unchanged default report,
-and the H-35 physical-offset, second-run, 5,000-record coverage and
+and the physical-offset, second-run, 5,000-record coverage and
 torn-fixup cases. The `fat32_dir` and `ntfs_deleted_mft` fuzz targets
 exercise both parsers on hostile bytes. Golden D0, default reports and frozen
 benchmark metrics are unchanged.
@@ -725,12 +725,12 @@ After carving:
 - **`--min-score`:** discard weak structures.
 - **`--complete-only`:** discard files with no footer found (footer found is not a verification claim).
 - **`--verified-only`:** discard files whose authoritative `validity` is not `verified`.
-- **`--dedupe-hashes`:** keep the first record for each SHA-256, including a B-06 join whose bytes duplicate an earlier contiguous carve. Identical join-vs-join bytes are always collapsed even without the flag (H-41/L5).
+- **`--dedupe-hashes`:** keep the first record for each SHA-256, including a fragment-recovery join whose bytes duplicate an earlier contiguous carve. Identical join-vs-join bytes are always collapsed even without the flag.
 - **Nested suppression:** discard candidates entirely contained within a larger complete file. For example, a JPEG image embedded in a PDF, or a PDF embedded in a PDF.
 - **A candidate file is written only once** per `(offset, type)` pair.
 
 When `--min-score` withholds candidates, the run emits one aggregate
-`BELOW_MIN_SCORE` warning with the count and the first offsets (H-02). The
+`BELOW_MIN_SCORE` warning with the count and the first offsets. The
 warning does not mark the run incomplete and does not change which files are
 written; it only makes the discarded evidence visible in `warnings[]` and on
 stderr.
@@ -739,7 +739,7 @@ Warnings are collapsed at report assembly by `(code, type)`: the first
 occurrence keeps its message, offset and size, later occurrences only increment
 an additive `count`, and a warning that occurs once has no `count`. This keeps
 `warnings[]` proportional to the number of distinct warning kinds rather than
-the number of skipped or truncated candidates (H-42/P16). The JSON report is
+the number of skipped or truncated candidates. The JSON report is
 streamed through a buffered writer into the atomic temporary file, so it is not
 first materialised as a second complete byte vector; the emitted bytes are
 unchanged.
@@ -777,9 +777,9 @@ the note `repair attempted, not validated` plus a failed `repair` check.
 Only a result that passes revalidation is labelled `repaired`. Every rebuilt
 file is deep-validated in both `--validate structure` and `--validate decode`
 modes; `Unverified` is not accepted as a proof. Both the rebuilt-file analysis
-and the deep revalidation use `--max-validator-memory` (L9), and PNG crop
+and the deep revalidation use `--max-validator-memory`, and PNG crop
 inflation stops at the declared raw size instead of accumulating that size per
-inflate step (P15). For PDF this means the H-19
+inflate step. For PDF this means the
 structural validator passes even in default `structure` mode; a bare `%%EOF`
 without a resolvable xref/catalog is not sufficient. A successful repair emits
 `sha256_original`, the hash of the bytes read from the image, and
@@ -791,7 +791,7 @@ scores, output names and the benchmark's exact metric are unchanged. Use
 `--repair` only when opening the recovered rows matters more than byte-exact
 evidence.
 
-### 3.9. Read-error policy (H-22)
+### 3.9. Read-error policy
 
 `--on-read-error {abort|zero-fill|skip}` defaults to `zero-fill`, the behavior
 confirmed by the user during the review. E01 inflate/checksum failures and
@@ -817,7 +817,7 @@ carved files, the recorded `unreadable_regions[]`, `UNREADABLE_REGION` and
 completed run with unreadable ranges still exits 3 as an incomplete run. Real
 libewf and `.E02` controls are SKIPPED because `ewfacquire` is unavailable.
 
-### 3.10. Container identity in reports (H-25)
+### 3.10. Container identity in reports
 
 Schema 2 keeps the historical `input.size` (logical image length) and
 `input.size_after` (aggregate physical bytes of the backing files) unchanged,
@@ -836,7 +836,7 @@ object. The executed controls use a compressed E01, a monolithicSparse VMDK
 and a stdin PNG; real libewf-made multi-segment E01/.E02 containers are
 SKIPPED because `ewfacquire` is unavailable.
 
-### 3.11. Unparsable volumes (H-26)
+### 3.11. Unparsable volumes
 
 `VolumeSet.errors` now stores a structured `VolumeParseError` for each
 partition whose boot sector was recognised but whose filesystem metadata could
@@ -860,7 +860,7 @@ generic "no FAT32/NTFS filesystem found" text. Explicit `--partition` and
 reconstruction, backup boot sector, `$MFTMirr` fallback or scoring change was
 added.
 
-### 3.12. Coverage regions (H-27)
+### 3.12. Coverage regions
 
 `regions[]` is now generated from the same `scan::plan_extents` result that
 creates scanner work. A supported volume contributes its merged free extents
@@ -875,7 +875,7 @@ Each scanned region carries the `extent_id` of the scanner extent that reads
 it, matching the `extent_id` used by carved-file records. Unscanned regions
 have `extent_id: null`. Both steps are linear in the number of rows: the tagged
 rows are sorted once and flattened with a single coverage end, and `extent_id`
-is assigned by binary search on the already sorted scan plan (H-37). The rows,
+is assigned by binary search on the already sorted scan plan. The rows,
 their order and the `--report-max-regions` merge rules are unchanged. `--report-max-regions`
 (default 4096, 0 = unlimited) merges adjacent rows with the same `scanned`
 state and sets `summarized: true` on the result; a merge across different
@@ -887,7 +887,7 @@ Carving itself is untouched: the extents, tasks, scores, digests, emission
 rules, output names, CSV and schema 1 remain byte-for-byte compatible. Schema 2
 adds `options.max_regions`, the two region fields and the `mixed` kind.
 
-### 3.13. Cooperative interruption (H-28)
+### 3.13. Cooperative interruption
 
 `ctrlc` installs one process-wide handler for `scan`. The first SIGINT/Ctrl-C
 latches this scan's interrupt state instead of terminating the process. A stop
@@ -896,15 +896,15 @@ candidate-count, candidate-carve, fragment-recovery and write stages; work-unit
 limits are unchanged, so unaffected runs remain deterministic. The handler is
 bound to the newest scan only: installing another scan retargets it, and a
 finished scan drops its state, so a signal aimed at one scan cannot stop a
-later one (H-60).
+later one.
 
 A second signal latches `force` and returns from the handler; it does not call
-`exit` from the signal path (H-60, Q24). The normal unwind still finishes the
+`exit` from the signal path. The normal unwind still finishes the
 current output batch, removes its temporary files, writes the partial report
 and manifest, and only then exits 130. Optional post-passes (`--recover free-stream`,
 `--recover metadata`) are skipped after the second signal so the report is not delayed.
 
-A third signal is the escape hatch (L5, D-122): it exits 130 at once from the
+A third signal is the escape hatch: it exits 130 at once from the
 `ctrlc` handler thread, without the report or the cleanup, and `*.tmp*` files
 may remain in the output directory. It exists because a run blocked where no
 stop check can run (a read of a hung mount or pipe, a stalled `syncfs`) ignores
@@ -913,11 +913,11 @@ notice on stderr that names what happens next. Only the handler exits;
 `Interrupt` and `dispatch_interrupt` merely count.
 
 The exit status is decided after the report is written, from the latch as it
-is then (D-123): 130 if a second signal arrived, else 4 after a single SIGINT,
+is then: 130 if a second signal arrived, else 4 after a single SIGINT,
 else 3 for an incomplete scan, else 0. The earlier single sample taken right
 after the scan now only gates the optional post-passes.
 
-A stop that lands while the image is still opening (L8, D-125) has no scan to
+A stop that lands while the image is still opening has no scan to
 report: the E01 reader polls `ContainerLimits.stop` (the SIGINT latch or the
 `--time-budget` deadline, which starts before the open) and ends with the typed
 error `image::OpenStopped`, which `cli::scan` maps with the same precedence
@@ -925,7 +925,7 @@ error `image::OpenStopped`, which `cli::scan` maps with the same precedence
 surface as the generic runtime error, exit 1, indistinguishable from a corrupt
 image. No other container polls the stop while opening.
 
-Coverage accounting never claims work that did not finish (H-34, H-60). When
+Coverage accounting never claims work that did not finish. When
 SIGINT or an expired `--time-budget` stops the scan pass, `bytes_scanned` is the
 sum of completely header-searched scan tasks (bounded by the planned bytes) and
 `throughput_mib_s` is `bytes_scanned / duration`, so a report carrying
@@ -958,13 +958,13 @@ only.
 
 ### 3.14. CLI and reporting
 
-- Four commands: `info`, `scan`, `image` (D-132, section 3.17) and `signatures`.
+- Four commands: `info`, `scan`, `image` (section 3.17) and `signatures`.
 - `--json-report` outputs all metadata and the file list.
 - `--csv-report` outputs a flat table.
 - `--quiet` and `--verbose` control the log level.
 - The default output directory must be empty; `--force` allows overwriting.
 
-H-45 kept every default report byte-identical while making the hygiene
+The report-hygiene work kept every default report byte-identical while making the hygiene
 signals explicit. A temporary-file cleanup failure still emits the coded
 `OUTPUT_CLEANUP_FAILED` warning and is also counted in `stats.cleanup_failed`;
 the field is omitted while zero, so reports from ordinary runs do not change.
@@ -972,9 +972,9 @@ A progress-printer panic is reported only under `--verbose`. The panic-free
 `indexing_slicing`/`unwrap_used`/`expect_used` lints now cover the four
 remaining top-level modules, and `signatures::analyze` takes a named
 `AnalyzeOptions` instead of positional scalars. Numeric-cast clippy lints are
-enabled as a non-gating advisory check (203 warnings on this tree, D-95).
+enabled as a non-gating advisory check (203 warnings on this tree).
 
-### 3.15. Evidence containers: gaps, clamping and policy (H-36)
+### 3.15. Evidence containers: gaps, clamping and policy
 
 Split discovery now lists every numeric sibling with the same stem and reads
 the contiguous run starting at the lowest present number. If a number is
@@ -982,14 +982,14 @@ missing before the last sibling, the image is read only up to the gap, the scan
 emits `SPLIT_SEGMENT_GAP` naming the missing numbers, and the run exits 3.
 Later segments are never concatenated and the size of a missing segment is
 never guessed. A complete segment set is unchanged. This is the user's Q17
-answer of 2026-12-06 (D-96): warn, exit 3, read only to the gap, and add no
+answer of 2026-12-06: warn, exit 3, read only to the gap, and add no
 zero-fill option.
 
 A dynamic VHD read is clamped to the declared current size even when the
 allocated block contains more bytes. The per-sector presence bitmap is still
 ignored by default; `--vhd-sector-bitmap honour` makes a cleared bit return
 zeroes, with bits read LSB-first inside each bitmap byte. This is the user's
-Q15 answer of 2026-12-06 (D-96): keep `ignore` as the default until a VHD
+Q15 answer of 2026-12-06: keep `ignore` as the default until a VHD
 written by a real tool validates `honour`; then make `honour` the default and
 report the number of differing sectors as a note.
 
@@ -998,7 +998,7 @@ instead of an arithmetic-overflow panic. The optional `detail` field is the only
 report-schema addition; no score, emission rule, output name or default path
 changed.
 
-### 3.16. Unreadable metadata is unknown, not empty (H-43)
+### 3.16. Unreadable metadata is unknown, not empty
 
 Filesystem metadata reads now carry the same `--on-read-error` policy and
 `unreadable_regions[]` log as image reads. A failed FAT32 or NTFS deleted-file
@@ -1017,11 +1017,11 @@ the payload to cover `entries x stride`; a short payload fails `xref_entries`
 and stays `partial`/`suspect`. A zero-width `/W[0]` now defaults each entry to
 type 1, per PDF 32000-1 7.5.8.2.
 
-### 3.17. Features from the comparison with commercial tools (D-128 to D-133)
+### 3.17. Features from the comparison with commercial tools
 
 Five features were added after comparing Lazare with commercial recovery tools.
-The filesystem support (D-128) is the default since D-133; the other four stay
-behind their own flag or command, for the reasons in D-133. Against the shipped
+The filesystem support is on by default; the other four stay
+behind their own flag or command, for the reasons recorded in `docs/DECISIONS.md`. Against the shipped
 binary, `ab_bench.py --matrix` gives 24 of 24 identical rows (report without
 timing keys, tree digest, exit code) on `mixed_fat32.img`, `mixed_ntfs.img` and
 the raw twin of `DeletedImage.e01`, and 28 of the 32 filesystem-aware rows on
@@ -1036,7 +1036,7 @@ are 0.163 s against 0.169 s (raw twin), 0.637 s against 0.637 s (E01) and
 0.052 s against 0.048 s (`mixed_fat32.img`). Each feature is described
 in `docs/DECISIONS.md` with its evidence and what it does not do.
 
-- **Filesystem support (D-128, default since D-133).** FAT12, FAT16 and exFAT
+- **Filesystem support (on by default).** FAT12, FAT16 and exFAT
   volumes, their deleted entries and names, the backup boot sector (FAT32
   sector 6, exFAT sector 12, NTFS last sector; warning `FS_BOOT_BACKUP_USED`,
   informational) and NTFS `$ATTRIBUTE_LIST` extension records. An exFAT
@@ -1051,7 +1051,7 @@ in `docs/DECISIONS.md` with its evidence and what it does not do.
   real volumes the metadata pass was found to flag every real non-resident
   deleted file `unsupported_mft_feature` and `parent_sequence_mismatch` (30 of 30
   and 20 of 20 on the NTFS benchmark images, with a `METADATA_UNSUPPORTED`
-  warning); D-133 fixed the two rules at their source (starting VCN at offset
+  warning); both rules were fixed at their source (starting VCN at offset
   0x10; the parent's own current sequence number), and the same files, hashes and
   exit status come out without the notes. A FAT12/16 boot sector is accepted only
   when the first FAT entry holds a media descriptor: in a soak of one million
@@ -1064,13 +1064,13 @@ in `docs/DECISIONS.md` with its evidence and what it does not do.
   exit 0: on a 16 MiB FAT16 image with four deleted files and one live file, five
   files before and four now, the four with names under `--recover metadata`;
   `--mode raw` still returns the five.
-- **`--html-report FILE` (D-129).** One self-contained page (no script, content
+- **`--html-report FILE`.** One self-contained page (no script, content
   security policy `default-src 'none'`, previews as `data:` URIs, every string
   from the image escaped), files grouped by EXIF camera and day. JPEG and PNG
   previews of at most 128 pixels within fixed memory and work bounds; PDFs, CMYK
   JPEGs and interlaced PNGs get placeholders. It is a viewer: nothing can be
   selected in it.
-- **`--save-session FILE` / `--resume FILE` (D-130).** The result of header
+- **`--save-session FILE` / `--resume FILE`.** The result of header
   discovery (the stage that reads the whole planned image) is kept as a JSON
   file and a later scan of the same image with other second-stage options
   starts after it. The file is untrusted input: another tool version, image
@@ -1081,19 +1081,19 @@ in `docs/DECISIONS.md` with its evidence and what it does not do.
   scan still completes. Measured: 0.65 s fresh against 0.06 s resumed on a
   1 GiB image, 0.56 s against 0.26 s on the E01, `files[]` identical. There is
   no resume from the middle of an interrupted discovery.
-- **`--fragment-max-pieces N` (D-131).** With `--recover fragments --validate decode`,
-  B-06 chains PNG chunk-CRC junctions through three to eight pieces. On a
+- **`--fragment-max-pieces N`.** With `--recover fragments --validate decode`,
+  fragment recovery chains PNG chunk-CRC junctions through three to eight pieces. On a
   synthetic FAT32 corpus (8 PNGs x 2 seeds per piece count) three pieces go from
   0 to 10 of 16 exact and four pieces from 0 to 9 of 16 with Pillow's 64 KiB IDAT
   chunks (the 13 failures are all a chunk cut twice, a documented limit), and
   16 of 16 each with 8 KiB chunks; no splice, no unexplained failure. A chain is
   written only when it is the single solution and the deep validator verifies
   the whole file. JPEG (content-based path search, CED) is not implemented; the
-  baseline is 0 of 54 for two to four pieces. It stays at 2 by default (D-133):
+  baseline is 0 of 54 for two to four pieces. It stays at 2 by default:
   the D1 profile with `--validate decode` is the same at 2 and at 4 (recall 5 of
   6, 0 splices, 0 of 24 false positives, 8.2 s and 8.1 s), but the evidence for
   three or more pieces is our own corpus builder only.
-- **`lazare image SOURCE -o FILE` (D-132).** A one-pass raw copy of an E01, VHD,
+- **`lazare image SOURCE -o FILE`.** A one-pass raw copy of an E01, VHD,
   VMDK, split or raw source through the same readers as `scan`: unreadable
   ranges are zero-filled and listed in a JSON map (exit 3), `--retries` gives
   a failing sector more attempts, `--sparse` leaves holes, the SHA-256 is of the
@@ -1352,7 +1352,7 @@ In addition to the synthetic benchmark, Lazare was run on the public DD image of
 | raw | 3.73 GiB | 3.418 s | 1,117.2 MiB/s | 113 | 205 | 0 | 318 |
 
 - 318/318 files `complete`, score 100; Pillow successfully opened and verified all 318; 276 unique SHA-256 values.
-  - Honesty note (H-33): the published "verified" wording records a historical structural check, not pixel decoding or a ground-truth precision/recall result. The current report field `validity` and the README state the distinction; this note does not change any published figure or hash.
+  - Honesty note: the published "verified" wording records a historical structural check, not pixel decoding or a ground-truth precision/recall result. The current report field `validity` and the README state the distinction; this note does not change any published figure or hash.
 - 73 JPEG candidates rejected; 38 JPEG images embedded in metadata blocked; no false PNG.
 - Raw and unallocated outputs are identical because the 1 GiB partition was quick-formatted (261,119/261,120 free clusters).
 - At least 178/318 files are media embedded in DOCX/PPTX (`word/media/`, `ppt/media/`), not standalone images. With no per-file ground truth, precision/recall cannot be computed; for details and limitations see [`CFREDS.md`](CFREDS.md).
@@ -1378,7 +1378,7 @@ Foremost and Scalpel use built-in signatures without deep structure checking. Fo
 - **Foremost — 40/44 `unknown_fp` are JPEG byte ranges located inside the corpus's PDF files.** The image PDF files in the corpus (`pdf_01/02/05/07/10`) embed JPEG images as DCTDecode; Foremost cuts those JPEG ranges out into separate `.jpg` files. The remaining 4 `unknown_fp` are prematurely truncated PDF files (ending only at the `%%EOF` of the first revision in `pdf_04_incremental`), also artifacts of the corpus's PDF files — none of them is a "false footer" outside the data.
 - **Scalpel — 40/54 `unknown_fp` are also JPEG images embedded in PDF files** (same mechanism as above); **4/54** are prematurely truncated incremental PDF files like Foremost's; the remaining **10/54** are JPEG sub-spans: 8 spans cut from the EXIF thumbnail of `jpeg_08_exif_thumb_900x700.jpg` (2 spans × 4 images — Scalpel matches the `\xff\xd8\xff`/`\xff\xd9` header/footer inside a larger JPEG file) and 2 empty 4-byte JPEG fragments (`FFD8 FFD9`) from the NTFS image.
 
-That is, **none of Foremost's/Scalpel's FP in this benchmark suite are coincidental byte sequences outside the data**: they are all images embedded in PDF files, prematurely truncated PDF revisions, or sub-spans (thumbnails) — truly "embedded-object / boundary" in nature rather than simple footer errors. Lazare avoids these types through nested suppression (by default) and a structural parser that selects the correct final `%%EOF`. This classification is not yet automated in the benchmark runner (`unknown_fp` is still aggregated), as recorded in `docs/REVIEW_RESPONSE.md` F-17; the 40/44 and 40/54 counts agree with the assessment in the guide D-01.
+That is, **none of Foremost's/Scalpel's FP in this benchmark suite are coincidental byte sequences outside the data**: they are all images embedded in PDF files, prematurely truncated PDF revisions, or sub-spans (thumbnails) — truly "embedded-object / boundary" in nature rather than simple footer errors. Lazare avoids these types through nested suppression (by default) and a structural parser that selects the correct final `%%EOF`. This classification is not yet automated in the benchmark runner (`unknown_fp` is still aggregated), as recorded in `docs/REVIEW_RESPONSE.md`; the 40/44 and 40/54 counts agree with the earlier assessment.
 
 PhotoRec has its own validator and cleaner output, but it still scans the whole image, so it recovers the 20 kept files in mixed images and misses some JPEG/PNG files due to its internal validation conditions.
 
@@ -1408,25 +1408,25 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
 6. **Tool versions.** Results are tied to Foremost 1.5.7, Scalpel 1.60, PhotoRec 7.2.
 7. **Complex fragmented MFT.** The current NTFS parser reads `$MFT` through a single unnamed `$DATA` attribute; images with an attribute list or multiple `$MFT` extents may not be fully supported. Oversized FAT tables (> 512 MiB) are also rejected to avoid unbounded memory allocation.
 8. **No real-world Windows testing.**
-9. **Search-space confound (F-16).** Lazare `unallocated` scans only free space, while Foremost/Scalpel/PhotoRec scan the whole image; part of the recall/FP difference on mixed images is *definitional* of the mode, not just a matter of carving-algorithm quality. The full pair of modes (baseline on the same unallocated blob, Lazare on the whole image with and without the validator) has not been run to separate these two factors — the figures in §5 must be read under the stated conditions only and must not be generalized.
-10. **Evidence-source scope (B-04).** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
-11. **Resource-budget scope (R-01/R-02).** `--max-memory` bounds carve buffers,
-   retained carved outputs and B-06 stitch buffers; it is not a total
+9. **Search-space confound.** Lazare `unallocated` scans only free space, while Foremost/Scalpel/PhotoRec scan the whole image; part of the recall/FP difference on mixed images is *definitional* of the mode, not just a matter of carving-algorithm quality. The full pair of modes (baseline on the same unallocated blob, Lazare on the whole image with and without the validator) has not been run to separate these two factors — the figures in §5 must be read under the stated conditions only and must not be generalized.
+10. **Evidence-source scope.** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
+11. **Resource-budget scope.** `--max-memory` bounds carve buffers,
+   retained carved outputs and fragment-recovery stitch buffers; it is not a total
    process-RSS allocator cap. The per-thread inflate buffers (at most 1 MiB
    each), JPEG/PDF decoder internals and allocator/page-table overhead are not
    fully charged or instrumented. The E01 chunk table (about 48 bytes per
    chunk) is outside the concurrent-buffer pool but is checked against
-   `--max-memory` when the image opens (D-118), so a very large acquisition
+   `--max-memory` when the image opens, so a very large acquisition
    needs a larger `--max-memory`.
    A `--repair` whose rebuilt file would exceed `--max-memory` is declined, not
    the file: it is carved unrepaired with `repair attempted, not validated` and
-   a `repair reason:` note (D-120).
+   a `repair reason:` note.
    PNG decode validation has an independent expected-size bound,
    `--max-validator-memory` (256 MiB default), and streams inflation through a fixed
    64 KiB buffer. Images above that bound are reported as `validation=partial`
    without being inflated. The default benchmark path does not use decode
    validation, so the frozen figures are unaffected.
-12. **Repair scope (H-21/H-04).** PDF reconstruction is limited to classic xref
+12. **Repair scope.** PDF reconstruction is limited to classic xref
     tables whose object headers and `/Root` or `/Type /Catalog` survive in the
     salvaged prefix; xref-stream-only or heavily damaged documents may remain
     `truncated` rather than be repaired. PNG crop repair covers non-interlaced
@@ -1436,7 +1436,7 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
     prefix; it does not recover bytes beyond the cut and is not byte-exact.
     Repaired outputs are excluded from exactness claims and the published
     benchmark does not enable `--repair`.
-13. **Read-error scope (H-22).** The executed evidence uses synthetic E01
+13. **Read-error scope.** The executed evidence uses synthetic E01
     sections and a failing mock `ImageSource`; no libewf-made E01, `.E02`
     multi-segment image, real block device or Windows read failure was
     available. Raw/split sectors are retried at a fixed 512-byte granularity,
@@ -1467,9 +1467,9 @@ On the test corpus, Lazare unallocated achieved a perfect 100/100 exact, 0 FP. T
 
 ### 7.2. Future work
 
-1. **Metadata-assisted fragmented file reassembly:** extend the two-fragment BGC stage by reading the deleted file's runlist from the MFT (NTFS) or directory entries (FAT32) when metadata remains, and measure recall/splice rate on fragmented profiles.
+1. **Metadata-assisted fragmented file reassembly:** extend the two-fragment recovery stage by reading the deleted file's runlist from the MFT (NTFS) or directory entries (FAT32) when metadata remains, and measure recall/splice rate on fragmented profiles.
 2. **Additional formats:** HEIC, TIFF, DOCX, ZIP, MP4; prioritize formats with a clear structure.
-3. **File systems:** exFAT, FAT12 and FAT16 are read by default since D-133 (D-128; verified against our own writers and `mkfs.fat`/`fsck.exfat`, not against volumes written by other implementations); ext4, APFS and HFS+ are not supported.
+3. **File systems:** exFAT, FAT12 and FAT16 are read by default (verified against our own writers and `mkfs.fat`/`fsck.exfat`, not against volumes written by other implementations); ext4, APFS and HFS+ are not supported.
 4. **Broader container support:** add EWF2/Ex01, encrypted E01, L01,
    differencing VHD, ESX/COWD and compressed streamOptimized VMDK behind the
    same `ImageSource` interface, with real acquisition-tool interoperability
@@ -1477,7 +1477,7 @@ On the test corpus, Lazare unallocated achieved a perfect 100/100 exact, 0 FP. T
 5. **Deeper validation:** decode JPEG entropy data to detect errors, fully parse PDF xref streams, and extend PNG validation beyond chunk structure, filter bytes and decoded length.
 6. **Speedups:** direct I/O, `io_uring`, or memory-mapping for large images.
 7. **Evaluate on CFReDS and real-world images**, adding independent ground truth.
-8. **Interface:** the terminal UI (D-126) and a read-only `--html-report` (D-129) exist; a page that lets a person mark files to keep does not.
+8. **Interface:** the terminal UI and a read-only `--html-report` exist; a page that lets a person mark files to keep does not.
 
 ---
 

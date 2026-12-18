@@ -233,14 +233,9 @@ fn hostile_text_from_the_image_is_inert_in_every_field() {
         warning.code = hostile.to_string();
         warning.message = hostile.to_string();
     }
-    report.warnings.push(lazare::scan::Warning {
-        code: hostile.to_string(),
-        message: hostile.to_string(),
-        file_type: None,
-        offset: None,
-        size: None,
-        count: None,
-    });
+    report
+        .warnings
+        .push(lazare::scan::Warning::new(hostile, hostile));
     let (page, _) = html::render(&report, dir.path(), &HtmlOptions::default());
     let lower = page.to_ascii_lowercase();
     for bad in ["<script", "<svg", "\u{202e}"] {

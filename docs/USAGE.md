@@ -72,6 +72,15 @@ than read partially: EWF2/Ex01, Lx01, LVF/L01, encrypted E01, differencing VHD,
 ESX/COWD and compressed streamOptimized VMDK. Convert those with another
 forensic tool first.
 
+When the input is a device, Lazare refuses to put any output on it: the
+carve directory, reports, session file, log file, and the image and map of
+`lazare image` must be on another disk. Writing to the disk being recovered
+reuses the free space that deleted files still occupy. A partition of the
+source disk counts as the same disk, and so does a volume (LVM, dm-crypt, RAID)
+built on it; another partition of a disk that is not the source does not.
+Pass `--allow-same-device` to override, for example when imaging one partition
+to another partition of the same disk.
+
 When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;
 `--on-read-error abort` stops instead.
@@ -248,6 +257,11 @@ a partial report, emits a coded warning and exits 3.
 Sizes take `K`, `M`, `G` or `T` (`64M`, `1.5G`); durations take `ms`, `s`,
 `m` or `h`, and a bare number is seconds.
 
+For `--max-candidates` and `--max-validator-memory`, `0` has always meant the
+default limit, not unlimited. It still works but prints a `DEPRECATED_OPTION`
+warning, and a later release will reject it; leave the option out for the
+default.
+
 ### Recovery methods (`--recover`)
 
 Header/footer carving always runs. Every method beyond it is one value of
@@ -293,7 +307,7 @@ usage error (exit 2), not a silent no-op.
   recover is counted. These rows have `metadata_notes` such as
   `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
   `mft_record_reused`; they are at most `structural`, never `verified`, and a
-  `METADATA_HISTORY` warning counts what each source read and added.
+  `METADATA_HISTORY` note counts what each source read and added.
 - **`--recover index`** (experimental) follows the index of an MP4
   (its sample table), a ZIP, DOCX, XLSX or PPTX (its central directory) or a
   SQLite database (its b-tree pages) through the free space of a detected
@@ -305,7 +319,7 @@ usage error (exit 2), not a silent no-op.
   `structural` for MP4. A result that more than one placement explains is
   `suspect`. Its row has a `join` block whose `method` is
   `index_mp4_sample_table`, `index_zip_central_directory` or
-  `index_sqlite_btree`. The `INDEX_REASSEMBLY` warning counts what the stage
+  `index_sqlite_btree`. The `INDEX_REASSEMBLY` note counts what the stage
   did. It runs after `--recover fragments` when both are given and leaves a
   head that `--recover fragments` joined alone.
 - **`--recover fragments`** joins a file split into two fragments when the gap
@@ -314,7 +328,7 @@ usage error (exit 2), not a silent no-op.
   join is written only if the validator proves the result, as `verified` for
   JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite, and as `structural`
   for MP4, which nothing decodes (`--verified-only` withholds those). Its row
-  has `source: bgc` and, for PNG, SQLite and MP4, a `join` block that says what
+  has `source: joined` and, for PNG, SQLite and MP4, a `join` block that says what
   proved it. `--fragment-max-gap`, `--fragment-max-candidates` and `--fragment-time-limit` bound
   it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
   `--fragment-max-pieces N` (up to 8) chains more than two PNG pieces.
@@ -518,7 +532,10 @@ lazare scan disk.img -o recovered --json -q > findings.ndjson
 In a pipe or a file there is no banner, colour or status line. `--color
 auto|always|never`, `--no-color` (and the `NO_COLOR` variable), `--no-banner`,
 `-q`, `-v`/`-vv`, `--debug` and `--log-file PATH` change only what is shown,
-never what is carved, the reports or the exit status. The banner is drawn with
+never what is carved, the reports or the exit status. `lazare info` and
+`lazare image` take `-q`, `-v` and `--log-file` too. A log file is refused when
+it names the source, a file the run writes, or a path on the device being read
+(unless `--allow-same-device`). The banner is drawn with
 block characters on terminals known to render them and as ASCII elsewhere.
 The full layout is in [Terminal output](UI.md).
 
@@ -528,7 +545,7 @@ Exit codes are part of the CLI contract and are stable across releases.
 
 | Code | Meaning | Report |
 |---|---|---|
-| `0` | Success: every planned region was scanned and no limit was hit. | Complete |
+| `0` | Success: every planned region was scanned and no limit was hit. An image with no filesystem at all, scanned whole in `auto` or `raw` mode, is a success with the note `NO_FILESYSTEM_FOUND`. | Complete |
 | `1` | Runtime error (I/O, no filesystem in `unallocated` mode, invalid image). | Partial, with `READ_ABORTED`, when the error happens mid-scan |
 | `2` | Invalid command line. | None |
 | `3` | **Finished but incomplete**: a region was skipped or a limit was reached. `warnings[]` says which. | Complete for what was scanned |
@@ -631,6 +648,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--fragment-max-pieces <N>` | `2` | Most fragments joined into one PNG; above 2 needs --validate decode (--recover fragments) |
 | `--output <DIR>` | `required` | Directory for the carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
+| `--allow-same-device` | `off` | Allow outputs on the device being recovered (they can overwrite deleted data) |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |
 | `--sync <WHEN>` | `batch` | When carved files are flushed to disk |
 | `--max-output <SIZE>` | `4G` | Most bytes written by one scan (0 = unlimited) |
@@ -644,9 +662,9 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--examiner <TEXT>` | `off` | Examiner name stored in the reports |
 | `--time-budget <DURATION>` | `0` | Stop after this long and write a partial report (0 = no limit) |
 | `--max-memory <SIZE>` | `1G` | Working memory for carve, join and write buffers. Carved files are streamed, not held in RAM; the E01 chunk table and per-thread inflate buffers are outside this pool, so it is not a cap on total memory |
-| `--max-candidates <N>` | `1000000` | Most header candidates evaluated (0 = the default limit) |
+| `--max-candidates <N>` | `1000000` | Most header candidates evaluated |
 | `--max-work-per-candidate <SIZE>` | `268435456` | Bytes analysed and validated for one candidate (0 = unlimited) |
-| `--max-validator-memory <SIZE>` | `268435456` | Working memory of one decode validator (0 = the default) |
+| `--max-validator-memory <SIZE>` | `268435456` | Working memory of one decode validator |
 | `--max-container-sections <N>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
 | `--threads <N>` | `0` | Worker threads (0 = one per CPU) |
 | `--chunk-size <SIZE>` | `4M` | Bytes read per chunk for parallel scanning |

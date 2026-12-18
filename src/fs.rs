@@ -1207,7 +1207,8 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
     // Superfloppy / directly formatted volume image: the whole image is one
     // volume and there is no partition structure to report (same precedence
     // as `detect`).
-    if let Ok(Some(mut fs)) = probe_or_backup(source, (0, len, len), (None, None)) {
+    let at_zero = probe_or_backup(source, (0, len, len), (None, None));
+    if let Ok(Some(mut fs)) = at_zero {
         fs.partition_index = None;
         return Ok(VolumeSet {
             volumes: vec![fs],
@@ -1222,7 +1223,15 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
 
     let parts = read_partition_table(source, len)?;
     if parts.is_empty() {
-        bail!("{NOT_FOUND_AT_ZERO}");
+        // D-168: a filesystem recognised at offset 0 but unreadable is a
+        // damaged volume; nothing recognisable at all is a plain raw image.
+        if at_zero.is_err() {
+            bail!("{NOT_FOUND_AT_ZERO}");
+        }
+        if let Some(name) = foreign_filesystem(source, len) {
+            bail!("{NOT_FOUND_AT_ZERO}; the image holds {name}, which Lazare does not parse");
+        }
+        return Err(NoFilesystem.into());
     }
 
     let mut volumes = Vec::new();
@@ -1373,6 +1382,51 @@ const SUPPORTED: &str = "FAT12/16/32, exFAT or NTFS";
 const NOT_FOUND_AT_ZERO: &str =
     "no FAT32/NTFS filesystem found at offset 0 (FAT12/16 and exFAT were tried too) \
 and no usable MBR/GPT partition table";
+
+/// Signatures of filesystems and encrypted volumes Lazare does not parse, as
+/// `(offset, magic, name)`. A match means the image is a volume whose live
+/// files the raw scan cannot tell apart, so it stays a degraded run (D-168).
+const FOREIGN_SIGNATURES: &[(u64, &[u8], &str)] = &[
+    (0, b"XFSB", "an XFS volume"),
+    (0, b"LUKS\xba\xbe", "a LUKS-encrypted volume"),
+    (3, b"-FVE-FS-", "a BitLocker-encrypted volume"),
+    (3, b"ReFS", "a ReFS volume"),
+    (32, b"NXSB", "an APFS container"),
+    (1024, b"H+", "an HFS+ volume"),
+    (1024, b"HX", "an HFSX volume"),
+    (1080, b"\x53\xef", "an ext2/3/4 volume"),
+    (32769, b"CD001", "an ISO 9660 file system"),
+    (65600, b"_BHRfS_M", "a Btrfs volume"),
+];
+
+/// Name the unsupported filesystem at offset 0, if one of
+/// [`FOREIGN_SIGNATURES`] matches. A read error counts as no match.
+fn foreign_filesystem(source: &dyn ImageSource, len: u64) -> Option<&'static str> {
+    FOREIGN_SIGNATURES
+        .iter()
+        .find_map(|&(offset, magic, name)| {
+            let end = offset.checked_add(magic.len() as u64)?;
+            if end > len {
+                return None;
+            }
+            let bytes = read_vec_at(source, offset, magic.len()).ok()?;
+            (bytes == magic).then_some(name)
+        })
+}
+
+/// [`detect_all`] found no filesystem signature at offset 0 and no partition
+/// table: the image holds nothing a filesystem parser recognises (D-168).
+/// Displays as the "not found at offset 0" message, like the error for a damaged volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoFilesystem;
+
+impl std::fmt::Display for NoFilesystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NOT_FOUND_AT_ZERO)
+    }
+}
+
+impl std::error::Error for NoFilesystem {}
 
 /// The error for a partition table none of whose entries holds a volume.
 const NOT_FOUND_IN_TABLE: &str =
@@ -1736,6 +1790,24 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::time::Instant;
+
+    /// D-168: a blank image is a plain raw image; one that holds an
+    /// unsupported filesystem stays a detection failure that names it.
+    #[test]
+    fn d168_blank_image_is_no_filesystem_but_ext4_is_named() {
+        use crate::io::tests::MemSource;
+        let blank = MemSource::new(vec![0u8; 128 * 1024]);
+        let err = detect_all(&blank, 128 * 1024).unwrap_err();
+        assert!(err.downcast_ref::<NoFilesystem>().is_some(), "{err:#}");
+        assert_eq!(err.to_string(), NOT_FOUND_AT_ZERO);
+
+        let mut ext = vec![0u8; 128 * 1024];
+        ext[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+        let ext = MemSource::new(ext);
+        let err = detect_all(&ext, 128 * 1024).unwrap_err();
+        assert!(err.downcast_ref::<NoFilesystem>().is_none());
+        assert!(err.to_string().contains("ext2/3/4"), "{err:#}");
+    }
 
     /// The pre-H-37 implementation, kept only as the differential oracle.
     fn flatten_regions_oracle(

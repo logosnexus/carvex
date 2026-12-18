@@ -752,7 +752,7 @@ fn metadata_carved_file(spec: &MetadataRowSpec<'_>, ctx: &MetadataPassCtx<'_>) -
         partition_index: spec.volume.partition_index,
         extent_id: 0,
         allocated: Some(false),
-        source: "metadata".to_string(),
+        source: crate::scan::file_source::METADATA.to_string(),
         fragments: spec.fragments.clone(),
         validation_checks: spec
             .detail
@@ -811,7 +811,7 @@ fn clip_warning(
 /// a repaired, trimmed or stitched row never matches by accident.
 fn extended_row(existing: &[CarvedFile], physical: u64, data: &[u8]) -> Option<usize> {
     existing.iter().position(|row| {
-        row.source == "carve"
+        row.source == crate::scan::file_source::CARVE
             && row.offset == physical
             && !row.repaired
             && row.sha256_output.is_none()

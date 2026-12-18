@@ -92,11 +92,11 @@ The JSON report (schema 2, the default) is described by the published
 | `filesystem`, `volumes[]` | Every detected volume or partition, with geometry and whether it was scanned. |
 | `regions[]` | A sorted, disjoint coverage map of the whole image: `free`, `allocated`, `gap`, `unsupported` or `mixed`, each with `scanned` and `may_contain_allocated`. Scanned rows add up to `bytes_scanned`. |
 | `stats` | Candidates found, files carved, rejection reasons, extents and bytes scanned. |
-| `warnings[]` | Coded `{code, message}` entries for anything not fully processed. |
+| `warnings[]` | Coded `{code, message}` entries for anything not fully processed. An entry with `severity: info` is a note, not a problem: `FREE_STREAM`, `INDEX_REASSEMBLY`, `METADATA` and `METADATA_HISTORY` sum up what an opt-in method did, and `NO_FILESYSTEM_FOUND` says the image held no filesystem and was scanned whole. |
 | `unreadable_regions[]` | `{offset, len, reason}` for every source range that could not be read. |
 | `internal_errors[]` | A contained panic in one candidate's analysis, with its offset and type. |
 | `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |
-| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. A fragment join has `source: bgc`, two `fragments[]` and, when a method proved its geometry, a `join` block whose `method` is `png_chunk_crc`, `sqlite_page_walk` or `mp4_nal_walk`. |
+| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. A fragment join has `source: joined`, two `fragments[]` and, when a method proved its geometry, a `join` block whose `method` is `png_chunk_crc`, `sqlite_page_walk` or `mp4_nal_walk`. |
 
 `--report-schema 1` writes the older schema-1 shape and omits every schema-2
 field. Published fields are never renamed or retyped; new information is only
@@ -183,7 +183,8 @@ Common warning codes:
 | Code | Meaning |
 |---|---|
 | `VOLUME_NOT_SCANNED`, `GAP_NOT_SCANNED` | A volume or gap was excluded by `--partition` or `--no-gaps`. |
-| `VOLUME_UNSUPPORTED`, `FS_DETECTION_FAILED` | No supported filesystem was found; the region was scanned raw. |
+| `VOLUME_UNSUPPORTED`, `FS_DETECTION_FAILED` | A filesystem Lazare does not parse (or a damaged one) was found; the region was scanned raw, live files included. |
+| `NO_FILESYSTEM_FOUND` (note) | The image has no filesystem signature and no partition table; it was scanned whole as raw data. Not a reason for exit code 3. |
 | `VOLUME_PARSE_FAILED` | A recognised partition could not be parsed; it was scanned raw. |
 | `FS_BOOT_BACKUP_USED` | Sector 0 was unusable and the backup boot sector was used. |
 | `IMAGE_MODIFIED` | The source changed while it was being scanned. |

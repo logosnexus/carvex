@@ -221,6 +221,7 @@ const USER_DOCS: &[&str] = &[
     "docs/HOW_IT_WORKS.md",
     "docs/LIMITATIONS.md",
     "docs/REPORTS.md",
+    "docs/REPORT.md",
     "docs/report.schema.json",
     "docs/examples/lazare.toml",
 ];

@@ -186,9 +186,13 @@ fn no_banner_removes_the_logo_even_when_colour_is_forced() {
 
 #[test]
 fn quiet_keeps_findings_warnings_and_errors_only() {
-    // No `--no-fs`: the raw scan of an image without a filesystem warns.
+    // No `--no-fs`: the raw scan of an image that holds an unsupported
+    // filesystem (an ext4 signature) warns.
     let dir = tempfile::tempdir().unwrap();
-    let image = image_file(dir.path());
+    let mut data = mixed_raw_image();
+    data[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+    let image = dir.path().join("ext.img");
+    fs::write(&image, data).unwrap();
     let o = Command::new(bin())
         .args([
             "scan",
@@ -1393,5 +1397,145 @@ fn info_on_a_terminal_shows_the_banner_and_no_banner_removes_it() {
             wanted,
             "{extra:?}:\n{text}"
         );
+    }
+}
+
+/// D-169: `info` and `image` take `-q`, `-v` and `--log-file` like `scan`.
+#[test]
+fn d169_info_and_image_write_a_log_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("fat.img");
+    fs::write(&image, common::fat32_volume()).unwrap();
+
+    let info_log = dir.path().join("info.log");
+    let o = Command::new(bin())
+        .args(["info", image.to_str().unwrap(), "-v", "--log-file"])
+        .arg(&info_log)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("FAT32"), "{}", out(&o));
+    assert!(fs::metadata(&info_log).is_ok(), "no info log written");
+
+    let image_log = dir.path().join("image.log");
+    let copy = dir.path().join("copy.raw");
+    let o = Command::new(bin())
+        .args(["image", image.to_str().unwrap(), "-o"])
+        .arg(&copy)
+        .arg("--log-file")
+        .arg(&image_log)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(err(&o).contains("Imaging"), "{}", err(&o));
+    let log = fs::read_to_string(&image_log).unwrap();
+    assert!(log.contains("Imaging"), "{log}");
+
+    let o = Command::new(bin())
+        .args(["image", image.to_str().unwrap(), "-q", "-o"])
+        .arg(dir.path().join("quiet.raw"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        !err(&o).contains("Imaging"),
+        "-q still printed progress: {}",
+        err(&o)
+    );
+}
+
+/// D-169: a log file that names the evidence or the image being written is
+/// refused before anything is opened, so the evidence is never appended to.
+#[test]
+fn d169_log_file_over_the_source_or_output_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("fat.img");
+    let data = common::fat32_volume();
+    fs::write(&image, &data).unwrap();
+
+    let o = Command::new(bin())
+        .args(["info", image.to_str().unwrap(), "--log-file"])
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("--log-file"), "{}", err(&o));
+
+    let copy = dir.path().join("copy.raw");
+    for log in [&image, &copy] {
+        let o = Command::new(bin())
+            .args(["image", image.to_str().unwrap(), "-o"])
+            .arg(&copy)
+            .arg("--log-file")
+            .arg(log)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+        assert!(err(&o).contains("--log-file"), "{}", err(&o));
+    }
+    assert_eq!(fs::read(&image).unwrap(), data, "the evidence changed");
+    assert!(!copy.exists());
+}
+
+/// D-169: 0 for these two limits means the default, unlike the limits where
+/// it means unlimited; it still works but is warned about.
+#[test]
+fn d169_zero_meaning_default_is_deprecated() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_file(dir.path());
+    let o = Command::new(bin())
+        .args([
+            "scan",
+            image.to_str().unwrap(),
+            "-o",
+            dir.path().join("out").to_str().unwrap(),
+            "--no-fs",
+            "--mode",
+            "raw",
+            "--min-size",
+            "1",
+            "--max-candidates",
+            "0",
+            "--max-validator-memory",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let e = err(&o);
+    assert_eq!(o.status.code(), Some(0), "{e}");
+    assert_eq!(finding_lines(&e).len(), 3, "{e}");
+    for flag in ["--max-candidates 0", "--max-validator-memory 0"] {
+        assert!(
+            e.lines()
+                .any(|l| l.contains("warning[DEPRECATED_OPTION]") && l.contains(flag)),
+            "{flag}: {e}"
+        );
+    }
+}
+
+/// D-170: a directory given as the image is named in the error.
+#[test]
+fn d170_a_directory_input_is_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["info".to_string()],
+        vec![
+            "scan".to_string(),
+            "-o".to_string(),
+            dir.path().join("out").to_str().unwrap().to_string(),
+        ],
+    ] {
+        let o = Command::new(bin())
+            .args(&args)
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        let e = err(&o);
+        assert_eq!(o.status.code(), Some(1), "{e}");
+        assert!(
+            e.contains("is a directory; give a disk image file or a device"),
+            "{e}"
+        );
+        assert!(e.contains(dir.path().to_str().unwrap()), "{e}");
     }
 }

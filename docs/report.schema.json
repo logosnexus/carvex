@@ -113,6 +113,7 @@
         "properties": {
           "code": { "type": "string" },
           "message": { "type": "string" },
+          "severity": { "enum": ["info"], "description": "Present and \"info\" for a note: a summary of what an opt-in recovery method did (FREE_STREAM, INDEX_REASSEMBLY, METADATA, METADATA_HISTORY) or NO_FILESYSTEM_FOUND for an image scanned whole because it holds no filesystem; absent for a warning." },
           "type": { "type": "string", "description": "File type for a candidate-specific warning." },
           "offset": { "type": "integer", "minimum": 0, "description": "Source byte offset for a candidate-specific warning." },
           "size": { "type": "integer", "minimum": 0, "description": "Candidate size for a candidate-specific warning." },
@@ -378,7 +379,7 @@
         "partition_index": { "type": ["integer", "null"], "minimum": 1 },
         "extent_id": { "type": "integer", "minimum": 0 },
         "allocated": { "type": ["boolean", "null"] },
-        "source": { "type": "string" },
+        "source": { "enum": ["carve", "joined", "metadata", "free-stream"], "description": "How the file was found: carve (one contiguous run), joined (fragments joined by fragment recovery or reassembly), metadata (a deleted directory entry), free-stream (the volume's free space read as one stream)" },
         "fragments": { "type": "array", "items": { "$ref": "#/$defs/extent" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/validation_check" }, "description": "Structured checks actually performed for this file" },
         "fragment_checks": { "type": "integer", "minimum": 0, "description": "Deep-validation checks made for a fragment-recovery stitch" },

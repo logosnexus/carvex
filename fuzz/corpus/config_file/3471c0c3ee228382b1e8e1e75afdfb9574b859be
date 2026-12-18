@@ -1,0 +1,4 @@
+[scan]
+mode = "raw"
+types = ["jpeg", "png"]
+max-output = "1G"
