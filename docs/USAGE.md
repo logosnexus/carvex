@@ -498,9 +498,10 @@ lazare --config case.toml scan disk.img -o recovered --types pdf   # replaces th
   they came from the file or the command line. The run summary shows a
   `Config` row.
 
-A commented example with every section is in
-[`docs/examples/lazare.toml`](examples/lazare.toml); a test checks that it is
-valid for every command.
+[`docs/examples/lazare.toml`](examples/lazare.toml) lists every option of
+every command with its default, one commented line each, ready to uncomment;
+tests check that the file lists each option once, under its own section, and
+that every line is valid when set.
 
 ## Terminal output and scripting
 

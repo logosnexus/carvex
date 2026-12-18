@@ -716,18 +716,110 @@ mod tests {
         }
     }
 
+    const EXAMPLE: &str = include_str!("../../docs/examples/lazare.toml");
+
+    fn command_line(table: &str) -> Vec<&'static str> {
+        match table.split('.').next().unwrap_or_default() {
+            "info" => vec!["info", "disk.img"],
+            "image" => vec!["image", "/dev/null", "-o", "copy.E01"],
+            _ => vec!["scan", "disk.img", "-o", "out"],
+        }
+    }
+
+    fn parse_with(config: &str, table: &str) -> Result<Cli, clap::Error> {
+        let f = file(config);
+        let path = f.path().to_str().unwrap().to_string();
+        let mut list = vec!["--config", path.as_str()];
+        list.extend(command_line(table));
+        parse(&list)
+    }
+
+    /// `(table, key, value)` of every `# key = value` line of the example.
+    fn example_options() -> Vec<(String, String, String)> {
+        let mut table = String::new();
+        let mut out = Vec::new();
+        for line in EXAMPLE.lines() {
+            if let Some(name) = line.strip_prefix('[') {
+                table = name.split(']').next().unwrap().to_string();
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("# ") else {
+                continue;
+            };
+            let Some((key, value)) = rest.split_once(" = ") else {
+                continue;
+            };
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+                continue;
+            }
+            let value = value.split("  #").next().unwrap().trim().to_string();
+            out.push((table.clone(), key.to_string(), value));
+        }
+        out
+    }
+
     #[test]
-    fn d158_the_example_file_is_valid_for_every_command() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/examples/lazare.toml");
-        for list in [
-            vec!["--config", path, "scan", "disk.img", "-o", "out"],
-            vec!["--config", path, "info", "disk.img"],
-            vec!["--config", path, "image", "/dev/null", "-o", "copy.E01"],
-            vec!["--config", path, "signatures"],
-        ] {
-            if let Err(err) = parse(&list) {
-                panic!("{list:?}: {err}");
+    fn d158_the_example_file_parses_as_shipped() {
+        for table in ["scan", "info", "image"] {
+            if let Err(err) = parse_with(EXAMPLE, table) {
+                panic!("{table}: {err}");
             }
         }
+    }
+
+    #[test]
+    fn d158_every_line_of_the_example_is_valid_when_set() {
+        let options = example_options();
+        assert!(options.len() > 80, "found only {} options", options.len());
+        for (table, key, value) in options {
+            let mut config = String::new();
+            if !table.is_empty() {
+                config.push_str(&format!("[{table}]\n"));
+            }
+            if key.starts_with("fragment-") || key == "history-sources" {
+                config.push_str("recover = [\"fragments\", \"ntfs-history\"]\n");
+            }
+            config.push_str(&format!("{key} = {value}\n"));
+            let target = if table.is_empty() {
+                "scan"
+            } else {
+                table.as_str()
+            };
+            if let Err(err) = parse_with(&config, target) {
+                panic!("[{table}] {key} = {value}: {err}");
+            }
+        }
+    }
+
+    /// The example lists every option, each once, under its own section.
+    #[test]
+    fn d158_the_example_lists_every_option_once() {
+        use clap::CommandFactory;
+        let mut root = Cli::command();
+        root.build();
+        let listed = example_options();
+        let mut expected: Vec<(String, String)> = root
+            .get_arguments()
+            .filter(|a| a.is_global_set() && super::usable(a) && !a.is_hide_set())
+            .map(|a| (String::new(), a.get_long().unwrap().to_string()))
+            .collect();
+        for command in root.get_subcommands() {
+            for arg in command.get_arguments() {
+                if super::usable(arg) && !arg.is_global_set() && !arg.is_hide_set() {
+                    let section = arg.get_help_heading().unwrap().to_lowercase();
+                    expected.push((
+                        format!("{}.{section}", command.get_name()),
+                        arg.get_long().unwrap().to_string(),
+                    ));
+                }
+            }
+        }
+        let mut got: Vec<(String, String)> = listed
+            .into_iter()
+            .map(|(table, key, _)| (table, key))
+            .collect();
+        expected.sort();
+        got.sort();
+        assert_eq!(got, expected);
     }
 }

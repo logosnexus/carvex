@@ -14,8 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   global options come first. An option typed on the command line replaces the
   file's value. Unknown keys, a key in the wrong section, a key set twice and
   bad values are usage errors (exit 2) that name the file, key and line; the
-  same dependency checks apply as on the command line. An example is in
-  `docs/examples/lazare.toml`. `toml_edit` (already in the tree) becomes a
+  same dependency checks apply as on the command line. `docs/examples/lazare.toml`
+  lists every option with its default. `toml_edit` (already in the tree) becomes a
   direct dependency.
 - **`--recover ntfs-history` with `--history-sources logfile,usn,vss|all`** (D-153, opt-in, implies `--recover metadata`): on NTFS, recover deleted files whose `$MFT` record was reused
   by a new file. Old record images are rebuilt from `$LogFile` (the image
