@@ -186,9 +186,13 @@ fn no_banner_removes_the_logo_even_when_colour_is_forced() {
 
 #[test]
 fn quiet_keeps_findings_warnings_and_errors_only() {
-    // No `--no-fs`: the raw scan of an image without a filesystem warns.
+    // No `--no-fs`: the raw scan of an image that holds an unsupported
+    // filesystem (an ext4 signature) warns.
     let dir = tempfile::tempdir().unwrap();
-    let image = image_file(dir.path());
+    let mut data = mixed_raw_image();
+    data[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+    let image = dir.path().join("ext.img");
+    fs::write(&image, data).unwrap();
     let o = Command::new(bin())
         .args([
             "scan",

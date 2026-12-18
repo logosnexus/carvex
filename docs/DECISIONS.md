@@ -6320,3 +6320,18 @@ scanned. Adding its byte count to `bytes_scanned` made the field larger than
 the image and broke the rule that it equals the sum of the scanned regions,
 which throughput and coverage checks rely on. The nested pass's duration and
 result counters are still added; its byte count is not.
+
+## D-168. A whole-image scan of an image with no filesystem is complete (2026-12-18)
+
+Exit code 3 means evidence was left unscanned or the run was degraded. In
+`auto` and `raw` mode a raw image with no filesystem (a memory card dump, a
+wiped disk, a blank image) is read in full, yet every such run exited 3, so
+scripts could not tell a clean raw scan from a skipped region.
+
+`detect_all` now returns the typed `NoFilesystem` error (same message) only
+when nothing at offset 0 is recognised, no partition table exists, and none of
+a short list of foreign filesystem and encryption signatures matches. That case
+becomes the info note `NO_FILESYSTEM_FOUND`. A supported volume that fails to
+parse, or a foreign filesystem whose live files the raw scan cannot tell apart,
+stays `FS_DETECTION_FAILED` with exit 3, and the message now names the foreign
+filesystem. `unallocated` and `allocated` modes still fail with exit 1.

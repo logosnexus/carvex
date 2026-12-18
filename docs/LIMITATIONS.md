@@ -10,7 +10,11 @@ behind it where one exists.
 - **Filesystems.** Only FAT12, FAT16, FAT32, exFAT and NTFS allocation
   metadata is read. ext4, APFS, HFS+, XFS, Btrfs and other filesystems are not
   parsed: such a volume (or one Lazare cannot parse) is scanned raw with the
-  warning `FS_DETECTION_FAILED`, which includes live files.
+  warning `FS_DETECTION_FAILED`, which includes live files. An unpartitioned
+  volume is recognised as foreign only by its signature (ext2/3/4, XFS,
+  Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS or BitLocker); anything else with no
+  partition table is treated as raw data and gets the note
+  `NO_FILESYSTEM_FOUND`.
 - **Tested writers.** The FAT12/16 and exFAT readers were verified against
   `mkfs.fat`, `fsck.exfat`, `dump.exfat` and Lazare's own fixture writers, and
   NTFS against ntfs-3g volumes; volumes written by other implementations have

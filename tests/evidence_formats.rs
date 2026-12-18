@@ -206,11 +206,11 @@ fn stdin_scan_reports_stdin_as_the_source() {
         .write_all(&mixed_raw_image())
         .unwrap();
     let result = child.wait_with_output().unwrap();
-    // The fixture has no filesystem, so the normal FS detection warning is
-    // expected and the CLI keeps its documented incomplete-run exit code.
+    // The fixture has no filesystem: the whole stream is scanned raw and the
+    // run is complete, with an info note (D-168).
     assert_eq!(
         result.status.code(),
-        Some(3),
+        Some(0),
         "stderr: {}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -220,7 +220,7 @@ fn stdin_scan_reports_stdin_as_the_source() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|w| w["code"] == "FS_DETECTION_FAILED"));
+        .any(|w| w["code"] == "NO_FILESYSTEM_FOUND"));
     assert_eq!(report["image"], "-");
     assert_eq!(report["input"]["path"], "-");
     assert_eq!(report["input"]["format"], "stdin");

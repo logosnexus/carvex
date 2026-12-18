@@ -679,10 +679,21 @@ fn detect_all_selection(
                 return Err(e).context("filesystem detection failed");
             }
             let mut selection = ScanSelection::default();
-            selection.warnings.push(Warning::new(
-                "FS_DETECTION_FAILED",
-                format!("filesystem detection failed; used raw scan: {e:#}"),
-            ));
+            // D-168: an image with no filesystem signature and no partition
+            // table is scanned whole, as asked; that is a note, not a
+            // degraded run. A recognised but unreadable volume still is.
+            let warning = if e.downcast_ref::<fs::NoFilesystem>().is_some() {
+                Warning::new(
+                    "NO_FILESYSTEM_FOUND",
+                    format!("{e}; the whole image was scanned as raw data"),
+                )
+            } else {
+                Warning::new(
+                    "FS_DETECTION_FAILED",
+                    format!("filesystem detection failed; used raw scan: {e:#}"),
+                )
+            };
+            selection.warnings.push(warning);
             Ok(selection)
         }
         Ok(set) => {

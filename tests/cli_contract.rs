@@ -172,8 +172,10 @@ fn report_schema_one_has_the_v01_shape() {
     assert!(!stats.contains_key("trimmed_tail"));
 }
 
+/// D-168: an image with no filesystem at all is scanned whole, as asked; the
+/// run is complete, so it exits 0 with an info note.
 #[test]
-fn auto_mode_without_a_filesystem_falls_back_to_raw_with_exit_three() {
+fn auto_mode_without_a_filesystem_scans_raw_and_exits_zero() {
     let dir = tempfile::tempdir().unwrap();
     let image = image_file(dir.path());
     let out_dir = dir.path().join("out");
@@ -190,17 +192,46 @@ fn auto_mode_without_a_filesystem_falls_back_to_raw_with_exit_three() {
         "--json-report",
         report_path.to_str().unwrap(),
     ]);
-    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
-    assert!(
-        stderr(&out).contains("filesystem detection failed; used raw scan"),
-        "stderr: {}",
-        stderr(&out)
-    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert!(!stdout(&out).contains("panicked"));
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["mode"], "raw");
-    assert!(!report["warnings"].as_array().unwrap().is_empty());
+    let warnings = report["warnings"].as_array().unwrap();
+    let note = warnings
+        .iter()
+        .find(|w| w["code"] == "NO_FILESYSTEM_FOUND")
+        .unwrap_or_else(|| panic!("no NO_FILESYSTEM_FOUND note in {warnings:?}"));
+    assert_eq!(note["severity"], "info");
+    assert!(warnings.iter().all(|w| w["code"] != "FS_DETECTION_FAILED"));
+}
+
+/// D-168: an unsupported filesystem is still scanned raw, but its live files
+/// cannot be told apart, so the run stays incomplete (exit 3) and the
+/// warning names what was found.
+#[test]
+fn auto_mode_on_an_unsupported_filesystem_exits_three() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = mixed_raw_image();
+    data[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+    let image = dir.path().join("ext.img");
+    fs::write(&image, data).unwrap();
+    let out = run(&[
+        "scan",
+        image.to_str().unwrap(),
+        "-o",
+        dir.path().join("out").to_str().unwrap(),
+        "--quiet",
+        "--min-size",
+        "1",
+    ]);
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("warning[FS_DETECTION_FAILED]"),
+        "stderr: {err}"
+    );
+    assert!(err.contains("ext2/3/4"), "stderr: {err}");
 }
 
 #[test]

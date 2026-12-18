@@ -288,8 +288,7 @@ pub struct Warning {
     pub code: String,
     /// Human-readable message.
     pub message: String,
-    /// `"info"` for a summary of what an opt-in stage did (see
-    /// [`INFO_CODES`]); omitted for a warning.
+    /// `"info"` for a note (see [`INFO_CODES`]); omitted for a warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub severity: Option<&'static str>,
     /// Detected file type when the warning concerns one candidate (H-25).
@@ -307,14 +306,16 @@ pub struct Warning {
     pub count: Option<u64>,
 }
 
-/// D-164: codes that summarise what an opt-in recovery method did. They are
-/// notes, not problems: shown as `note[CODE]`, written with
-/// `"severity": "info"`, and never a reason for exit code 3.
+/// D-164: codes that summarise what an opt-in recovery method did, and
+/// (D-168) the note that an image held no filesystem at all. They are notes,
+/// not problems: shown as `note[CODE]`, written with `"severity": "info"`,
+/// and never a reason for exit code 3.
 pub const INFO_CODES: &[&str] = &[
     "FREE_STREAM",
     "INDEX_REASSEMBLY",
     "METADATA",
     "METADATA_HISTORY",
+    "NO_FILESYSTEM_FOUND",
 ];
 
 fn severity_of(code: &str) -> Option<&'static str> {

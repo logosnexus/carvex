@@ -4995,3 +4995,15 @@ src/cli.rs add_free_stream_stats no longer adds stream bytes_scanned.
 Test tests/free_stream.rs d167_free_stream_does_not_count_image_bytes_twice
 (same bytes_scanned with and without --recover free-stream, <= image_size).
 ```
+
+### A whole-image scan of an image with no filesystem is complete — D-168 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/fs.rs: NoFilesystem error, FOREIGN_SIGNATURES + foreign_filesystem();
+src/cli.rs detect_all_selection maps NoFilesystem to NO_FILESYSTEM_FOUND;
+INFO_CODES gains it. Tests: fs d168 unit test; cli_contract
+auto_mode_without_a_filesystem_scans_raw_and_exits_zero and
+auto_mode_on_an_unsupported_filesystem_exits_three; evidence_formats stdin and
+ui_output quiet test updated. Docs: USAGE exit codes, REPORTS, LIMITATIONS,
+report.schema.json.
+```
