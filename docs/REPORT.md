@@ -610,6 +610,15 @@ translated back to free extents; the report adds `options.free_stream: true`
 and a bounded `FREE_STREAM` warning. No default output field, CSV column,
 output filename or benchmark metric changes when the flag is absent.
 
+The second pass shares the run's limits and write path: it may write
+only what is left of `--max-output` (an `OUTPUT_LIMIT` warning and exit 3 when
+results were left out), keeps its scratch files in a hidden directory inside
+`-o` and moves accepted files into place with the same atomic, symlink-safe
+rename as the normal pass, and its files are listed in `SHA256SUMS` when
+`--manifest` is on. The volume-level stages (`fragments`, `images`, `index`)
+run once, in the normal pass; the second pass does not report them as
+skipped.
+
 The acceptance run in `bench/results/h27_free_stream.txt` used 40 synthetic
 FAT32 trials per family from the frozen JPEG/PNG corpus with a live allocated
 island: 80/80 exact SHA-256 (Wilson 95% lower bound 0.954). The matching

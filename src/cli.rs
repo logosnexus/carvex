@@ -1014,6 +1014,7 @@ fn run_free_stream_pass<'a>(
     ctx: &ScanContext,
     interrupt: scan::Interrupt,
     temp_dir: &'a Path,
+    output_budget: u64,
 ) -> Result<(FreeStreamSource<'a>, Option<ScanReport>)> {
     let stream = FreeStreamSource::new(physical, &volume.free_extents);
     if stream.is_empty() {
@@ -1025,6 +1026,18 @@ fn run_free_stream_pass<'a>(
     let mut opts = base_opts.clone();
     opts.mode = ScanMode::Raw;
     opts.free_stream = false;
+    // D-160: the nested scan may only spend what the normal pass left of
+    // `--max-output` (0 still means unlimited here: the caller never passes
+    // an exhausted budget). Its manifest is never wanted: the real one is
+    // rewritten after the merge.
+    opts.max_output = output_budget;
+    opts.manifest = false;
+    // D-160: fragment joining and both reassembly stages need a volume's
+    // cluster geometry, and the stream has none. Left on, each reported
+    // itself skipped although the normal pass had run it.
+    opts.fragment_recovery = false;
+    opts.image_reassembly = false;
+    opts.index_reassembly = false;
     let unreadable: RegionLog = Arc::new(Mutex::new(Vec::new()));
     let input = scan::ScanInput {
         source: &stream,
@@ -1048,92 +1061,55 @@ fn run_free_stream_pass<'a>(
     Ok((stream, Some(report)))
 }
 
-/// H-27: translate the free-stream report into physical image coordinates and
-/// merge it into the physical report. Results already produced by the normal
-/// pass are removed by SHA-256, not by name or offset.
-fn merge_free_stream_report(
-    report: &mut ScanReport,
-    stream_report: ScanReport,
+/// H-27: rewrite one free-stream result in physical image coordinates and
+/// return its physical start offset.
+fn relocate_free_stream_file(
+    file: &mut scan::CarvedFile,
     stream: &FreeStreamSource<'_>,
     volume: &FsInfo,
     mode: ScanMode,
-    temp_dir: &Path,
-    out_dir: &Path,
-) -> Result<()> {
-    use std::collections::HashSet;
-
-    let mut known = report
-        .files
-        .iter()
-        .map(|file| file.sha256.clone())
-        .collect::<HashSet<_>>();
-    let mut seq = report.files.len() as u64 + 1;
-    let mut added = 0usize;
-    let mut duplicates = 0usize;
-    let mut copied_bytes = 0u64;
-
-    for mut file in stream_report.files {
-        if !known.insert(file.sha256.clone()) {
-            duplicates += 1;
-            continue;
-        }
-        // The temporary output was named from the logical free-stream offset;
-        // preserve that name for the source path while reporting physical
-        // coordinates to the examiner.
-        let stream_name = file.path.clone();
-        let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
-        let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty()
-        {
-            file.fragments
-                .iter()
-                .flat_map(|fragment| {
-                    stream
-                        .physical_ranges(fragment.offset, fragment.len)
-                        .into_iter()
-                })
-                .collect()
-        } else {
-            stream.physical_ranges(file.offset, file.carved_size.max(1))
-        };
-        file.fragments = physical_fragments
-            .into_iter()
-            .map(|extent| Fragment {
-                offset: extent.offset,
-                len: extent.len,
+) -> u64 {
+    let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
+    let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty() {
+        file.fragments
+            .iter()
+            .flat_map(|fragment| {
+                stream
+                    .physical_ranges(fragment.offset, fragment.len)
+                    .into_iter()
             })
-            .collect();
-        file.offset = physical_offset;
-        file.source = "free-stream".to_string();
-        let (lba, cluster, partition_index) =
-            free_stream_allocation_metadata(physical_offset, volume);
-        file.lba = lba;
-        file.cluster = cluster;
-        file.allocated = match mode {
-            ScanMode::Allocated => Some(true),
-            _ => Some(false),
-        };
-        file.partition_index = partition_index;
+            .collect()
+    } else {
+        stream.physical_ranges(file.offset, file.carved_size.max(1))
+    };
+    file.fragments = physical_fragments
+        .into_iter()
+        .map(|extent| Fragment {
+            offset: extent.offset,
+            len: extent.len,
+        })
+        .collect();
+    file.offset = physical_offset;
+    file.source = "free-stream".to_string();
+    let (lba, cluster, partition_index) = free_stream_allocation_metadata(physical_offset, volume);
+    file.lba = lba;
+    file.cluster = cluster;
+    file.allocated = match mode {
+        ScanMode::Allocated => Some(true),
+        _ => Some(false),
+    };
+    file.partition_index = partition_index;
+    physical_offset
+}
 
-        let filename = format!(
-            "{:05}_{}_{:016x}.{}",
-            seq,
-            file.file_type.ext(),
-            physical_offset,
-            file.file_type.ext()
-        );
-        let src = temp_dir.join(&stream_name);
-        let dst = out_dir.join(&filename);
-        std::fs::copy(&src, &dst).with_context(|| {
-            format!("cannot copy free-stream result '{stream_name}' to '{filename}'")
-        })?;
-        copied_bytes = copied_bytes.saturating_add(file.size);
-        file.path = filename;
-        file.seq = seq;
-        report.files.push(file);
-        added += 1;
-        seq += 1;
-    }
-
+/// H-27: add the free-stream pass's counters to the physical report.
+fn add_free_stream_stats(
+    report: &mut ScanReport,
+    stream_report: &ScanReport,
+    added: usize,
+    duplicates: usize,
+    copied_bytes: u64,
+) {
     report.bytes_scanned = report
         .bytes_scanned
         .saturating_add(stream_report.bytes_scanned);
@@ -1156,7 +1132,110 @@ fn merge_free_stream_report(
         .stats
         .repaired
         .saturating_add(stream_report.stats.repaired);
-    report.warnings.extend(stream_report.warnings);
+}
+
+/// H-27: translate the free-stream report into physical image coordinates and
+/// merge it into the physical report. Results already produced by the normal
+/// pass are removed by SHA-256, not by name or offset.
+fn merge_free_stream_report(
+    report: &mut ScanReport,
+    mut stream_report: ScanReport,
+    stream: &FreeStreamSource<'_>,
+    volume: &FsInfo,
+    spec: &FreeStreamRunSpec<'_>,
+    temp_dir: &Path,
+) -> Result<()> {
+    use std::collections::HashSet;
+
+    let (mode, out_dir) = (spec.mode, spec.out_dir);
+    // D-160: the merge is the last guard on `--max-output`. Bytes the normal
+    // pass wrote count first; a result that would cross the limit stays in
+    // the scratch directory, which is removed with everything left in it.
+    let output_limit = if spec.opts.max_output == 0 {
+        u64::MAX
+    } else {
+        spec.opts.max_output
+    };
+    let written_before = report.stats.bytes_written;
+    let mut skipped_output = 0usize;
+    let mut known = report
+        .files
+        .iter()
+        .map(|file| file.sha256.clone())
+        .collect::<HashSet<_>>();
+    let mut seq = report.files.len() as u64 + 1;
+    let mut added = 0usize;
+    let mut duplicates = 0usize;
+    let mut copied_bytes = 0u64;
+
+    for mut file in std::mem::take(&mut stream_report.files) {
+        if !known.insert(file.sha256.clone()) {
+            duplicates += 1;
+            continue;
+        }
+        if written_before
+            .saturating_add(copied_bytes)
+            .saturating_add(file.size)
+            > output_limit
+        {
+            skipped_output += 1;
+            continue;
+        }
+        // The temporary output was named from the logical free-stream offset;
+        // preserve that name for the source path while reporting physical
+        // coordinates to the examiner.
+        let stream_name = file.path.clone();
+        let physical_offset = relocate_free_stream_file(&mut file, stream, volume, mode);
+
+        let filename = format!(
+            "{:05}_{}_{:016x}.{}",
+            seq,
+            file.file_type.ext(),
+            physical_offset,
+            file.file_type.ext()
+        );
+        // D-160: the scratch directory lives inside the output directory, so
+        // the finished file is renamed into place like every other result
+        // (no second copy, no write through an entry planted at the name).
+        let src = temp_dir.join(&stream_name);
+        let dst = out_dir.join(&filename);
+        crate::util::publish_file(&src, &dst).with_context(|| {
+            format!("cannot move free-stream result '{stream_name}' to '{filename}'")
+        })?;
+        copied_bytes = copied_bytes.saturating_add(file.size);
+        file.path = filename;
+        file.seq = seq;
+        report.files.push(file);
+        added += 1;
+        seq += 1;
+    }
+
+    add_free_stream_stats(report, &stream_report, added, duplicates, copied_bytes);
+    if added > 0 && !matches!(spec.opts.sync, scan::SyncMode::None) {
+        crate::util::sync_directory(out_dir)
+            .with_context(|| format!("cannot flush output directory '{}'", out_dir.display()))?;
+    }
+    // D-160: the nested scan's own limit warning names only the budget it was
+    // handed; replace it with one that names the real `--max-output`.
+    let mut limit_reached = skipped_output > 0;
+    for warning in stream_report.warnings {
+        if warning.code == "OUTPUT_LIMIT" {
+            limit_reached = true;
+        } else {
+            report.warnings.push(warning);
+        }
+    }
+    if limit_reached {
+        report.warnings.push(Warning::new(
+            "OUTPUT_LIMIT",
+            format!(
+                "--max-output {} reached during the free-space stream pass after {} byte(s); \
+                 free-space results past the limit were not written",
+                human_size(output_limit),
+                written_before.saturating_add(copied_bytes)
+            ),
+        ));
+    }
     report.internal_errors.extend(stream_report.internal_errors);
     report.nondeterministic_stop |= stream_report.nondeterministic_stop;
     report.interrupted |= stream_report.interrupted;
@@ -1271,11 +1350,46 @@ fn apply_free_stream_pass(
     if spec.volumes.len() != 1 {
         bail!("--recover free-stream requires exactly one selected volume; use --partition <N>");
     }
-    let temp = tempfile::tempdir().context("cannot create free-stream work directory")?;
     let volume = spec
         .volumes
         .first()
         .context("--recover free-stream has no selected volume")?;
+    // D-160: what the normal pass left of `--max-output`. An exhausted budget
+    // skips the pass instead of handing the nested scan 0, which means
+    // unlimited.
+    let output_budget = if spec.opts.max_output == 0 {
+        0
+    } else {
+        let left = spec
+            .opts
+            .max_output
+            .saturating_sub(report.stats.bytes_written);
+        if left == 0 {
+            report.warnings.push(Warning::new(
+                "OUTPUT_LIMIT",
+                format!(
+                    "--max-output {} reached before the free-space stream pass; the pass was not run",
+                    human_size(spec.opts.max_output)
+                ),
+            ));
+            return Ok(());
+        }
+        left
+    };
+    // D-160: the scratch directory is a private (0700) hidden directory inside
+    // the output directory, not the system temp directory: its bytes then
+    // count where the examiner chose to write, never land on another disk
+    // (which may be the evidence disk), and the results can be renamed into
+    // place. It is removed with anything left in it when this returns.
+    let temp = tempfile::Builder::new()
+        .prefix(".lazare-free-stream-")
+        .tempdir_in(spec.out_dir)
+        .with_context(|| {
+            format!(
+                "cannot create the free-stream work directory in '{}'",
+                spec.out_dir.display()
+            )
+        })?;
     let (stream, stream_report) = run_free_stream_pass(
         spec.physical,
         volume,
@@ -1283,17 +1397,21 @@ fn apply_free_stream_pass(
         spec.ctx,
         interrupt,
         temp.path(),
+        output_budget,
     )?;
     if let Some(stream_report) = stream_report {
-        merge_free_stream_report(
-            report,
-            stream_report,
-            &stream,
-            volume,
-            spec.mode,
-            temp.path(),
-            spec.out_dir,
-        )?;
+        merge_free_stream_report(report, stream_report, &stream, volume, &spec, temp.path())?;
+        // D-160: the normal pass wrote SHA256SUMS before these files existed.
+        if spec.opts.manifest {
+            if let Err(error) =
+                scan::write_manifest_with_sync(spec.out_dir, &report.files, spec.opts.sync)
+            {
+                report.warnings.push(Warning::new(
+                    "OUTPUT_WRITE_FAILED",
+                    format!("cannot write SHA256SUMS: {error:#}"),
+                ));
+            }
+        }
     }
     Ok(())
 }

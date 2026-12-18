@@ -6170,3 +6170,43 @@ decision, and the consequences.
   including the work-limit and no-volume warnings); it fails on any id.
 - **Report schema:** unchanged; only free-text `message` and `notes` wording
   changes.
+
+## D-160. The free-space stream pass follows the run's limits and write path (2026-12-18)
+
+- **Context:** a production-readiness review found that the nested scan run by
+  `--recover free-stream` (H-27) did not share the guarantees of the normal
+  pass: its files were missing from `SHA256SUMS`, it got a fresh
+  `--max-output` budget, it wrote scratch files to the system temporary
+  directory (possibly another device, and outside the output the examiner
+  chose), it copied accepted files with `std::fs::copy` instead of the atomic,
+  symlink-safe publish path, and it reported the volume-level stages
+  (`fragments`, `images`, `index`) as skipped because it ran them a second time
+  on a stream that has no volume.
+- **Decision:**
+  1. **One output budget.** The nested pass gets only what is left of
+     `--max-output` after the normal pass (0 stays unlimited). When nothing is
+     left the pass is not run; when its results are cut, the merge skips the
+     files past the limit, and one `OUTPUT_LIMIT` warning replaces the nested
+     pass's own, so the run exits 3.
+  2. **Scratch inside `-o`.** The nested pass writes to a hidden
+     `.lazare-free-stream-*` directory inside the output directory, removed at
+     the end, and accepted files are moved with `util::publish_file` (rename,
+     no overwrite) followed by a directory sync unless `--sync none`.
+  3. **One manifest.** The nested pass writes none; after the merge the run's
+     `SHA256SUMS` is written again over all files, with the run's sync mode.
+  4. **Volume stages run once.** The nested pass turns off manifest, fragment
+     recovery, image reassembly and index reassembly; they ran in the normal
+     pass, which owns the volume.
+- **Known limit:** files of the nested pass that duplicate the normal pass
+  still count against its budget before the merge drops them, so a tight
+  `--max-output` can leave out free-stream results that would have fitted.
+  This is reported (`OUTPUT_LIMIT`, exit 3), never silent.
+- **Alternatives considered:** running the nested pass with no output limit
+  and trimming at merge time (rejected: the pass could fill the disk before
+  the merge); keeping the system temporary directory (rejected: another
+  device, and the rename would become a copy again).
+- **Tests:** `tests/free_stream.rs` (`d160_*`: manifest lists free-stream
+  results, output stays within `--max-output` with exit 3 and `OUTPUT_LIMIT`,
+  scratch stays inside `-o` with an unusable `TMPDIR`, no false `SKIPPED`
+  warnings with `--recover=fragments,images,index`). The four fail on the
+  previous code.

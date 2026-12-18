@@ -4904,4 +4904,20 @@ Tests: cargo test --locked (all pass, new tests/no_internal_codes.rs),
         cargo clippy --all-targets --all-features --locked -D warnings,
         cargo fmt --check, scripts/gate.sh.
 Decision: D-159.
+
+### Free-space stream pass follows limits and write path — D-160 (2026-12-18, branch `fix/free-stream-output-safety`)
+
+```text
+Task: production-readiness review: the --recover free-stream pass left its
+        files out of SHA256SUMS, ignored the remaining --max-output, wrote
+        scratch files to the system temp directory, copied files instead of
+        publishing them, and reported volume stages as SKIPPED.
+Change: src/cli.rs: remaining output budget passed to the nested pass and
+        enforced at merge; scratch directory inside -o; util::publish_file
+        and a directory sync; manifest rewritten after the merge; manifest
+        and volume stages off in the nested pass.
+Tests: cargo test --all-features --locked (all pass, 4 new d160_* tests that
+        fail on the previous code), cargo clippy --workspace --all-targets
+        --all-features --locked -D warnings, cargo fmt --check.
+Decision: D-160.
 ```
