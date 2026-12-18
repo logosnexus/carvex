@@ -6287,3 +6287,18 @@ decision, and the consequences.
   existing codes out of `warnings[]`, which a script may already read).
 - **Tests:** `tests/metadata.rs` (`d164_metadata_summary_is_an_info_note`:
   exit 0, `note[METADATA]`, `severity: info` only on that entry).
+
+## D-165. Fuzz the remaining untrusted parsers (2026-12-18)
+
+Four parsers that read untrusted input had no fuzz target: exFAT directory
+entries, the preview decoders used by the HTML report, session files read by
+`--resume`, and TOML config files. Each now has a target with real seeds
+(truncated exFAT images from the test writer, a small PNG and JPEG, a real
+`--save-session` file, the example config). Session and config loading were
+split so the parsers take bytes or text without touching the file system.
+
+The library already denied panicking index, `unwrap` and `expect` through
+inherited lint attributes; the crate root now states
+`#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]`
+so new modules cannot drop it by accident. `fuzz/Cargo.lock` had fallen behind
+the main lock and is refreshed to the same versions.

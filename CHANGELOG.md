@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report, the session, the log, the image or the map would land on the same
   disk area: the device itself, one of its partitions, or a volume built on
   it. `--allow-same-device` overrides the check.
+- Fuzz targets for exFAT directory entries, HTML preview decoding, `--resume` session files and `--config` files; the CI fuzz job runs them with the existing targets.
 
 ### Changed
 

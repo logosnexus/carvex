@@ -59,6 +59,23 @@ pub fn run() -> Result<i32> {
     }
 }
 
+/// Fuzz entry: check `text` as a config file for `scan` (the `config_file`
+/// target). Returns whether it was accepted.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn config_fuzz(text: &str) -> bool {
+    let mut command = Cli::command();
+    command.build();
+    config::load_text(
+        text,
+        "fuzz.toml",
+        &command,
+        "scan",
+        &std::collections::BTreeSet::new(),
+    )
+    .is_ok()
+}
+
 /// `--color` / `--no-color` as clap should see them. clap prints help and usage
 /// errors before the UI exists, so it needs the choice from the raw arguments.
 fn clap_color_choice(args: &[std::ffi::OsString]) -> clap::ColorChoice {

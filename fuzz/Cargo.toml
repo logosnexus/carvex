@@ -160,3 +160,31 @@ path = "fuzz_targets/index_reassembly.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "exfat_dir"
+path = "fuzz_targets/exfat_dir.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "thumbnail"
+path = "fuzz_targets/thumbnail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_file"
+path = "fuzz_targets/session_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_file"
+path = "fuzz_targets/config_file.rs"
+test = false
+doc = false
+bench = false

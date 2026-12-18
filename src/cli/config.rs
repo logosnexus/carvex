@@ -141,6 +141,20 @@ pub(super) fn load(
 ) -> Result<Loaded, ConfigError> {
     let shown = path.to_string_lossy().into_owned();
     let text = read(path, &shown)?;
+    load_text(&text, &shown, root, command, given)
+}
+
+/// [`load`] for config text already read; `shown` names the file in
+/// messages. The `config_file` fuzz target enters here.
+pub(super) fn load_text(
+    text: &str,
+    shown: &str,
+    root: &Command,
+    command: &str,
+    given: &BTreeSet<String>,
+) -> Result<Loaded, ConfigError> {
+    let shown = shown.to_string();
+    let text = text.to_string();
     let document = toml_edit::Document::parse(text.as_str()).map_err(|err| {
         let detail = err.to_string();
         ConfigError(

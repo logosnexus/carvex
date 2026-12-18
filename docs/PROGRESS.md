@@ -4967,3 +4967,14 @@ Change: Warning.severity, scan::INFO_CODES, note[CODE] on the terminal,
 Tests: metadata (1 new).
 Decision: D-164.
 ```
+
+### Fuzz the remaining untrusted parsers — D-165 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Added fuzz targets exfat_dir, thumbnail, session_file, config_file with seeds,
+in fuzz/Cargo.toml, .github/workflows/fuzz.yml and scripts/fuzz.sh.
+session::load_from_reader and config::load_text split out; cli::config_fuzz
+behind the fuzzing feature. Crate-wide deny of indexing_slicing, unwrap_used,
+expect_used in src/lib.rs. fuzz/Cargo.lock refreshed (cargo check --locked
+--bins passes). Each new target run 60 s locally.
+```
