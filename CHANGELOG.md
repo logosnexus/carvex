@@ -27,6 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `note[CODE]`, shown without the warning border in the HTML report, and
   carry `"severity": "info"` in `warnings[]`. They never changed the exit
   code and still do not.
+- LIMITATIONS.md states which E01 checks were run with libewf: `ewfacquire` single and multi-segment sets read back with the source SHA-256, and `ewfverify` accepts the E01 that `lazare image` writes. EnCase and FTK Imager are still untested.
 
 ### Fixed
 

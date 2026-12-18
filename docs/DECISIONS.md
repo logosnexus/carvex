@@ -6302,3 +6302,13 @@ inherited lint attributes; the crate root now states
 `#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]`
 so new modules cannot drop it by accident. `fuzz/Cargo.lock` had fallen behind
 the main lock and is refreshed to the same versions.
+
+## D-166. State what the E01 interop checks cover (2026-12-18)
+
+The limitations page said the E01 reader had only been checked with generated
+images and that Lazare's E01 output had never been opened by another tool.
+With libewf 20140816 both directions were checked: a 48 MiB random source
+acquired by `ewfacquire` as one segment and as a seven-segment set reads back
+through `lazare scan --hash-image` with the source SHA-256, and `ewfverify`
+reports SUCCESS with matching MD5 for the E01 written by `lazare image`. The
+page now says exactly that and keeps EnCase and FTK Imager as untested.

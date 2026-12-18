@@ -4978,3 +4978,12 @@ behind the fuzzing feature. Crate-wide deny of indexing_slicing, unwrap_used,
 expect_used in src/lib.rs. fuzz/Cargo.lock refreshed (cargo check --locked
 --bins passes). Each new target run 60 s locally.
 ```
+
+### State what the E01 interop checks cover — D-166 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+docs/LIMITATIONS.md Container fixtures / E01 output updated.
+Checked: ewfacquire (-S 1.5GiB and -S 8MiB, 7 segments) -> lazare SHA-256
+38aea2b8... == source; lazare image -> ewfverify SUCCESS, MD5 match.
+VHD/VMDK still generated fixtures only (qemu-img not installed).
+```

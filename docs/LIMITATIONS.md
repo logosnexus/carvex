@@ -20,11 +20,13 @@ behind it where one exists.
   is no decryption, and no claim is made that every encrypted variant is
   detected before parsing. The dynamic VHD reader ignores the per-sector
   presence bitmap unless `--vhd-sector-bitmap honour` is given.
-- **Container fixtures.** The E01, VHD and VMDK readers were verified with
-  generated images, not with `ewfacquire` or `ewfexport` output.
+- **Container fixtures.** The E01 reader was checked against `ewfacquire`
+  output (one segment and a seven-segment set); both read back with the same
+  SHA-256 as the source. The VHD and VMDK readers were verified with generated
+  images only, not with `qemu-img` or hypervisor output.
 - **E01 output.** `lazare image` writes one segment file, without the SHA-1
-  `digest` section, EWF2 or passwords. Its E01 files have not yet been opened
-  in EnCase, FTK Imager or libewf.
+  `digest` section, EWF2 or passwords. libewf's `ewfverify` accepts these files
+  and matches their MD5. They have not been opened in EnCase or FTK Imager.
 - **Imaging failing disks.** `lazare image` is a single pass with sector
   retries, not a data-recovery imager. Use a dedicated tool such as GNU
   ddrescue for a failing drive.
