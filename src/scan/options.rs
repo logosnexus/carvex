@@ -192,6 +192,8 @@ pub struct ScanOptions {
     pub metadata: bool,
     /// D-153: NTFS history sources the metadata pass also reads.
     pub metadata_history: HistorySources,
+    /// D-156: opt in to reassembly guided by a file's own index.
+    pub index_reassembly: bool,
 }
 
 impl ScanOptions {
@@ -242,6 +244,7 @@ impl ScanOptions {
             metadata: self.metadata.then_some(true),
             metadata_history: (self.metadata && self.metadata_history.any())
                 .then(|| self.metadata_history.names()),
+            index_reassembly: self.index_reassembly.then_some(true),
         }
     }
 }
@@ -290,6 +293,7 @@ impl Default for ScanOptions {
             free_stream: false,
             metadata: false,
             metadata_history: HistorySources::NONE,
+            index_reassembly: false,
         }
     }
 }

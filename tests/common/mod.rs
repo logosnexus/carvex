@@ -86,6 +86,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         free_stream: false,
         metadata: false,
         metadata_history: lazare::fs::HistorySources::NONE,
+        index_reassembly: false,
     }
 }
 

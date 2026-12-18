@@ -261,6 +261,9 @@ pub struct ReportOptions {
     /// D-153 NTFS history sources the metadata pass read (omitted unless set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata_history: Option<Vec<&'static str>>,
+    /// D-156 index-guided reassembly was enabled (omitted otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_reassembly: Option<bool>,
 }
 
 /// Configuration/data structure.

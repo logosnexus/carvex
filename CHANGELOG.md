@@ -21,6 +21,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was hit or a source could not be read). The report's `options` gains
   `metadata_history`. A default scan, and `--metadata` alone, are unchanged.
 - **`ntfs_history` fuzz target** for the three new readers.
+- **`--index-reassembly`** (experimental, D-156): puts back an MP4, ZIP, DOCX,
+  XLSX, PPTX or SQLite file split into any number of pieces by following its
+  own index (sample table, central directory, b-tree pages) through the
+  volume's free space. Results pass the usual deep validation; MP4 results are
+  `structural`, and a result more than one placement explains is `suspect`.
+  `join.method` gains `index_mp4_sample_table`, `index_zip_central_directory`
+  and `index_sqlite_btree`; `options.index_reassembly` is new. Off by default:
+  a scan without the flag is unchanged.
 - **`--fragment-recovery` joins every supported type** (D-152): DOCX, XLSX,
   PPTX, ZIP, RAR, SQLite and MP4 now join JPEG, PNG and PDF. The ZIP family and
   RAR end at their end record and are `verified` by the CRC-32 of every entry;

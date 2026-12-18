@@ -18,6 +18,7 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `jpeg-decoder` | 0.3.2 | JPEG decoding when `--validate decode` (not used in the benchmark) | MIT OR Apache-2.0 |
 | `md-5` | 0.11.0 | MD5 of E01 images written by `lazare image` | MIT OR Apache-2.0 |
 | `memchr` | 2.8.4 | Fast header/footer search on large images | Unlicense OR MIT |
+| `miniz_oxide` | 0.9.1 | Inflater state that can be cloned at a cluster boundary, to follow a deflated ZIP entry through several pieces (`--index-reassembly`, D-156); already in the tree through `flate2` | MIT OR Zlib OR Apache-2.0 |
 | `rayon` | 1.12.0 | Parallel carving by chunk, deterministic results | MIT OR Apache-2.0 |
 | `serde` | 1.0.230 | Serialize report | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.157 | JSON report | MIT OR Apache-2.0 |

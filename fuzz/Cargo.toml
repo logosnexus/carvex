@@ -146,3 +146,10 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "index_reassembly"
+path = "fuzz_targets/index_reassembly.rs"
+test = false
+doc = false
+bench = false

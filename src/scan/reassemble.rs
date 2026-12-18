@@ -1,0 +1,591 @@
+//! D-156: reassembly guided by a file's own index. Where B-06 joins two
+//! pieces across a gap it can bound, a file whose format lists where its
+//! parts lie can be followed through any number of pieces placed anywhere in
+//! a volume's free space: an MP4 sample table, a ZIP central directory, the
+//! pages of a SQLite b-tree. Every placement is checked by the format's own
+//! proof, the assembled file is deep-validated, and a result that more than
+//! one placement explains is `suspect`.
+
+use super::*;
+use std::collections::BTreeMap;
+
+mod mp4;
+mod space;
+mod sqlite;
+mod walk;
+mod zip;
+
+use space::{fragments_of, read_file, Run, Space};
+use walk::{Miss, Placed, Plan, Walker};
+
+/// Wall-clock budget for the whole stage.
+const STAGE_TIME: Duration = Duration::from_secs(120);
+/// Wall-clock budget for one head.
+const HEAD_TIME: Duration = Duration::from_secs(30);
+
+/// Kinds whose index D-156 follows.
+const KINDS: [FileType; 6] = [
+    FileType::Mp4,
+    FileType::Zip,
+    FileType::Docx,
+    FileType::Xlsx,
+    FileType::Pptx,
+    FileType::Sqlite,
+];
+
+#[derive(Clone, Copy)]
+pub(super) struct ReassembleCtx<'a> {
+    pub(super) source: &'a dyn ImageSource,
+    pub(super) candidates: &'a [Candidate],
+    pub(super) volumes: &'a [FsInfo],
+    pub(super) opts: &'a ScanOptions,
+    pub(super) budget: &'a Arc<MemoryBudget>,
+    pub(super) stop: &'a Stop,
+}
+
+/// Counts reported in the stage's summary warning.
+#[derive(Default)]
+struct Tally {
+    heads: usize,
+    placed: usize,
+    accepted: usize,
+    suspect: usize,
+    rejected: usize,
+    missed: usize,
+    /// Why walks stopped, by reason.
+    reasons: BTreeMap<&'static str, usize>,
+    timed_out: bool,
+}
+
+impl Tally {
+    fn miss(&mut self, why: &'static str) {
+        self.missed += 1;
+        *self.reasons.entry(why).or_default() += 1;
+    }
+}
+
+/// The format plan a head is followed with.
+enum AnyPlan {
+    Mp4(mp4::Mp4Plan),
+    Zip(zip::ZipPlan),
+    Sqlite(sqlite::SqlitePlan),
+}
+
+impl AnyPlan {
+    fn walk(&self, space: &Space<'_>, head: u64, deadline: Instant) -> Result<Placed, Miss> {
+        match self {
+            Self::Mp4(p) => Walker {
+                space,
+                plan: p,
+                deadline,
+            }
+            .walk(head),
+            Self::Zip(p) => Walker {
+                space,
+                plan: p,
+                deadline,
+            }
+            .walk(head),
+            Self::Sqlite(p) => p.place(space, head, deadline),
+        }
+    }
+
+    fn len(&self) -> u64 {
+        match self {
+            Self::Mp4(p) => p.len(),
+            Self::Zip(p) => p.len(),
+            Self::Sqlite(p) => p.len(),
+        }
+    }
+
+    fn ambiguous_index(&self) -> bool {
+        match self {
+            Self::Mp4(p) => p.ambiguous_index,
+            Self::Zip(p) => p.ambiguous_index,
+            Self::Sqlite(_) => false,
+        }
+    }
+
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Mp4(_) => "index_mp4_sample_table",
+            Self::Zip(_) => "index_zip_central_directory",
+            Self::Sqlite(_) => "index_sqlite_btree",
+        }
+    }
+}
+
+/// One volume's free space and the ZIP directories found in it.
+struct VolumeState<'a> {
+    space: Space<'a>,
+    zips: Option<zip::ZipIndex>,
+}
+
+/// The heads to follow: candidates of the indexed kinds that start a cluster
+/// inside a volume's free space, one per offset for the ZIP family, and not
+/// already joined by B-06.
+fn heads<'c>(ctx: &ReassembleCtx<'c>, kept: &[CarvedData]) -> Vec<(usize, Vec<&'c Candidate>)> {
+    let joined: HashSet<u64> = kept
+        .iter()
+        .filter(|f| f.join.is_some())
+        .map(|f| f.candidate.offset)
+        .collect();
+    let mut by_offset: BTreeMap<u64, (usize, Vec<&Candidate>)> = BTreeMap::new();
+    for cand in ctx.candidates {
+        if !KINDS.contains(&cand.kind) || !ctx.opts.types.contains(&cand.kind) {
+            continue;
+        }
+        let Some(vol) = ctx.volumes.iter().position(|v| {
+            cand.offset >= v.offset && cand.offset < v.offset.saturating_add(v.length)
+        }) else {
+            continue;
+        };
+        let Some(fs) = ctx.volumes.get(vol) else {
+            continue;
+        };
+        if !is_cluster_boundary(cand.offset, fs) || joined.contains(&cand.offset) {
+            continue;
+        }
+        by_offset
+            .entry(cand.offset)
+            .or_insert_with(|| (vol, Vec::new()))
+            .1
+            .push(cand);
+    }
+    by_offset.into_values().collect()
+}
+
+pub(super) fn reassemble_by_index(
+    ctx: &ReassembleCtx<'_>,
+    mut kept: Vec<CarvedData>,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<Vec<CarvedData>> {
+    if ctx.volumes.is_empty() {
+        warnings.push(Warning::new(
+            "INDEX_REASSEMBLY_SKIPPED",
+            "D-156 needs a detected volume with free-space extents; no reassembly attempted",
+        ));
+        return Ok(kept);
+    }
+    let started = Instant::now();
+    let stage_deadline = started + STAGE_TIME;
+    let mut tally = Tally::default();
+    let mut volumes: HashMap<usize, Option<VolumeState<'_>>> = HashMap::new();
+    let mut results: Vec<CarvedData> = Vec::new();
+    for (vol, cands) in heads(ctx, &kept) {
+        if ctx.stop.check() {
+            break;
+        }
+        if Instant::now() >= stage_deadline {
+            tally.timed_out = true;
+            break;
+        }
+        let Some(fs) = ctx.volumes.get(vol) else {
+            continue;
+        };
+        let state = volumes.entry(vol).or_insert_with(|| {
+            Space::new(ctx.source, fs).map(|space| VolumeState { space, zips: None })
+        });
+        let Some(state) = state.as_mut() else {
+            continue;
+        };
+        let Some(&first) = cands.first() else {
+            continue;
+        };
+        if state.space.extent_of(first.offset).is_none() {
+            continue;
+        }
+        tally.heads += 1;
+        let deadline = (Instant::now() + HEAD_TIME).min(stage_deadline);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            follow_head(ctx, state, &cands, deadline, &mut tally)
+        }));
+        match outcome {
+            Ok(Ok(Some(data))) => results.push(data),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => {
+                if e.to_string().contains("--max-memory") {
+                    return Err(e);
+                }
+            }
+            Err(payload) => internal_errors.push(InternalError {
+                offset: first.offset,
+                file_type: first.kind,
+                message: panic_message(payload.as_ref()),
+            }),
+        }
+    }
+    for data in &results {
+        let zip_family = zip::ZIP_KINDS.contains(&data.candidate.kind);
+        kept.retain(|f| {
+            f.candidate.offset != data.candidate.offset
+                || !(f.candidate.kind == data.candidate.kind
+                    || (zip_family && zip::ZIP_KINDS.contains(&f.candidate.kind)))
+        });
+    }
+    kept.extend(results);
+    kept.sort_by_key(|f| (f.candidate.offset, f.candidate.kind as u8));
+    warnings.push(Warning::new(
+        "INDEX_REASSEMBLY",
+        format!(
+            "D-156 followed {} heads: {} placed in more than one piece, {} emitted ({} suspect), {} rejected by deep validation, {} not reassembled{}{}",
+            tally.heads,
+            tally.placed,
+            tally.accepted,
+            tally.suspect,
+            tally.rejected,
+            tally.missed,
+            if tally.reasons.is_empty() {
+                String::new()
+            } else {
+                let parts: Vec<String> =
+                    tally.reasons.iter().map(|(why, n)| format!("{n} {why}")).collect();
+                format!(" ({})", parts.join(", "))
+            },
+            if tally.timed_out { "; stage time limit reached" } else { "" }
+        ),
+    ));
+    Ok(kept)
+}
+
+/// Build the plan for one head offset.
+fn plan_for(
+    state: &mut VolumeState<'_>,
+    cands: &[&Candidate],
+    deadline: Instant,
+) -> Option<AnyPlan> {
+    let first = cands.first()?;
+    let head = first.offset;
+    match first.kind {
+        FileType::Mp4 => mp4::plan(&state.space, head, deadline).map(AnyPlan::Mp4),
+        FileType::Sqlite => {
+            let header = state
+                .space
+                .read(head, crate::signatures::sqlite::HEADER_LEN)?;
+            let plan = sqlite::SqlitePlan::new(&header)?;
+            // Page 1 has to be in the head's own run.
+            let extent = state.space.extent_of(head)?;
+            (extent.end() - head >= plan.head_proven()).then_some(AnyPlan::Sqlite(plan))
+        }
+        _ => {
+            let space = &state.space;
+            let index = state
+                .zips
+                .get_or_insert_with(|| zip::ZipIndex::new(space, deadline));
+            index.plan(space, head).map(AnyPlan::Zip)
+        }
+    }
+}
+
+fn follow_head(
+    ctx: &ReassembleCtx<'_>,
+    state: &mut VolumeState<'_>,
+    cands: &[&Candidate],
+    deadline: Instant,
+    tally: &mut Tally,
+) -> Result<Option<CarvedData>> {
+    let Some(plan) = plan_for(state, cands, deadline) else {
+        tally.miss("with no usable index");
+        return Ok(None);
+    };
+    let len = plan.len();
+    if len == 0 || len > ctx.opts.max_size {
+        tally.miss("longer than --max-size");
+        return Ok(None);
+    }
+    let Some(&first) = cands.first() else {
+        return Ok(None);
+    };
+    let placed = match plan.walk(&state.space, first.offset, deadline) {
+        Ok(placed) => placed,
+        Err(miss) => {
+            tally.timed_out |= matches!(miss, Miss::Deadline);
+            tally.miss(miss.reason());
+            return Ok(None);
+        }
+    };
+    let cs = state.space.cs;
+    let fragments = fragments_of(&placed.runs, len, cs);
+    if fragments.len() < 2 {
+        // One contiguous run: the carve already has these bytes.
+        tally.miss("found in one piece");
+        return Ok(None);
+    }
+    tally.placed += 1;
+    const WHAT: &str = "allocating a D-156 reassembly buffer";
+    let Ok(_guard) = BudgetGuard::reserve(ctx.budget, len, WHAT) else {
+        tally.miss("over --max-memory");
+        return Ok(None);
+    };
+    let Some(bytes) = usize::try_from(len)
+        .ok()
+        .and_then(|n| read_file(&state.space, &placed.runs, 0, n))
+    else {
+        tally.miss("unreadable");
+        return Ok(None);
+    };
+    let ambiguous = plan.ambiguous_index() || !placed.ambiguous.is_empty();
+    let kinds: Vec<FileType> = match first.kind {
+        FileType::Mp4 | FileType::Sqlite => vec![first.kind],
+        _ => zip::ZIP_KINDS
+            .iter()
+            .copied()
+            .filter(|k| cands.iter().any(|c| c.kind == *k))
+            .collect(),
+    };
+    for kind in kinds {
+        let Some(cand) = cands.iter().find(|c| c.kind == kind) else {
+            continue;
+        };
+        let job = Assembled {
+            cand,
+            bytes: &bytes,
+            fragments: &fragments,
+            placed: &placed,
+            runs: &placed.runs,
+            method: plan.method(),
+            ambiguous,
+            cs,
+        };
+        if let Some(data) = judge(ctx, &job) {
+            tally.accepted += 1;
+            if data.validity == Validity::Suspect {
+                tally.suspect += 1;
+            }
+            return Ok(Some(data));
+        }
+    }
+    tally.rejected += 1;
+    Ok(None)
+}
+
+struct Assembled<'a> {
+    cand: &'a Candidate,
+    bytes: &'a [u8],
+    fragments: &'a [Fragment],
+    placed: &'a Placed,
+    runs: &'a [Run],
+    method: &'static str,
+    ambiguous: bool,
+    cs: u64,
+}
+
+/// Deep-validate the assembled bytes and label them.
+fn judge(ctx: &ReassembleCtx<'_>, job: &Assembled<'_>) -> Option<CarvedData> {
+    let opts = ctx.opts;
+    let kind = job.cand.kind;
+    let limits = ValidationLimits::new(opts.max_validator_memory.min(ctx.budget.limit()));
+    let Need::Analyzed(mut analysis) =
+        analyze_with_limits_meter(kind, job.bytes, true, opts.pdf_eof, limits, None)
+    else {
+        return None;
+    };
+    if !analysis.complete || analysis.end != job.bytes.len() || analysis.score < opts.min_score {
+        return None;
+    }
+    let detail = validate_deep_detail_meter(kind, job.bytes, &analysis, limits, None).ok()?;
+    let status = analysis.status(false);
+    let validation = detail.validation;
+    let mut validity = Validity::from_legacy(validation, status);
+    let wanted = if kind == FileType::Mp4 {
+        Validity::Structural
+    } else {
+        Validity::Verified
+    };
+    if validity != wanted {
+        return None;
+    }
+    let mut notes = vec![format!(
+        "D-156 placed {} fragments by {}; {} index checkpoints passed",
+        job.fragments.len(),
+        job.method,
+        job.placed.checked
+    )];
+    if job.placed.unchecked_bytes > 0 {
+        notes.push(format!(
+            "{} bytes lie outside every index checkpoint and were placed by contiguity",
+            job.placed.unchecked_bytes
+        ));
+    }
+    if job.placed.bridged > 0 {
+        notes.push(format!(
+            "{} deflated entries crossed more than one break and were followed by their inflater; each entry's CRC-32 proves its pieces",
+            job.placed.bridged
+        ));
+    }
+    if kind == FileType::Sqlite && !sqlite_junctions_proven(job, limits) {
+        validity = Validity::Suspect;
+        notes.push(
+            "a junction lies next to a cluster whose place nothing proves: only freelist \
+             leaves or last pages of overflow chains"
+                .into(),
+        );
+    }
+    if job.ambiguous {
+        validity = Validity::Suspect;
+        notes.extend(job.placed.ambiguous.iter().cloned());
+        notes.push("more than one placement explains the index; labelled suspect".into());
+    }
+    analysis.notes.extend(notes);
+    Some(carved(job, analysis, detail, validation, status, validity))
+}
+
+/// D-156's junction rule (D-152's, by cluster, with followed overflow links
+/// as proof) at every junction of a reassembled database.
+fn sqlite_junctions_proven(job: &Assembled<'_>, limits: ValidationLimits) -> bool {
+    let cuts: Vec<u64> = job.runs.iter().skip(1).map(|run| run.fc * job.cs).collect();
+    crate::signatures::sqlite::index_junctions_proven(job.bytes, &cuts, job.cs, limits, None)
+        .unwrap_or(false)
+}
+
+fn carved(
+    job: &Assembled<'_>,
+    analysis: Analysis,
+    detail: ValidationDetail,
+    validation: Validation,
+    status: Status,
+    validity: Validity,
+) -> CarvedData {
+    let confidence = analysis.score;
+    let ValidationDetail {
+        notes: validation_notes,
+        checks: detail_checks,
+        validated_bytes,
+        ..
+    } = detail;
+    let mut validation_checks =
+        base_validity_checks(job.cand.kind, validation, status, &validation_notes);
+    validation_checks.extend(detail_checks);
+    let first = job.fragments.first().map_or(0, |f| f.offset + f.len);
+    let second = job.fragments.get(1).map_or(0, |f| f.offset);
+    let join = JoinEvidence {
+        method: job.method.to_string(),
+        cut: first,
+        tail_start: second,
+        // Pieces may lie in any order; the field is at least one.
+        gap_clusters: (first.abs_diff(second) / job.cs.max(1)).max(1),
+        unique: !job.ambiguous,
+    };
+    CarvedData {
+        candidate: job.cand.clone(),
+        tail_trimmed_bytes: 0,
+        payload: PayloadSpec::Join {
+            fragments: job.fragments.to_vec(),
+        },
+        output_len: job.bytes.len() as u64,
+        sha256: sha256_hex(job.bytes),
+        analysis,
+        sha256_original: None,
+        repaired: false,
+        repair_suffix: Vec::new(),
+        repair_replacement: None,
+        recovered_rows: None,
+        total_rows: None,
+        validation,
+        validity,
+        validation_notes,
+        validated_bytes,
+        validation_checks,
+        fragments: job.fragments.to_vec(),
+        checks: None,
+        confidence: Some(confidence),
+        alternatives: None,
+        join: Some(join),
+        join_alternatives: None,
+    }
+}
+
+/// Hidden fuzz entry point for D-156: the input is a one-volume image whose
+/// every cluster is free, followed from offset 0 as each kind whose index
+/// D-156 reads, so the ZIP directory reader, the SQLite page checks, the MP4
+/// sample table and the walkers that follow them all see hostile bytes.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub fn fuzz_index_reassembly(data: &[u8]) {
+    use crate::image::fuzz_support::MAX_FUZZ_PAYLOAD;
+
+    let data = data.get(..MAX_FUZZ_PAYLOAD).unwrap_or(data);
+    let Some((&shift, _)) = data.split_first() else {
+        return;
+    };
+    let cluster_size = 512u64 << (shift % 4);
+    let heads: Vec<(u64, FileType)> = KINDS.iter().map(|&kind| (0, kind)).collect();
+    let (_, internal_errors) = reassemble_in_memory(data, cluster_size, &heads);
+    assert!(
+        internal_errors.is_empty(),
+        "D-156 panicked: {:?}",
+        internal_errors.first().map(|e| &e.message)
+    );
+}
+
+/// Run the stage over `data` as one volume whose every whole cluster is
+/// free, with a candidate at each of `heads`.
+#[cfg(any(test, feature = "fuzzing"))]
+fn reassemble_in_memory(
+    data: &[u8],
+    cluster_size: u64,
+    heads: &[(u64, FileType)],
+) -> (Vec<CarvedData>, Vec<InternalError>) {
+    use crate::image::fuzz_support::MemSource;
+
+    let len = data.len() as u64 / cluster_size * cluster_size;
+    if len == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let source = MemSource::new(data.to_vec());
+    let fs = FsInfo {
+        kind: crate::fs::FsKind::Fat32,
+        offset: 0,
+        length: len,
+        bytes_per_sector: 512,
+        sectors_per_cluster: u32::try_from(cluster_size / 512).unwrap_or(1),
+        cluster_size,
+        data_start: 0,
+        total_clusters: len / cluster_size,
+        free_clusters: len / cluster_size,
+        free_extents: vec![Extent { offset: 0, len }],
+        partition_index: None,
+        partition_type: None,
+        label: None,
+        details: BTreeMap::new(),
+        fat_cache: None,
+        boot_at: None,
+    };
+    let candidates: Vec<Candidate> = heads
+        .iter()
+        .enumerate()
+        .map(|(extent_id, &(offset, kind))| Candidate {
+            offset,
+            extent_end: len,
+            extent_id,
+            kind,
+        })
+        .collect();
+    let opts = ScanOptions {
+        types: FileType::all().to_vec(),
+        index_reassembly: true,
+        max_size: len,
+        max_work_per_candidate: 64 * 1024 * 1024,
+        max_memory: 64 * 1024 * 1024,
+        ..ScanOptions::default()
+    };
+    let budget = Arc::new(MemoryBudget::new(opts.max_memory));
+    let stop = Stop::new(Instant::now(), Duration::from_secs(60), None);
+    let ctx = ReassembleCtx {
+        source: &source,
+        candidates: &candidates,
+        volumes: std::slice::from_ref(&fs),
+        opts: &opts,
+        budget: &budget,
+        stop: &stop,
+    };
+    let mut warnings = Vec::new();
+    let mut internal_errors = Vec::new();
+    let rows = reassemble_by_index(&ctx, Vec::new(), &mut warnings, &mut internal_errors)
+        .unwrap_or_default();
+    (rows, internal_errors)
+}
+
+#[cfg(test)]
+mod tests;

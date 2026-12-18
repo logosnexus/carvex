@@ -87,6 +87,7 @@ mod options;
 mod output;
 mod plan;
 mod png_chain;
+mod reassemble;
 mod repair;
 mod summary;
 
@@ -106,6 +107,8 @@ pub use model::*;
 pub use options::*;
 pub use output::*;
 pub use plan::*;
+#[cfg(any(test, feature = "fuzzing"))]
+pub use reassemble::fuzz_index_reassembly;
 use repair::*;
 pub use summary::*;
 
@@ -609,6 +612,46 @@ fn assemble_scan_report(assembly: ScanReportAssembly<'_>) -> ScanReport {
     }
 }
 
+/// The stages that put split files back together after the carve: B-06
+/// fragment recovery (D-127, D-152) and index-guided reassembly (D-156).
+/// Returns the kept files and whether B-06 stopped nondeterministically.
+fn rejoin_split_files(
+    ctx: &FragmentRecoveryCtx<'_>,
+    mut kept: Vec<CarvedData>,
+    stats: &mut ScanStats,
+    warnings: &mut Vec<Warning>,
+    internal_errors: &mut Vec<InternalError>,
+) -> Result<(Vec<CarvedData>, bool)> {
+    let opts = ctx.opts;
+    let mut fragment_nondeterministic = false;
+    if opts.fragment_recovery {
+        let fragments = recover_fragments(ctx, kept, warnings, internal_errors)?;
+        kept = fragments.files;
+        fragment_nondeterministic = fragments.nondeterministic_stop;
+        // D-152: stitches are not all `verified`; `--verified-only` holds them
+        // to the standard it holds carves to.
+        if opts.verified_only {
+            retain_verified(&mut kept, stats, opts.verbose);
+        }
+    }
+    if opts.index_reassembly {
+        let reassemble_ctx = reassemble::ReassembleCtx {
+            source: ctx.source,
+            candidates: ctx.candidates,
+            volumes: ctx.volumes,
+            opts,
+            budget: ctx.budget,
+            stop: ctx.stop,
+        };
+        kept = reassemble::reassemble_by_index(&reassemble_ctx, kept, warnings, internal_errors)?;
+        // D-156: MP4 results are `structural` and ambiguous ones `suspect`.
+        if opts.verified_only {
+            retain_verified(&mut kept, stats, opts.verbose);
+        }
+    }
+    Ok((kept, fragment_nondeterministic))
+}
+
 /// Scan an image and write carved files plus a report.
 ///
 /// `input.volumes` are the selected filesystem volumes to scan (empty when the
@@ -668,34 +711,29 @@ pub fn run_scan(
         budget,
     )?;
     // Postfilter works on descriptors only; no carved bytes are retained.
-    let mut kept = postfilter(
+    let kept = postfilter(
         outcomes,
         opts,
         &mut stats,
         &mut warnings,
         &mut internal_errors,
     );
-    let mut fragment_nondeterministic = false;
-    if opts.fragment_recovery {
-        let fragment_ctx = FragmentRecoveryCtx {
-            source,
-            candidates: &candidates,
-            extents: &plan.extents,
-            volumes,
-            opts,
-            budget: &budget,
-            stop: &stop,
-        };
-        let fragments =
-            recover_fragments(&fragment_ctx, kept, &mut warnings, &mut internal_errors)?;
-        kept = fragments.files;
-        fragment_nondeterministic = fragments.nondeterministic_stop;
-        // D-152: stitches are not all `verified`; `--verified-only` holds them
-        // to the standard it holds carves to.
-        if opts.verified_only {
-            retain_verified(&mut kept, &mut stats, opts.verbose);
-        }
-    }
+    let fragment_ctx = FragmentRecoveryCtx {
+        source,
+        candidates: &candidates,
+        extents: &plan.extents,
+        volumes,
+        opts,
+        budget: &budget,
+        stop: &stop,
+    };
+    let (mut kept, fragment_nondeterministic) = rejoin_split_files(
+        &fragment_ctx,
+        kept,
+        &mut stats,
+        &mut warnings,
+        &mut internal_errors,
+    )?;
     let unreadable_snapshot = snapshot_unreadable_regions(unreadable_regions);
     apply_unreadable_regions(
         &mut kept,

@@ -4827,3 +4827,29 @@ Result: z0 4 -> 16 of 16 deleted files; z1 with history 4 -> 16 of 16; every
 SKIPPED: as D-153 (fuzz run, MSRV build, actionlint, cargo-deny, mkntfs).
 Decision: D-154.
 ```
+
+### Index-guided reassembly, experimental — D-156 (2026-12-17, branch `exp/index-guided-reassembly`)
+
+```text
+Task: owner request: implement direction 2 of the fragment-recovery study
+        (follow a file's own index through free space) on its own branch and
+        measure it.
+Change: new opt-in stage `--index-reassembly` (src/scan/reassemble.rs and
+        src/scan/reassemble/) after B-06: MP4 sample tables proven by an
+        H.264/H.265 NAL walk, ZIP/DOCX/XLSX/PPTX central directory with a
+        deflate splice across breaks, SQLite b-tree child pointers with page
+        kind and index key ranges. Anything ambiguous is written as suspect;
+        the default scan is unchanged. New fuzz target index_reassembly;
+        miniz_oxide becomes a direct dependency (already in the tree).
+Tests: cargo test --locked (all pass, 13 new D-156 unit tests), cargo clippy
+        --all-targets --all-features --locked -D warnings, cargo fmt --check.
+        The fuzz target compiles but was not run (no cargo-fuzz or nightly).
+Evidence: 186 synthetic FAT32/exFAT/NTFS images: 94/132 fragmented targets
+        recovered byte-exact (B-06 alone 0/132; 11 of them labelled suspect,
+        10 SQLite whose junctions the walk cannot prove), no wrong join
+        labelled verified or structural, 6 wrong MP4 joins labelled suspect,
+        controls clean. Median scan 0.17 s (B-06 0.066 s); the longest takes 2.5 s.
+        Results: lazare/fragment-experiments/index-guided/ in the project
+        files.
+Decision: D-156.
+```

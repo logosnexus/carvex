@@ -67,6 +67,23 @@ behind it where one exists.
   MP4 with its index first is taken to end with the last box its head reads. A
   second stitch that also passes makes the first `suspect`. An interior entry
   of a stitched archive that the carver also found stays as its own row.
+- **Index-guided reassembly (D-156, `--index-reassembly`, experimental).**
+  It needs a detected FAT32, exFAT or NTFS volume and looks only in its free
+  space. A ZIP entry stored without compression that crosses two or more
+  breaks cannot be placed (only its CRC-32 at the end could prove it); a
+  deflated one can, because the inflater says where its data stops making
+  sense. ZIP64 archives, a SQLite database whose page is larger than a
+  cluster and a fragmented MP4 (`mvex`) are left alone. MP4 placements are
+  never `verified` and a break inside a long NAL unit can be explained by
+  several cuts, so MP4 results with deleted data between the pieces are often
+  `suspect`, and some of those are wrong. A SQLite database whose free space
+  holds another database of the same schema is often not placed, and nor is
+  one with an index whose columns are descending or use a collation other
+  than BINARY (index pages are placed by comparing their keys). A placed
+  database whose junction lies in a cluster holding only freelist leaves or
+  last pages of overflow chains is `suspect` even when its bytes are exact:
+  nothing in those pages shows they belong there. The stage
+  has a wall-clock budget of 30 s per head and 120 s in all.
 - **Archives (D-142).** Lazare does not decompress RAR data or ZIP methods
   other than stored and deflate. Only stored RAR files and stored/deflated
   ZIP entries are checked by CRC; others leave the archive `structural`.

@@ -5700,3 +5700,204 @@ decision, and the consequences.
     a claim, not content, and D-137 already rejected naming from the header.
   - Add only `FileType::Zip` to `header_named()`: its callers would then name
     every Office file `.zip`.
+
+## D-156. Index-guided reassembly of MP4, ZIP-family and SQLite files (`--index-reassembly`, experimental) (2026-12-17)
+
+- **Numbering:** this was D-153 on its experimental branch
+  (`exp/index-guided-reassembly`); D-153 went to `--metadata-history`, which
+  reached main first, so it is D-156 here. Test names follow (`d156_*`).
+
+- **Context:** B-06 (D-127, D-152) joins a head to one tail across a gap it
+  can bound, so a file split into three or more pieces, or with other files'
+  data between its pieces, is carved as a truncated prefix. Three of Lazare's
+  formats say where their own parts are: an MP4 sample table (`stco`/`co64`,
+  `stsc`, `stsz`) gives the offset and size of every sample, a ZIP central
+  directory gives every entry's local-header offset, compressed size and
+  CRC-32, and a SQLite database is a tree whose interior pages name their
+  children. The owner asked for an experimental branch that follows such an
+  index through a volume's free space, with no limit on the number of pieces,
+  every written result proven as Lazare's validators prove a carve, anything
+  ambiguous labelled `suspect`, behind an opt-in flag that leaves the default
+  scan unchanged, and measured against B-06.
+- **Decision:**
+  1. A new stage, `--index-reassembly` (off by default), runs after B-06 and
+     before `--verified-only`. It needs a detected FAT32, exFAT or NTFS volume
+     and looks only in that volume's free-space extents. A head is a carve of
+     MP4, ZIP, DOCX, XLSX, PPTX or SQLite that starts a cluster inside a free
+     extent and that B-06 did not join. Without a detected volume the stage
+     warns `INDEX_REASSEMBLY_SKIPPED` and does nothing.
+  2. **One forward walk for every format** (`src/scan/reassemble/walk.rs`).
+     A format's plan turns its index into checkpoints: file byte ranges, each
+     with a check that proves its bytes, and, where one exists, a locator
+     (bytes that can be recognised alone at a known in-cluster offset). The
+     walk follows the current run of clusters while the checkpoints pass.
+     When one fails, the break lies between the last byte a checkpoint proved
+     and the failing checkpoint, and the walk sweeps the free space for the
+     next locatable checkpoint at its in-cluster offset. Every place found,
+     with every break position the extents allow, is a hypothesis; it holds
+     when every checkpoint from the failing one up to the located one passes,
+     and up to four more checkpoints rank the hypotheses. For a plan whose
+     checks prove their bytes (a CRC), the first passing hypothesis is taken;
+     otherwise a second hypothesis that passes as well is recorded as an
+     ambiguity. Clusters that no checkpoint reads are placed by contiguity
+     and counted in the row's notes.
+  3. **ZIP, DOCX, XLSX, PPTX** (`zip.rs`): the end-of-central-directory
+     records of the volume's free space are found once, with their
+     directories; a head's directory is the one whose first entries the head
+     holds. A checkpoint is one entry: local header, data that inflates to the
+     directory's size with the directory's CRC-32 (stored data: the CRC-32),
+     and the data descriptor if one is flagged. A deflated entry that holds
+     two or more breaks cannot be located piece by piece, so the plan follows
+     it with its inflater (`miniz_oxide` streaming state). Wrong data often
+     inflates for a while before the inflater rejects it, so the break is
+     looked for in the last four clusters (at least 4 KiB) before the cluster
+     where the stream fails; a run of 256 equal bytes (a zeroed gap, which
+     would otherwise inflate as one literal repeated) ends the data at once.
+     At each break every free cluster is tried as the continuation and
+     ranked by how far it inflates, then by whether it stops at filler (which
+     says where its next break is), then, for those that reach the end of
+     the entry, by how close the output came to the entry's size. The best
+     three, and those tied with the third (at most 16), are followed, each
+     with its share of a budget of 1,024 break positions per entry. The
+     CRC-32 at the end of the entry decides. The search stops when more than
+     three candidates inflate equally far for 24 clusters (a stored block
+     inside the deflate stream carries no evidence) and is bounded in depth
+     and work.
+  4. **MP4** (`mp4.rs`): the index is the `moov` box, read from the head
+     (`+faststart`) or found in free space where the head's `mdat` ends
+     (index last). A checkpoint is one video sample, which must be an exact
+     run of length-prefixed H.264/H.265 NAL units with valid headers; it
+     proves its bytes up to the header of its last NAL unit. Audio and other
+     samples are placed by contiguity. Clusters of low entropy inside the
+     media data rank a place as foreign. A fragmented MP4 (`mvex`) is left
+     alone.
+  5. **SQLite** (`sqlite.rs`): the header gives the page size and count, the
+     schema table every tree's root, and each interior page its children and the
+     key range each may hold. A b-tree page proves itself by its own structure
+     (cell pointers inside the page, records whose serial types add up to their
+     payload, child page numbers inside the database), by its tree (a child of a
+     table page is a table page, of an index page an index page) and by its
+     keys: table rowids inside the range its parent gives, index records in
+     ascending order and strictly between the two parent records that bound the
+     child, compared as SQLite does with the BINARY collation and ascending
+     columns. Without the index check, two index leaves of a database whose page
+     is one cluster were placed in each other's slot and the result still
+     deep-validated as `verified` (unit test
+     `d156_sqlite_in_four_pieces_has_the_exact_bytes`): the page walk does not
+     compare keys across pages. An index with descending columns or another
+     collation fails the check, so its pages are not placed. Pages are first
+     looked for where contiguity with placed pages puts them, then among the
+     b-tree pages of free space, ranked by how many neighbouring placed pages
+     agree. Overflow, freelist and pointer-map pages, which carry no structure
+     of their own, are placed by contiguity between placed pages. A cluster
+     placed twice makes the result ambiguous. Only a page size up to the cluster
+     size is followed.
+  6. **What is written.** The assembled bytes go through the same analyzer and
+     deep validation as a carve. The ZIP family and SQLite must be `verified`,
+     MP4 `structural` (nothing decodes the video, as in D-152); anything less is
+     not written and is counted as rejected. A SQLite result with a junction its
+     walk does not prove, or any result that more than one placement explains,
+     is written as `suspect` with the reason in its notes. D-152's rule (both
+     pages next to the junction were parsed) is widened here in two ways,
+     because every b-tree page of an index-placed database was placed by its own
+     checks rather than by one stitch: (a) an overflow page whose non-zero link
+     the walk followed counts as proven, since the walk uses every page exactly
+     once, so that link can only name the one page the rest of the database
+     leaves for it, and a page from elsewhere passes only if it holds the same
+     four bytes; the last page of a chain (link zero) and a freelist leaf still
+     prove nothing; (b) a piece can break only at a cluster boundary, so the
+     cluster on each side of a junction is proven when any page in it is (one
+     walk serves every junction). B-06's own check is unchanged. The row has a
+     `join` block whose `method` is `index_mp4_sample_table`,
+     `index_zip_central_directory` or `index_sqlite_btree`, `fragments[]` lists
+     every piece, and the carve of the head it replaces is removed. An
+     `INDEX_REASSEMBLY` warning counts the heads followed, placed, written,
+     `suspect`, rejected and not placed, with the reasons.
+  7. Budgets: 30 s of wall clock per head and 120 s for the stage; the
+     assembled buffer is charged to `--max-memory`; `--max-size` bounds the
+     file length; a panic in a head is caught and reported as an internal
+     error, like a validator panic.
+- **Consequences:**
+  - Measured on 186 synthetic images (FAT32, exFAT, NTFS; DOCX, XLSX, PPTX,
+    ZIP, MP4, SQLite; 2, 3, 4, 6 and 8 pieces; gaps holding live files or
+    deleted decoys; pieces in disk order or shuffled; 54 controls with the
+    target missing, a piece swapped for a decoy, or the target contiguous).
+    With --index-reassembly 94 of the 132 fragmented targets come back with
+    the exact bytes (71.2%; B-06 alone: 0): DOCX 14/22, MP4 12/22, PPTX
+    16/22, SQLite 16/22, XLSX 19/22, ZIP 17/22. No wrong join is labelled
+    verified or structural. Six wrong MP4 joins are written as suspect, all
+    with deleted decoy video in the gaps. The 18 intact controls are all
+    recovered; the 36 missing and swapped controls give no join and no
+    hybrid. Of the 94, 83 carry the label the stage asks for (verified for
+    the ZIP family and SQLite, structural for MP4) and 11 are suspect: one
+    MP4 and 10 of the 16 SQLite databases. Most pages of these test
+    databases are overflow or freelist pages (for example 2633 overflow and
+    447 freelist of 3732). With D-152's page rule alone only 2 of the 16
+    were verified; the followed links and the cluster rule of decision 6
+    bring that to 6. Of the 10 still suspect, 7 have a junction beside the
+    last page of an overflow chain or a freelist leaf in a cluster with no
+    other page (page size equal to cluster size), 2 have such a junction and
+    were also placed ambiguously, and 1 was placed ambiguously: a deleted
+    database of the same schema in the gaps matched some of its pages.
+  - Cost: median wall time per scan 0.17 s against 0.066 s for B-06 alone, p90
+    0.72 s against 0.32 s, p95 1.5 s against 0.42 s, longest 2.5 s against
+    0.72 s; the 186 scans take 62 s together against 22 s. The longest are
+    ZIP-family heads that end unplaced once the splice budget of 4,000,000
+    cluster feeds is spent. Each candidate continuation is first tried on its
+    first cluster only, read with up to 255 others in one call into a buffer
+    kept from call to call, with the inflater state copied in place and the
+    output buffer reused; a zeroed cluster is refused by one comparison before
+    the inflater sees it. That made the same search about eight times faster
+    (before it, 16 scans took 9 to 23 s) and changed no result in the 186
+    scans. Peak RSS is unchanged (332 MiB against 334 MiB; the peak is the ZIP
+    family reader, not this stage).
+  - Limits, stated so they are not found by surprise. A stored (method 0) ZIP
+    entry that holds two or more breaks is not placed: only its CRC-32 at the
+    end could prove a choice, and the number of choices grows with every
+    break. ZIP64, a SQLite page larger than a cluster and fragmented MP4 are
+    not followed. A SQLite database whose free space holds another database
+    of the same schema is often not placed, because the decoy's interior
+    pages pass the b-tree checks and send the walk to wrong children; nor
+    is one with an index whose columns are descending or use a collation
+    other than BINARY. MP4
+    results are never `verified`, and with deleted data between the pieces
+    some `suspect` MP4 rows are wrong (see the numbers). The stage looks only
+    in free space, so a file whose pieces were overwritten or are allocated to
+    another file is not put back. Allocated-space and metadata-guided
+    placement are the other directions of the owner's request and are not
+    part of this decision.
+  - Behaviour: a scan without `--index-reassembly` is unchanged (the stage is
+    not entered and the report's `options.index_reassembly` is `false`).
+  - Report: `options.index_reassembly` (boolean) and the three `join.method`
+    values are new in `docs/report.schema.json`; the report only gains
+    values.
+  - Dependencies: `miniz_oxide` 0.9 becomes a direct dependency (it was in
+    the tree through `flate2`), for the inflater state that can be cloned at
+    a cluster boundary.
+  - Tests: `src/scan/reassemble/tests.rs` (a DOCX in five shuffled pieces is
+    `verified` and byte-exact, with noise and with zeroed gaps between the
+    pieces; a ZIP with a lost piece is not written; a SQLite database in four
+    pieces is byte-exact; an MP4 in three pieces is at best `structural`;
+    noise never panics), unit tests of the ZIP and SQLite readers and of the
+    index record order, in `src/scan/reassemble/zip.rs` and `sqlite.rs`.
+  - Fuzzing: a new target, `index_reassembly`, runs the stage on arbitrary
+    bytes laid out as one free volume (cluster size from the first byte) and
+    fails on any internal error. The target builds on the pinned stable
+    toolchain (`cargo check
+    --manifest-path fuzz/Cargo.toml --bin index_reassembly`) but was not run:
+    cargo-fuzz and the nightly toolchain are not installed here.
+- **Alternatives considered:**
+  - Try every permutation of candidate clusters and keep what validates:
+    rejected, the number of orders grows factorially with the pieces, and
+    deep validation at the end gives no guidance about where a wrong piece
+    is. The index checks one entry or sample at a time, so a wrong place is
+    found where it happens.
+  - Accept a ZIP or SQLite result as `structural` when deep validation fails:
+    rejected, the owner asked that every written result be proven.
+  - Place stored ZIP entries over several breaks by trying every cluster
+    combination against the CRC-32: rejected for now, the search is
+    exponential in the number of breaks and a CRC-32 over many combinations
+    no longer rules out a chance match.
+  - Use B-06's gap evidence (filler, other headers) to bound where a piece
+    may lie: not needed, the index places each piece by its own check, and
+    a bound would have excluded the live-gap cases of the dataset.

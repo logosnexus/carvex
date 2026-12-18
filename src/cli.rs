@@ -439,6 +439,13 @@ struct ScanArgs {
         requires = "metadata"
     )]
     metadata_history: Vec<HistoryArg>,
+    /// D-156 (experimental): reassemble MP4, ZIP/DOCX/XLSX/PPTX and SQLite files
+    /// split into any number of pieces by following the file's own index (MP4
+    /// sample table, ZIP central directory, SQLite b-tree pages) through the
+    /// volume's free space. Needs filesystem detection. MP4 results are
+    /// structural; a result more than one placement explains is suspect.
+    #[arg(help_heading = "Detection", display_order = 410, long)]
+    index_reassembly: bool,
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
     #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
@@ -1191,6 +1198,7 @@ fn build_scan_options(
         free_stream: args.free_stream,
         metadata: args.metadata,
         metadata_history: history_sources(&args.metadata_history),
+        index_reassembly: args.index_reassembly,
     };
     let ctx = ScanContext {
         argv: std::env::args().collect(),

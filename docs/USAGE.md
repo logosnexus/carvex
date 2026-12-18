@@ -254,6 +254,20 @@ default.
   `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
   `mft_record_reused`; they are at most `structural`, never `verified`, and a
   `METADATA_HISTORY` warning counts what each source read and added.
+- **`--index-reassembly`** (experimental, D-156) follows the index of an MP4
+  (its sample table), a ZIP, DOCX, XLSX or PPTX (its central directory) or a
+  SQLite database (its b-tree pages) through the free space of a detected
+  volume, so a file split into any number of pieces, in any order and with
+  other data between them, can be put back together. Every piece is placed by
+  a check of the format's own (a sample's NAL units, an entry's CRC-32, a
+  b-tree page in its key range), and the result must pass the same deep
+  validation as a carve: `verified` for the ZIP family and SQLite,
+  `structural` for MP4. A result that more than one placement explains is
+  `suspect`. Its row has a `join` block whose `method` is
+  `index_mp4_sample_table`, `index_zip_central_directory` or
+  `index_sqlite_btree`. The `INDEX_REASSEMBLY` warning counts what the stage
+  did. It runs after `--fragment-recovery` when both are given and leaves a
+  head that B-06 joined alone.
 - **`--fragment-recovery`** joins a file split into two fragments when the gap
   between them is filler (zeroes, a few distinct bytes or a short repeating
   pattern) or starts with another file's header. It works for every type; a
@@ -464,6 +478,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
 | `--metadata` | `off` | H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records. Requires filesystem detection and at least one selected volume |
 | `--metadata-history <SOURCES>` | `off` | D-153: with --metadata on NTFS, also look for deleted files whose MFT record was reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all |
+| `--index-reassembly` | `off` | D-156 (experimental): reassemble MP4, ZIP/DOCX/XLSX/PPTX and SQLite files split into any number of pieces by following the file's own index (MP4 sample table, ZIP central directory, SQLite b-tree pages) through the volume's free space. Needs filesystem detection. MP4 results are structural; a result more than one placement explains is suspect |
 | `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |

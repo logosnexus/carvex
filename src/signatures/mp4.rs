@@ -930,6 +930,149 @@ pub(crate) fn last_video_sample_start(
     Ok(last)
 }
 
+/// D-156: one sample of an MP4 file, as its `moov` box places it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SampleAt {
+    /// Byte offset of the sample from the start of the file.
+    pub(crate) offset: u64,
+    /// Sample size in bytes.
+    pub(crate) size: u64,
+    /// NAL length-field size when the track is H.264 or H.265.
+    pub(crate) nal_len: Option<u8>,
+    /// The track is H.265 (its NAL header is two bytes).
+    pub(crate) hevc: bool,
+}
+
+/// D-156: every sample the `moov` box that starts `moov` declares, in file
+/// order. `None` when the box is not a complete, undamaged movie box, when it
+/// is fragmented (`mvex`), or when a sample table is inconsistent. At most
+/// `max_samples` samples are listed.
+pub(crate) fn sample_layout(
+    moov: &[u8],
+    max_samples: usize,
+    work: Option<&WorkMeter>,
+) -> Result<Option<Vec<SampleAt>>, WorkExhausted> {
+    let Header::Box(top) = read_header(moov, 0, moov.len()) else {
+        return Ok(None);
+    };
+    if top.kind != *b"moov" {
+        return Ok(None);
+    }
+    let movie = parse_moov(moov, &top, work)?;
+    if movie.damaged.is_some() || !movie.has_mvhd || movie.fragmented {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for track in &movie.tracks {
+        if track.stco.is_none() && track.stsz.is_none() {
+            continue;
+        }
+        let Ok(tables) = Tables::new(moov, track) else {
+            return Ok(None);
+        };
+        if !track_samples(&tables, track, max_samples, &mut out, work)? {
+            return Ok(None);
+        }
+    }
+    out.sort_unstable_by_key(|s| s.offset);
+    Ok(Some(out))
+}
+
+/// Append one track's samples to `out`; false when its tables disagree.
+fn track_samples(
+    tables: &Tables<'_>,
+    track: &Track,
+    max_samples: usize,
+    out: &mut Vec<SampleAt>,
+    work: Option<&WorkMeter>,
+) -> Result<bool, WorkExhausted> {
+    let hevc = matches!(&track.codec, b"hvc1" | b"hev1");
+    let mut sample = 0u32;
+    for entry in 0..tables.stsc_count {
+        let Some((first, per_chunk)) = tables.stsc_entry(entry) else {
+            return Ok(false);
+        };
+        let next_first = match tables.stsc_entry(entry + 1) {
+            Some((next, _)) if entry + 1 < tables.stsc_count => next,
+            _ => tables.chunk_count.saturating_add(1),
+        };
+        if first == 0 || next_first < first {
+            return Ok(false);
+        }
+        for chunk in first..next_first.min(tables.chunk_count.saturating_add(1)) {
+            let Some(mut offset) = tables.chunk_offset(chunk - 1) else {
+                return Ok(false);
+            };
+            for _ in 0..per_chunk {
+                charge(work, 8)?;
+                if sample >= tables.count || out.len() >= max_samples {
+                    return Ok(false);
+                }
+                let Some(size) = tables.sample_size(sample) else {
+                    return Ok(false);
+                };
+                out.push(SampleAt {
+                    offset,
+                    size,
+                    nal_len: track.nal_len,
+                    hevc,
+                });
+                offset = offset.saturating_add(size);
+                sample += 1;
+            }
+        }
+    }
+    Ok(sample == tables.count)
+}
+
+/// D-156: whether `sample` (the bytes of one H.264/H.265 sample, possibly
+/// cut short) is a sequence of NAL units whose lengths land on `size`, the
+/// sample's declared size. A cut sample passes when every unit that starts
+/// inside it is valid and none runs past `size`.
+pub(crate) fn nal_prefix_ok(sample: &[u8], size: u64, len_size: u8, hevc: bool) -> bool {
+    let len_size = u64::from(len_size);
+    let mut pos = 0u64;
+    let mut units = 0u32;
+    while pos < size {
+        let Some(field) = usize::try_from(pos)
+            .ok()
+            .and_then(|at| sample.get(at..at.checked_add(len_size as usize)?))
+        else {
+            return units > 0;
+        };
+        let length = field.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+        let header_at = usize::try_from(pos + len_size).unwrap_or(usize::MAX);
+        let Some(&header) = sample.get(header_at) else {
+            return units > 0;
+        };
+        if length == 0 || !nal_header_ok(header, sample.get(header_at + 1).copied(), hevc) {
+            return false;
+        }
+        pos = pos.saturating_add(len_size).saturating_add(length);
+        if pos > size {
+            return false;
+        }
+        units += 1;
+    }
+    units > 0
+}
+
+/// D-156: the first byte (and, for H.265, the second) of a NAL unit header.
+fn nal_header_ok(first: u8, second: Option<u8>, hevc: bool) -> bool {
+    if first & 0x80 != 0 {
+        return false;
+    }
+    if hevc {
+        let kind = (first >> 1) & 0x3f;
+        // Reserved and unspecified types are not written by encoders, and
+        // nuh_temporal_id_plus1 is never zero.
+        kind <= 40 && second.is_none_or(|b| b & 0x07 != 0)
+    } else {
+        let kind = first & 0x1f;
+        (1..=23).contains(&kind)
+    }
+}
+
 /// Cheap header filter at the candidate start (the `ftyp` size field).
 pub(crate) fn plausible_header(buf: &[u8], rel: usize) -> bool {
     let Some(size) = be32(buf, rel) else {

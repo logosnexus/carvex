@@ -368,6 +368,7 @@ dependencies = [
  "md-5",
  "memchr",
  "mimalloc",
+ "miniz_oxide",
  "rayon",
  "rustix",
  "serde",

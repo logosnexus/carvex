@@ -298,6 +298,9 @@ struct Walker<'a> {
     /// reads a freelist leaf or a pointer-map page. Empty, and never written,
     /// unless the walk is a junction check: plain validation does not pay for it.
     checked: Vec<u64>,
+    /// D-156: overflow pages whose non-zero link the walk followed. Empty,
+    /// and never written, unless the walk is D-156's junction check.
+    linked: Vec<u64>,
     work: Option<&'a WorkMeter>,
     roots: Vec<u32>,
     btree_pages: u64,
@@ -336,10 +339,15 @@ impl<'a> Walker<'a> {
     }
 
     fn is_checked(&self, page: u32) -> bool {
+        bit_set(&self.checked, page)
+    }
+
+    /// Record that the walk followed the non-zero link of overflow `page`.
+    fn mark_linked(&mut self, page: u32) {
         let index = (page as usize).saturating_sub(1);
-        self.checked
-            .get(index / 64)
-            .is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+        if let Some(word) = self.linked.get_mut(index / 64) {
+            *word |= 1u64 << (index % 64);
+        }
     }
 
     /// The first page that nothing used, if any.
@@ -415,9 +423,13 @@ impl<'a> Walker<'a> {
                 }
             }
             remaining -= take;
+            let at = page;
             page = be32(bytes, 0).unwrap_or(0);
             if remaining > 0 && page == 0 {
                 return Ok(Err("overflow chain ends early".into()));
+            }
+            if remaining > 0 {
+                self.mark_linked(at);
             }
         }
         // SQLite follows an overflow chain until a zero link, so the last
@@ -758,13 +770,18 @@ fn walk<'a>(
     let words = (header.page_count as usize).div_ceil(64);
     let checked = match maps {
         PageMaps::Used => Vec::new(),
-        PageMaps::UsedAndChecked => vec![0u64; words],
+        PageMaps::UsedAndChecked | PageMaps::UsedCheckedLinked => vec![0u64; words],
+    };
+    let linked = match maps {
+        PageMaps::UsedCheckedLinked => vec![0u64; words],
+        _ => Vec::new(),
     };
     let mut walker = Walker {
         data,
         header,
         used: vec![0u64; words],
         checked,
+        linked,
         work,
         roots: Vec::new(),
         btree_pages: 0,
@@ -812,6 +829,9 @@ enum PageMaps {
     /// D-152: also the map of pages whose content was parsed, for the
     /// junction check of a stitched database.
     UsedAndChecked,
+    /// D-156: also the map of overflow pages whose non-zero link was
+    /// followed, for the junctions of an index-placed database.
+    UsedCheckedLinked,
 }
 
 /// Whether the page maps of a database of `header.page_count` pages fit the
@@ -822,6 +842,7 @@ fn page_maps_fit(header: &Header, maps: PageMaps, limits: ValidationLimits) -> b
     let per_word = match maps {
         PageMaps::Used => 8,
         PageMaps::UsedAndChecked => 16,
+        PageMaps::UsedCheckedLinked => 24,
     };
     words.saturating_mul(per_word) <= limits.max_validator_memory
 }
@@ -911,6 +932,63 @@ pub(crate) fn junction_checked(
         return Ok(false);
     };
     Ok(walked.walker.is_checked(before) && walked.walker.is_checked(after))
+}
+
+fn bit_set(map: &[u64], page: u32) -> bool {
+    let index = (page as usize).saturating_sub(1);
+    map.get(index / 64)
+        .is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+}
+
+/// D-156: whether every junction of a database whose pages were placed by
+/// its own index lies between clusters that are proven at their place.
+/// `cuts` are where each piece after the first starts, all multiples of the
+/// volume's cluster size `cluster`. A page is proven when the walk parsed
+/// its content (as D-152) or when it is an overflow page whose non-zero link
+/// the walk followed: the walk uses every page exactly once, so that link
+/// can only be the one page the rest of the database leaves for it, and a
+/// page from elsewhere passes only if it holds the same four bytes. The last
+/// page of a chain (link zero) and freelist leaves prove nothing. A piece
+/// can only break at a cluster boundary, so the cluster on each side of a
+/// junction is proven when any page in it is. One walk serves every
+/// junction; with none, the database only has to pass the walk.
+pub(crate) fn index_junctions_proven(
+    data: &[u8],
+    cuts: &[u64],
+    cluster: u64,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+) -> Result<bool, WorkExhausted> {
+    let Ok(header) = parse_header(data) else {
+        return Ok(false);
+    };
+    if header.size() != Some(data.len())
+        || !page_maps_fit(&header, PageMaps::UsedCheckedLinked, limits)
+    {
+        return Ok(false);
+    }
+    let Ok(walked) = walk(data, header, PageMaps::UsedCheckedLinked, work)? else {
+        return Ok(false);
+    };
+    let size = u64::from(header.page_size);
+    let len = data.len() as u64;
+    if cluster < size || !cluster.is_multiple_of(size) {
+        return Ok(false);
+    }
+    // Pages numbered from one; `from..to` are byte offsets in the file.
+    let proven = |from: u64, to: u64| {
+        (from / size + 1..=to.min(len).div_ceil(size)).any(|page| {
+            u32::try_from(page)
+                .is_ok_and(|p| walked.walker.is_checked(p) || bit_set(&walked.walker.linked, p))
+        })
+    };
+    Ok(cuts.iter().all(|&cut| {
+        cut >= cluster
+            && cut < len
+            && cut.is_multiple_of(cluster)
+            && proven(cut - cluster, cut)
+            && proven(cut, cut + cluster)
+    }))
 }
 
 fn failed(reason: String) -> ValidationDetail {
@@ -1096,6 +1174,71 @@ mod tests {
         db[2 * ps + 4..2 * ps + 8].copy_from_slice(&1u32.to_be_bytes());
         db[2 * ps + 8..2 * ps + 12].copy_from_slice(&4u32.to_be_bytes());
         db
+    }
+
+    /// `tiny_db` whose table (page 2) holds one row of 1100 payload bytes:
+    /// 84 bytes on page 2, the rest in the overflow chain 3 -> 4.
+    fn db_with_overflow() -> Vec<u8> {
+        let ps = 512usize;
+        let mut db = tiny_db();
+        db.resize(4 * ps, 0);
+        db[28..32].copy_from_slice(&4u32.to_be_bytes());
+        // Payload 1100 (varint 0x88 0x4c), rowid 1, then the record: header
+        // of 3 bytes naming a blob of 1097 bytes (serial 2206: 0x91 0x1e).
+        let mut cell = vec![0x88, 0x4c, 1, 3, 0x91, 0x1e];
+        cell.resize(2 + 1 + 84, 0xab);
+        cell.extend_from_slice(&3u32.to_be_bytes());
+        let at = 2 * ps - cell.len();
+        db[at..2 * ps].copy_from_slice(&cell);
+        db[ps] = 0x0d;
+        db[ps + 3..ps + 5].copy_from_slice(&1u16.to_be_bytes());
+        let off = (at - ps) as u16;
+        db[ps + 5..ps + 7].copy_from_slice(&off.to_be_bytes());
+        db[ps + 8..ps + 10].copy_from_slice(&off.to_be_bytes());
+        // Page 3 links to page 4, the last page of the chain (link zero).
+        db[2 * ps..2 * ps + 4].copy_from_slice(&4u32.to_be_bytes());
+        db[2 * ps + 4..3 * ps].fill(0xcd);
+        db[3 * ps + 4..4 * ps].fill(0xef);
+        db
+    }
+
+    fn proven(db: &[u8], cuts: &[u64], cluster: u64) -> bool {
+        index_junctions_proven(db, cuts, cluster, ValidationLimits::default(), None).unwrap()
+    }
+
+    #[test]
+    fn d156_a_followed_overflow_link_proves_its_page() {
+        let db = db_with_overflow();
+        let d = decode(&db);
+        assert_eq!(d.validation, Validation::Decoded, "{:?}", d.notes);
+        // b-tree page 2 | overflow page 3, whose link the walk followed.
+        assert!(proven(&db, &[1024], 512));
+        // Overflow 3 | its last page 4: a zero link proves nothing.
+        assert!(!proven(&db, &[1536], 512));
+        assert!(!proven(&db, &[1024, 1536], 512));
+        // With two pages a cluster, the cluster of page 4 also holds page 3.
+        assert!(proven(&db, &[1024], 1024));
+        // D-152's page rule does not take the link.
+        assert!(!junction(&db, 1024));
+    }
+
+    #[test]
+    fn d156_index_junctions_follow_clusters() {
+        let db = db_with_freelist();
+        assert!(proven(&db, &[], 512));
+        assert!(proven(&db, &[512, 1024], 512));
+        // The freelist leaf (page 4) proves nothing; its cluster partner,
+        // the trunk, does.
+        assert!(!proven(&db, &[1536], 512));
+        assert!(proven(&db, &[1024], 1024));
+        // A cut off the cluster grid, at an end, or past the file is refused.
+        assert!(!proven(&db, &[700], 512));
+        assert!(!proven(&db, &[0], 512));
+        assert!(!proven(&db, &[2048], 512));
+        assert!(!proven(&db, &[1024], 768));
+        let mut broken = db;
+        broken[2 * 512 + 8..2 * 512 + 12].copy_from_slice(&2u32.to_be_bytes());
+        assert!(!proven(&broken, &[512], 512));
     }
 
     fn junction(db: &[u8], head_len: u64) -> bool {
