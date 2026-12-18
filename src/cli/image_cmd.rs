@@ -3,12 +3,10 @@
 //! read (D-132). The copy itself lives in [`crate::imaging`]; this module
 //! parses the options, opens the source and reports.
 
+use super::args::{ContainerArgs, SourceArgs};
 use crate::ewf_write::{EwfCompression, EwfMetadata};
 use crate::imaging::{self, ImageMap, ImageOutcome, ImageSpec, OutputFormat};
-use crate::io::{
-    open_image_with_read_retries, ContainerLimits, InputFormat, OnReadError, OpenOptions,
-    VhdSectorBitmap, DEFAULT_MAX_CONTAINER_SECTIONS,
-};
+use crate::io::{open_image_with_read_retries, ContainerLimits, OnReadError, OpenOptions};
 use crate::scan::{self, Interrupt};
 use crate::ui;
 use crate::util::{human_size, parse_size};
@@ -23,7 +21,7 @@ pub(super) enum OutputFormatArg {
     Auto,
     /// One raw file, byte for byte.
     Raw,
-    /// One EWF-E01 segment file with MD5 (D-138).
+    /// One EWF-E01 segment file with MD5.
     E01,
 }
 
@@ -53,100 +51,84 @@ lazare image evidence.E01 -o evidence.raw --sparse"
 )]
 pub(super) struct ImageArgs {
     /// Disk, device or image to copy (`-` reads stdin; never modified)
-    #[arg(help_heading = "Input", display_order = 100)]
+    #[arg(help_heading = "Input", display_order = 100, value_name = "SOURCE")]
     source: PathBuf,
-    /// Image container: auto, raw, split, e01, vhd, vmdk or stdin
-    #[arg(help_heading = "Input", display_order = 110, long, value_enum, default_value_t = InputFormat::Auto)]
-    input_format: InputFormat,
-    /// Allow VMDK extents outside the descriptor directory (unsafe)
-    #[arg(help_heading = "Input", display_order = 120, long)]
-    allow_external_extents: bool,
-    /// What to do when a byte range cannot be read: zero-fill or abort
-    #[arg(help_heading = "Input", display_order = 130, long, value_enum, default_value_t = ReadErrorPolicy::ZeroFill)]
+    #[command(flatten)]
+    input: SourceArgs,
+    /// What to do when a byte range cannot be read
+    #[arg(help_heading = "Input", display_order = 160, long, value_enum, value_name = "POLICY", default_value_t = ReadErrorPolicy::ZeroFill)]
     on_read_error: ReadErrorPolicy,
-    /// Maximum bytes spooled from stdin (0 = unlimited)
-    #[arg(help_heading = "Input", display_order = 140, long, value_parser = parse_size, default_value = "0")]
-    max_stdin_bytes: u64,
-    /// Dynamic VHD sector bitmap: ignore (default) or honour
+    /// Extra attempts for a sector that fails to read (not used for E01)
     #[arg(
         help_heading = "Input",
-        display_order = 150,
+        display_order = 170,
         long,
-        value_enum,
-        default_value = "ignore"
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(0..=16),
+        default_value_t = imaging::DEFAULT_RETRIES
     )]
-    vhd_sector_bitmap: VhdSectorBitmap,
-    /// Directory for the stdin spool file
-    #[arg(help_heading = "Input", display_order = 160, long)]
-    spool_dir: Option<PathBuf>,
-    /// Maximum container metadata memory (default: 1G)
-    #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, default_value = "1G")]
-    max_memory: u64,
-    /// Maximum sections in one container segment (0 = unlimited)
-    #[arg(help_heading = "Input", display_order = 200, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
-    max_container_sections: usize,
+    retries: u32,
     /// Image to write (never replaced without --force)
     #[arg(
         help_heading = "Output",
-        display_order = 300,
+        display_order = 600,
         short = 'o',
         long,
         value_name = "FILE"
     )]
     output: PathBuf,
+    /// Container to write; auto picks e01 for a name ending in .E01
+    #[arg(help_heading = "Output", display_order = 605, long, value_enum, value_name = "FORMAT", default_value_t = OutputFormatArg::Auto)]
+    output_format: OutputFormatArg,
+    /// Replace an existing image or map
+    #[arg(help_heading = "Output", display_order = 610, long)]
+    force: bool,
+    /// Leave holes for all-zero blocks (the SHA-256 is still of the full image)
+    #[arg(help_heading = "Output", display_order = 620, long)]
+    sparse: bool,
+    /// Print the map as JSON on stdout
+    #[arg(help_heading = "Output", display_order = 650, long)]
+    json: bool,
     /// Write the SHA-256 and the unreadable ranges to this JSON file
     #[arg(
-        help_heading = "Output",
-        display_order = 310,
+        help_heading = "Reports",
+        display_order = 700,
         long,
         value_name = "FILE"
     )]
     map: Option<PathBuf>,
-    /// Replace an existing image or map
-    #[arg(help_heading = "Output", display_order = 320, long)]
-    force: bool,
-    /// Leave holes for all-zero blocks (the SHA-256 is still of the full image)
-    #[arg(help_heading = "Output", display_order = 330, long)]
-    sparse: bool,
-    /// Bytes read per request, 4K to 256M (default: 1M)
-    #[arg(help_heading = "Output", display_order = 340, long, value_parser = parse_chunk_size, default_value = "1M")]
-    chunk_size: usize,
-    /// Extra attempts for a sector that fails to read (not used for E01)
+    /// E01 chunk compression [default: fast]
     #[arg(
-        help_heading = "Output",
-        display_order = 350,
+        help_heading = "E01",
+        display_order = 760,
         long,
-        value_parser = clap::value_parser!(u32).range(0..=16),
-        default_value_t = imaging::DEFAULT_RETRIES
+        value_enum,
+        value_name = "LEVEL"
     )]
-    retries: u32,
-    /// Print the map as JSON on stdout
-    #[arg(help_heading = "Output", display_order = 360, long)]
-    json: bool,
-    /// Container to write: auto (e01 for *.E01), raw or e01
-    #[arg(help_heading = "Output", display_order = 305, long, value_enum, default_value_t = OutputFormatArg::Auto)]
-    output_format: OutputFormatArg,
-    /// E01 chunk compression: none, fast (default) or best
-    #[arg(help_heading = "E01", display_order = 370, long, value_enum)]
     compression: Option<EwfCompression>,
-    /// E01 case number
-    #[arg(help_heading = "E01", display_order = 380, long, value_name = "TEXT")]
+    /// Case number stored in the E01 header
+    #[arg(help_heading = "E01", display_order = 770, long, value_name = "TEXT")]
     case_number: Option<String>,
-    /// E01 evidence number
-    #[arg(help_heading = "E01", display_order = 390, long, value_name = "TEXT")]
+    /// Evidence number stored in the E01 header
+    #[arg(help_heading = "E01", display_order = 780, long, value_name = "TEXT")]
     evidence_number: Option<String>,
-    /// E01 description of the evidence
-    #[arg(help_heading = "E01", display_order = 400, long, value_name = "TEXT")]
+    /// Description of the evidence stored in the E01 header
+    #[arg(help_heading = "E01", display_order = 790, long, value_name = "TEXT")]
     description: Option<String>,
-    /// E01 examiner name
-    #[arg(help_heading = "E01", display_order = 410, long, value_name = "TEXT")]
+    /// Examiner name stored in the E01 header
+    #[arg(help_heading = "E01", display_order = 791, long, value_name = "TEXT")]
     examiner: Option<String>,
-    /// E01 notes
-    #[arg(help_heading = "E01", display_order = 420, long, value_name = "TEXT")]
+    /// Notes stored in the E01 header
+    #[arg(help_heading = "E01", display_order = 792, long, value_name = "TEXT")]
     notes: Option<String>,
-    /// Do not print the logo, tagline and disclaimer
-    #[arg(help_heading = "Display", display_order = 450, long)]
-    pub(super) no_banner: bool,
+    /// Maximum container metadata memory
+    #[arg(help_heading = "Limits", display_order = 820, long, value_name = "SIZE", value_parser = parse_size, default_value = "1G")]
+    max_memory: u64,
+    #[command(flatten)]
+    container: ContainerArgs,
+    /// Bytes read per request, 4K to 256M
+    #[arg(help_heading = "Limits", display_order = 890, long, value_name = "SIZE", value_parser = parse_chunk_size, default_value = "1M")]
+    chunk_size: usize,
 }
 
 fn parse_chunk_size(text: &str) -> Result<usize, String> {
@@ -283,21 +265,26 @@ pub(super) fn image(args: ImageArgs) -> Result<i32> {
 fn open_source(args: &ImageArgs, interrupt: &Interrupt) -> Result<Option<crate::io::OpenedImage>> {
     let stop = interrupt.clone();
     let options = OpenOptions {
-        allow_external_extents: args.allow_external_extents,
+        allow_external_extents: args.input.allow_external_extents,
         on_read_error: match args.on_read_error {
             ReadErrorPolicy::ZeroFill => OnReadError::ZeroFill,
             ReadErrorPolicy::Abort => OnReadError::Abort,
         },
-        max_stdin_bytes: args.max_stdin_bytes,
-        spool_dir: args.spool_dir.clone(),
-        vhd_sector_bitmap: args.vhd_sector_bitmap,
+        max_stdin_bytes: args.input.max_stdin_bytes,
+        spool_dir: args.input.spool_dir.clone(),
+        vhd_sector_bitmap: args.input.vhd_sector_bitmap,
         container: ContainerLimits {
-            max_sections: args.max_container_sections,
+            max_sections: args.container.max_container_sections,
             max_bytes: args.max_memory,
             stop: Some(Box::new(move || stop.requested())),
         },
     };
-    match open_image_with_read_retries(&args.source, args.input_format, &options, args.retries) {
+    match open_image_with_read_retries(
+        &args.source,
+        args.input.input_format,
+        &options,
+        args.retries,
+    ) {
         Ok(image) => Ok(Some(image)),
         Err(error) if error.downcast_ref::<crate::image::OpenStopped>().is_some() => Ok(None),
         Err(error) => Err(error),

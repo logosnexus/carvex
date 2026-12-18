@@ -128,7 +128,7 @@ fn max_regions_summarises_without_changing_coverage() {
         "png",
         "--min-size",
         "1",
-        "--max-regions",
+        "--report-max-regions",
         "1",
         "--quiet",
         "--json-report",

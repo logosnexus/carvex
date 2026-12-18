@@ -89,7 +89,7 @@ impl Default for OnReadError {
 /// Whether a dynamic VHD's sector bitmap is honoured (H-36, §9 Q15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum VhdSectorBitmap {
-    /// Read block data as-is, ignoring the sector bitmap (pre-H-36 default).
+    /// Read block data as-is, ignoring the sector bitmap.
     Ignore,
     /// Return zeroes for sectors whose bitmap bit is clear (VHD spec).
     Honour,
@@ -327,9 +327,9 @@ impl ImageSource for PolicySource {
 /// Explicit image container selection for `info` and `scan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum InputFormat {
-    /// Detect from magic bytes and the file name (default).
+    /// Detect from magic bytes and the file name.
     Auto,
-    /// Single raw/DD image. This is the historical behaviour.
+    /// Single raw/DD image.
     Raw,
     /// Concatenated raw segment files (`.001`, `.002`, ...).
     Split,

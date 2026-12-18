@@ -53,7 +53,7 @@ const MAX_ENTRY_OFFSET: u64 = 0x7fff_ffff;
 pub enum EwfCompression {
     /// Store every chunk with its Adler-32 (largest, fastest).
     None,
-    /// zlib level 1 (the default).
+    /// zlib level 1.
     Fast,
     /// zlib level 9 (smallest, slowest).
     Best,

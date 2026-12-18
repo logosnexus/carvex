@@ -151,7 +151,7 @@ container; `--keep-nested` keeps them.
 ## 8. Fragment recovery (opt-in)
 
 By default a fragmented file is truncated or rejected, because a carver cannot
-know where the next fragment is. `--fragment-recovery` adds a bounded stage
+know where the next fragment is. `--recover fragments` adds a bounded stage
 for the common two-fragment case inside a FAT, exFAT or NTFS volume:
 
 - A truncated carve, a carve with filler inside it, or a PDF with more than one
@@ -180,21 +180,21 @@ for the common two-fragment case inside a FAT, exFAT or NTFS volume:
   - When a second stitch of a SQLite or MP4 head also passes, with other bytes,
     the first is written as `suspect` and the alternatives are listed.
 - With `--validate decode`, a PNG split inside a chunk can also be joined when
-  the chunk CRC-32 matches a candidate tail. `--max-fragments N` (2 to 8)
+  the chunk CRC-32 matches a candidate tail. `--fragment-max-pieces N` (2 to 8)
   chains up to eight PNG pieces this way. An ambiguous join is written once as
   `suspect` with its alternatives.
 
-`--max-frag-candidates` is a deterministic work budget and
-`--frag-time-limit` a wall-clock safety net; either writes a partial report
+`--fragment-max-candidates` is a deterministic work budget and
+`--fragment-time-limit` a wall-clock safety net; either writes a partial report
 and exits 3. Measured results are in the [benchmark page](BENCHMARK.md#fragment-recovery).
 
-`--free-stream` is a complementary pass that reads one volume's free extents
+`--recover free-stream` is a complementary pass that reads one volume's free extents
 as a single stream, to recover files fragmented in ascending order across
 allocated clusters, without reading those clusters.
 
 ## 9. Deleted metadata (opt-in)
 
-`--metadata` reads deleted directory entries: the deleted entry sets of exFAT,
+`--recover metadata` reads deleted directory entries: the deleted entry sets of exFAT,
 the root directory and subdirectories of FAT12/16/32, and `$MFT` records on
 NTFS. The recovered names, sizes and times annotate the carved files and can
 add files that the carver did not find. They are reported, never used as
@@ -207,7 +207,7 @@ buffer is limited by `--max-size`, `--max-memory` and `--max-output`; a larger
 file is kept as a prefix and named in a warning rather than dropped. A row that
 extends the carve at the same offset does not replace it: both rows stay, each
 pointing at the other in `metadata_notes`. When a normal scan ends a `partial`
-file exactly at the end of its free extent, it suggests `--metadata`, because
+file exactly at the end of its free extent, it suggests `--recover metadata`, because
 that is how a fragmented file looks to a carver.
 
 ## 10. Writing outputs

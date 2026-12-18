@@ -651,7 +651,7 @@ fn the_cli_scans_an_exfat_volume_by_default_and_no_fs_opts_out() {
     let (report, stderr) = scan_report(
         &image,
         &dir.path().join("ext"),
-        &["--metadata", "--types", "png,jpeg"],
+        &["--recover=metadata", "--types", "png,jpeg"],
     );
     assert_eq!(report["filesystem"]["kind"], "exfat", "{stderr}");
     assert_eq!(report["mode"], "unallocated");
@@ -689,7 +689,7 @@ fn a_wiped_primary_boot_sector_is_replaced_by_the_backup() {
         .unwrap()
         .is_none());
     // ... detection then tries the backup at sector 12, and says so.
-    let (report, _) = scan_report(&path, dir.path(), &["--metadata"]);
+    let (report, _) = scan_report(&path, dir.path(), &["--recover=metadata"]);
     assert_eq!(report["filesystem"]["kind"], "exfat");
     assert_eq!(
         report["filesystem"]["details"]["boot_sector"],
@@ -764,7 +764,7 @@ fn a_primary_boot_sector_overwritten_by_an_mbr_is_replaced_by_the_backup_in_both
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mbr-over-boot.img");
     stdfs::write(&path, &image).unwrap();
-    let (report, _) = scan_report(&path, dir.path(), &["--metadata"]);
+    let (report, _) = scan_report(&path, dir.path(), &["--recover=metadata"]);
     let row = report["files"]
         .as_array()
         .unwrap()
@@ -919,7 +919,7 @@ fn regions_tile_an_exfat_image_in_every_mode() {
         &[],
         &["--mode", "allocated"],
         &["--mode", "raw"],
-        &["--metadata"],
+        &["--recover=metadata"],
     ];
     for (n, mode) in modes.iter().enumerate() {
         let mut extra = vec!["--types", "png,jpeg"];

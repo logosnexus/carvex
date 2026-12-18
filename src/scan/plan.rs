@@ -46,21 +46,21 @@ pub(super) fn validate_scan_options(opts: &ScanOptions) -> Result<()> {
     }
     if opts.fragment_recovery {
         if opts.max_gap == 0 {
-            bail!("--max-gap must be at least 1 cluster");
+            bail!("--fragment-max-gap must be at least 1 cluster");
         }
         if opts.max_frag_candidates == 0 {
-            bail!("--max-frag-candidates must be at least 1");
+            bail!("--fragment-max-candidates must be at least 1");
         }
         if opts.frag_time_limit.is_zero() {
-            bail!("--frag-time-limit must be at least 1 millisecond");
+            bail!("--fragment-time-limit must be at least 1ms");
         }
         if !(DEFAULT_MAX_FRAGMENTS..=MAX_FRAGMENTS_LIMIT).contains(&opts.max_fragments) {
             bail!(
-                "--max-fragments must be between {DEFAULT_MAX_FRAGMENTS} and {MAX_FRAGMENTS_LIMIT}"
+                "--fragment-max-pieces must be between {DEFAULT_MAX_FRAGMENTS} and {MAX_FRAGMENTS_LIMIT}"
             );
         }
         if opts.max_fragments > DEFAULT_MAX_FRAGMENTS && opts.validate != ValidationMode::Decode {
-            bail!("--max-fragments above {DEFAULT_MAX_FRAGMENTS} requires --validate decode");
+            bail!("--fragment-max-pieces above {DEFAULT_MAX_FRAGMENTS} needs --validate decode");
         }
     }
     Ok(())

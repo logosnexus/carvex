@@ -66,7 +66,7 @@ record what was carved, how it was validated and what was not scanned.
 - **Honest about results.** Exit code 3 means "finished but incomplete", and
   `validity` separates *structurally intact* from *content verified*.
 - **Opt-in depth when you need it:** `--repair` for truncated files,
-  `--fragment-recovery` for two-piece files, `--metadata` for deleted directory
+  `--recover fragments` for two-piece files, `--recover metadata` for deleted directory
   entries and `--html-report` for a self-contained review page.
 
 ## Installation
@@ -161,10 +161,11 @@ recovery.
 | Check payloads more deeply | `lazare scan disk.img -o out --validate decode` |
 | Keep only content-verified files | `lazare scan disk.img -o out --validate decode --verified-only` |
 | Rebuild truncated PDF, PNG, JPEG, DOCX, XLSX, PPTX or ZIP files | `lazare scan disk.img -o out --repair` |
-| Recover deleted file names, sizes and times | `lazare scan disk.img -o out --metadata --json-report report.json` |
+| Recover deleted file names, sizes and times | `lazare scan disk.img -o out --recover metadata --json-report report.json` |
 | Build a visual review page | `lazare scan disk.img -o out --html-report review.html` |
 | Copy a disk or image to E01 | `lazare image /dev/sdb -o evidence.E01 --map evidence.map.json` |
-| Record case details in the report | `lazare scan disk.img -o out --case-id 2026-041 --examiner "J. Doe"` |
+| Record case details in the report | `lazare scan disk.img -o out --case-number 2026-041 --examiner "J. Doe"` |
+| Keep a case's options in one file | `lazare --config case.toml scan disk.img -o out` ([example](docs/examples/lazare.toml)) |
 | List signatures and validators | `lazare signatures` |
 
 Every command, option and exit code is described in the

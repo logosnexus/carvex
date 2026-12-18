@@ -106,7 +106,7 @@ Throughput on large images is measured separately under the
 
 ## Fragment recovery
 
-`--fragment-recovery` is opt-in and excluded from the figures above. Its
+`--recover fragments` is opt-in and excluded from the figures above. Its
 development profile (`bench/results/d1_fragment_profile.json`) measured:
 
 | Metric | Result | 95% Wilson interval |
@@ -116,7 +116,7 @@ development profile (`bench/results/d1_fragment_profile.json`) measured:
 | Junk false positives | 0 of 24 (0%) | [0%, 13.8%] |
 
 A larger control with supported filler gaps recovered 3 of 3 files, and
-`--threads 1` produced identical output. With `--max-fragments`, chained PNG
+`--threads 1` produced identical output. With `--fragment-max-pieces`, chained PNG
 assembly went from 0 to 10 of 16 exact files for three pieces and from 0 to 9
 of 16 for four pieces on the synthetic corpus (16 of 16 when IDAT chunks are
 8 KiB), with no wrong stitch. The gap matrix in

@@ -20,9 +20,12 @@ the version you have installed.
   - [Validation, filtering and repair](#validation-filtering-and-repair)
   - [Reports and outputs](#reports-and-outputs)
   - [Resource limits](#resource-limits)
-  - [Opt-in analysis](#opt-in-analysis)
+  - [Recovery methods (`--recover`)](#recovery-methods---recover)
+  - [How the options are organised](#how-the-options-are-organised)
+  - [Renamed options](#renamed-options)
 - [`lazare image`: copy a source to raw or E01](#lazare-image-copy-a-source-to-raw-or-e01)
 - [`lazare signatures`: list signatures](#lazare-signatures-list-signatures)
+- [Configuration files (`--config`)](#configuration-files---config)
 - [Terminal output and scripting](#terminal-output-and-scripting)
 - [Exit codes](#exit-codes)
 - [Recipes](#recipes)
@@ -38,8 +41,10 @@ the version you have installed.
 | `lazare signatures` | Lists the built-in signatures and their validators. | Nothing |
 
 No command ever opens the source for writing. The display options
-`--color`, `--no-color` and `--debug` are accepted by every command;
-`--no-banner` by `info`, `scan` and `image`.
+`--color`, `--no-banner` and `--debug` are accepted by every command, before
+or after its name. An option that two commands share (the Input options,
+`--max-memory`, `--max-container-sections`, `--json`, `--partition`,
+`--offset`) has the same name, value and help in each.
 
 ## Input images and devices
 
@@ -74,13 +79,14 @@ substitutes zeroes and records the range in `unreadable_regions[]`;
 ## `lazare info`: inspect an image
 
 ```text
-lazare info IMAGE [--input-format FMT] [--partition N | --offset BYTES] [--json]
+lazare info IMAGE [--input-format FORMAT] [--partition WHICH | --offset SIZE] [--json]
 ```
 
 `info` prints the filesystem type, partition offset, volume label, cluster
 geometry, free clusters and free extents, followed by every detected volume
-and the region map that a default scan would read. `--partition N` shows one
-partition, `--offset BYTES` forces the boot-sector offset, and `--json` prints
+and the region map that a default scan would read. `--partition` takes the
+same values as in `scan`: `all` (the default view), `largest`, or a partition
+number to show that one volume; `--offset SIZE` forces the boot-sector offset, and `--json` prints
 the same data as JSON on stdout (`volumes[]`, `regions[]`, `filesystem`).
 
 ```console
@@ -118,6 +124,14 @@ streamed from the source, verified by SHA-256 and only then renamed into
 place, so an interrupted run never leaves a half-written file under its final
 name.
 
+`lazare scan --help` lists the options in the order a scan runs: **Input**
+(how the image is read), **Volumes** (which space is scanned), **Find** (which
+signatures), **Keep** (which candidates are written), **Recovery** (opt-in
+methods), **Output**, **Reports**, **Limits** and **Display**. The sections
+below follow the same order; [How the options are
+organised](#how-the-options-are-organised) explains the rules behind the
+names.
+
 ### Scan modes
 
 `--mode` selects which bytes are searched.
@@ -147,7 +161,6 @@ skipped.
 | `--partition largest` | The largest supported volume only. |
 | `--partition N` | Partition `N` (1-based) only. |
 | `--no-gaps` | Do not scan gaps and unsupported partitions. |
-| `--include-gaps` | Scan them (default; kept for older scripts). |
 
 Anything you choose not to scan is still reported: `volumes[]` and `regions[]`
 in the JSON report list every volume and region with a `scanned` flag, a
@@ -178,7 +191,7 @@ lazare scan disk.img -o photos --types jpeg,png
 `--max-size` when looking for videos or large archives; a longer file is
 reported truncated at the limit. A truncated file longer than
 `--max-truncated-size` (default 16 MiB) is not written, so raise both for large
-files. `--metadata` reads a deleted file up to the same `--max-size`, within
+files. `--recover metadata` reads a deleted file up to the same `--max-size`, within
 `--max-memory` and `--max-output`; a deleted file longer than that is kept as
 a partial row of its first bytes, whatever `--max-truncated-size` says.
 
@@ -196,6 +209,7 @@ a partial row of its first bytes, whatever `--max-truncated-size` says.
 | `--pdf-eof smart\|first\|last` | How to choose among several `%%EOF` markers in a PDF. |
 | `--align none\|auto\|cluster\|sector` | Accept only headers at the given alignment. |
 | `--repair` | Rebuild a truncated PDF, PNG, JPEG, DOCX, XLSX, PPTX or ZIP, and keep the result only if the deep validator passes. SQLite, MP4 and RAR are not repaired. |
+| `--no-repair-rescore` | With `--repair`, judge `--min-score` on the carved bytes instead of the repaired ones. |
 | `--max-truncated-size` | Largest truncated file written without `--repair` (default 16 MiB). |
 
 The difference between `status=complete` and `validity=verified`, and what a
@@ -209,7 +223,8 @@ repaired file records, is explained in [Reports and evidence](REPORTS.md).
 | `--json-report FILE` | The schema-2 JSON report ([schema](report.schema.json)). `--report-schema 1` writes the older schema-1 shape. |
 | `--csv-report FILE` | One row per carved file. |
 | `--html-report FILE` | A self-contained review page with previews, grouped by camera and day. |
-| `--case-id`, `--examiner` | Case details stored in the report. |
+| `--case-number`, `--examiner` | Case details stored in the report (`case_id` in the JSON). |
+| `--report-max-regions N` | Rows of `regions[]` kept in detail before rows of the same state are summarised (default 4096). |
 | `--hash-image` | A SHA-256 of the whole source, streamed (can be slow). |
 | `--max-output` | Cap on bytes written by one scan (default 4 GiB). |
 | `--sync each\|batch\|none` | How often outputs are flushed to disk (default `batch`). |
@@ -227,14 +242,39 @@ a partial report, emits a coded warning and exits 3.
 | `--max-candidates` | 1 000 000 | Header candidates evaluated. |
 | `--max-work-per-candidate` | 256 MiB | Analyzer and validator bytes for one candidate. |
 | `--max-validator-memory` | 256 MiB | Working memory of one decode validator. |
-| `--time-budget` | unlimited | Wall-clock seconds for the whole scan; marks the report `nondeterministic_stop: true`. |
+| `--max-container-sections` | 1 048 576 | Sections in one container segment. |
+| `--time-budget` | 0 (no limit) | Wall-clock time for the whole scan, such as `90s`, `10m` or `2h` (a bare number is seconds); marks the report `nondeterministic_stop: true`. |
 
-### Opt-in analysis
+Sizes take `K`, `M`, `G` or `T` (`64M`, `1.5G`); durations take `ms`, `s`,
+`m` or `h`, and a bare number is seconds.
 
-These options do extra work or write extra files, so none of them is on by
-default.
+### Recovery methods (`--recover`)
 
-- **`--metadata`** recovers deleted directory entries: names, sizes and times
+Header/footer carving always runs. Every method beyond it is one value of
+`--recover`, given as a comma list or by repeating the option, so a run shows
+in one place what it does on top of carving:
+
+```bash
+lazare scan disk.img -o out --recover metadata,fragments
+lazare scan disk.img -o out --recover ntfs-history --history-sources logfile,usn
+```
+
+| Method | What it adds | Needs |
+|---|---|---|
+| `metadata` | Deleted directory entries and MFT records: names, sizes, times and exact fragments. | A detected filesystem |
+| `ntfs-history` | `metadata`, plus old MFT records from `$LogFile` and shadow copies and deletions from `$UsnJrnl`. | A detected NTFS volume |
+| `fragments` | Joins a file split around a small gap. | Nothing |
+| `images` | Experimental. `fragments`, plus JPEG and PNG in any number of pieces. | Nothing |
+| `index` | Experimental. MP4, ZIP-based and SQLite files followed through their own index. | A detected filesystem |
+| `free-stream` | A second pass over one volume's free space read as one stream. | Exactly one selected volume |
+
+`metadata`, `ntfs-history` and `free-stream` read free space, so they cannot
+be used with `--mode allocated`; the methods that need a filesystem cannot be
+used with `--no-fs`. An option that tunes one method carries that method's
+name (`--history-sources`, `--fragment-*`); giving it without the method is a
+usage error (exit 2), not a silent no-op.
+
+- **`--recover metadata`** recovers deleted directory entries: names, sizes and times
   from FAT12/16/32, exFAT and NTFS (`$MFT`, including `$ATTRIBUTE_LIST`). It
   annotates carved files and can add files the carver missed. Recovered names
   are reported, never used as output paths. NTFS run lists give the exact
@@ -244,8 +284,8 @@ default.
   bytes as a `partial` row and a warning names it (exit 3). A row that extends
   a carved prefix is cross-referenced with `extends_seq_N` and
   `extended_by_seq_M` in `metadata_notes`.
-- **`--metadata-history logfile,usn,vss`** (or `all`; needs `--metadata`)
-  looks further on NTFS for deleted files whose `$MFT` record a new file has
+- **`--recover ntfs-history`** (with `--history-sources logfile,usn,vss`,
+  default `all`) looks further on NTFS for deleted files whose `$MFT` record a new file has
   taken (D-153). `logfile` rebuilds old record images from `$LogFile`, `vss`
   reads the `$MFT` of each Volume Shadow Copy snapshot (and the file's bytes as
   they were then), and `usn` names the deletions `$UsnJrnl` records, so a
@@ -254,7 +294,7 @@ default.
   `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
   `mft_record_reused`; they are at most `structural`, never `verified`, and a
   `METADATA_HISTORY` warning counts what each source read and added.
-- **`--index-reassembly`** (experimental, D-156) follows the index of an MP4
+- **`--recover index`** (experimental, D-156) follows the index of an MP4
   (its sample table), a ZIP, DOCX, XLSX or PPTX (its central directory) or a
   SQLite database (its b-tree pages) through the free space of a detected
   volume, so a file split into any number of pieces, in any order and with
@@ -266,27 +306,29 @@ default.
   `suspect`. Its row has a `join` block whose `method` is
   `index_mp4_sample_table`, `index_zip_central_directory` or
   `index_sqlite_btree`. The `INDEX_REASSEMBLY` warning counts what the stage
-  did. It runs after `--fragment-recovery` when both are given and leaves a
+  did. It runs after `--recover fragments` when both are given and leaves a
   head that B-06 joined alone.
-- **`--fragment-recovery`** joins a file split into two fragments when the gap
+- **`--recover fragments`** joins a file split into two fragments when the gap
   between them is filler (zeroes, a few distinct bytes or a short repeating
   pattern) or starts with another file's header. It works for every type; a
   join is written only if the validator proves the result, as `verified` for
   JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite, and as `structural`
   for MP4, which nothing decodes (`--verified-only` withholds those). Its row
   has `source: bgc` and, for PNG, SQLite and MP4, a `join` block that says what
-  proved it. `--max-gap`, `--max-frag-candidates` and `--frag-time-limit` bound
+  proved it. `--fragment-max-gap`, `--fragment-max-candidates` and `--fragment-time-limit` bound
   it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
-  `--max-fragments N` (up to 8) chains more than two PNG pieces.
-- **`--image-reassembly`** (experimental, D-155, needs `--fragment-recovery`)
+  `--fragment-max-pieces N` (up to 8) chains more than two PNG pieces.
+- **`--recover images`** (experimental, D-155; turns on `fragments` too)
   reassembles JPEG and PNG files split into any number of fragments with other
   data between them, by how well the picture continues across each cluster
   boundary. JPEG results are always `suspect`; PNG results are kept only when
-  every chunk CRC matches. `--max-gap` and the B-06 budgets bound it.
-- **`--free-stream`** adds a pass over one volume's free space read as a single
+  every chunk CRC matches. `--fragment-max-gap` and the other `--fragment-*` limits bound it.
+- **`--recover free-stream`** adds a pass over one volume's free space read as a single
   stream of concatenated free extents, to catch files fragmented in ascending
   order. It needs exactly one selected volume and never reads allocated
   clusters.
+Sessions are in the Find section:
+
 - **`--save-session FILE` / `--resume FILE`** store the result of header
   discovery, the stage that reads the whole image, so a later scan of the same
   image with other second-stage options (`--min-score`, `--validate decode`,
@@ -296,6 +338,58 @@ default.
 
 How each of these works, and the evidence behind it, is in
 [How it works](HOW_IT_WORKS.md).
+
+### How the options are organised
+
+The command line follows a few rules (D-157), so an option you have not used
+before can be guessed:
+
+- **One section per stage.** `--help` groups options in the order a scan
+  runs, and `info` and `image` use the same section names.
+- **`--X` turns something on, `--no-X` turns a default off**, and no feature
+  has both. Gaps are scanned by default, so there is `--no-gaps` and no
+  `--include-gaps`; repaired files are rescored by default, so there is
+  `--no-repair-rescore`.
+- **One switch for every opt-in method:** `--recover`. Options that tune a
+  method start with its name (`--fragment-max-gap`) or say it
+  (`--history-sources`).
+- **Report options are about the report:** `--report-schema`,
+  `--report-max-regions`, and the case details (`--case-number`,
+  `--examiner`) use the same names as in `lazare image`.
+- **Values read the same everywhere:** sizes with `K`/`M`/`G`/`T`,
+  durations with `ms`/`s`/`m`/`h`, lists comma-separated.
+- **Combinations are checked before anything runs.** A contradiction or an
+  option that has no effect stops the command with a usage error (exit 2)
+  that names both options.
+
+### Renamed options
+
+The old names still work: each is rewritten to the new form and the run
+prints a `DEPRECATED_OPTION` warning. They will be removed in a later
+release, so please move scripts to the new names.
+
+| Old name | Now |
+|---|---|
+| `--metadata` | `--recover metadata` |
+| `--metadata-history SOURCES` | `--recover ntfs-history --history-sources SOURCES` |
+| `--fragment-recovery` | `--recover fragments` |
+| `--image-reassembly` | `--recover images` (no longer needs `fragments` as well) |
+| `--index-reassembly` | `--recover index` |
+| `--free-stream` | `--recover free-stream` |
+| `--max-gap N` | `--fragment-max-gap N` |
+| `--max-frag-candidates N` | `--fragment-max-candidates N` |
+| `--frag-time-limit MS` | `--fragment-time-limit DURATION` (`5000` was milliseconds, now write `5000ms` or `5s`) |
+| `--max-fragments N` | `--fragment-max-pieces N` |
+| `--max-regions N` | `--report-max-regions N` |
+| `--case-id TEXT` | `--case-number TEXT` |
+| `--max-decode-bytes SIZE` | `--max-validator-memory SIZE` |
+| `--include-gaps` | removed: gaps are scanned by default (`--no-gaps` turns it off) |
+| `--repair-rescore` | removed: it is the default (`--no-repair-rescore` turns it off) |
+
+Two checks are stricter than with the old names: `--recover index` with `--no-fs`, and
+any `--fragment-*` option without `--recover fragments`, used to be accepted
+or failed with exit 1; both are now usage errors (exit 2). `--time-budget`
+also takes units now; a bare number is still seconds.
 
 ## `lazare image`: copy a source to raw or E01
 
@@ -353,6 +447,61 @@ ZIP    .zip  50 4B 03 04                  50 4B 05 06 (EOCD)     ZIP entries/cen
 RAR    .rar  52 61 72 21 1A 07            end-of-archive block   block walk, header CRCs; decode: stored-file CRC
 ```
 
+## Configuration files (`--config`)
+
+Any option can also come from a TOML file given with `--config FILE`, before
+or after the command word. The file uses the long option names without their
+dashes, so `lazare scan --help` documents every key and its values, and a
+value is written as on the command line (`"10s"`, `"2G"`, a list for an option
+that takes several):
+
+```toml
+no-banner = true                  # global options come first
+
+[scan]                            # one table per command: scan, info, image
+mode = "unallocated"
+recover = ["metadata", "fragments"]
+fragment-max-gap = 32
+
+[scan.reports]                    # optional: a table per help section
+json-report = "report.json"
+case-number = "2026-0042"
+```
+
+```bash
+lazare --config case.toml scan disk.img -o recovered
+lazare --config case.toml scan disk.img -o recovered --types pdf   # replaces the file's types
+```
+
+- **The command line wins.** An option typed on the command line replaces the
+  file's value; for a list (`--types`, `--recover`) the whole list is replaced.
+  Options the command line does not name keep the file's value.
+- **Section tables are checked.** Under `[scan]` an option can be written
+  directly or under a table named after its help section in lower case
+  (`[scan.input]`, `[scan.volumes]`, `[scan.find]`, `[scan.keep]`,
+  `[scan.recovery]`, `[scan.output]`, `[scan.reports]`, `[scan.limits]`,
+  `[scan.display]`; `[image.e01]` for `image`). An option filed under another
+  section, set twice, or unknown is an error.
+- **The same checks apply.** Values go through the same parsing and the same
+  dependency checks as typed options (`fragment-max-gap` without
+  `recover = ["fragments"]` is refused), and every error is a usage error
+  (exit 2) that names the file, the key and its line. The tables of the other
+  commands are checked for names and shapes too, so a typo in `[image]` is
+  found by a `scan` run.
+- **What it cannot hold:** the image or source (a positional argument),
+  `--help`, `--version` and `--config` itself. The old names are not
+  accepted in a file; the error gives the new name.
+- **Paths** are relative to the directory Lazare is started in, as on the
+  command line. The file is read once, must be UTF-8 and at most 1 MiB.
+- **Reports.** The report's `argv` keeps the command line as typed (with the
+  `--config` path) and `options` records the values actually used, whether
+  they came from the file or the command line. The run summary shows a
+  `Config` row.
+
+A commented example with every section is in
+[`docs/examples/lazare.toml`](examples/lazare.toml); a test checks that it is
+valid for every command.
+
 ## Terminal output and scripting
 
 Everything meant for people goes to **stderr**: the banner, the run
@@ -407,7 +556,7 @@ Scan an E01 set read from another directory, with a case record:
 
 ```bash
 lazare scan /cases/2026-041/disk.E01 -o /work/recovered \
-  --case-id 2026-041 --examiner "J. Doe" \
+  --case-number 2026-041 --examiner "J. Doe" \
   --manifest --json-report /work/report.json
 ```
 
@@ -445,72 +594,66 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 <!-- BEGIN GENERATED SCAN FLAG TABLE -->
 | Option | Default | Meaning |
 |---|---|---|
-| `--input-format <INPUT_FORMAT>` | `auto` | Image container: auto, raw, split, e01, vhd, vmdk or stdin |
+| `--input-format <FORMAT>` | `auto` | Image container |
 | `--allow-external-extents` | `off` | Allow VMDK extents outside the descriptor directory (unsafe) |
-| `--on-read-error <ON_READ_ERROR>` | `zero-fill` | What to do when a byte range cannot be read (default: zero-fill) |
-| `--max-stdin-bytes <MAX_STDIN_BYTES>` | `0` | Maximum bytes spooled from stdin (0 = unlimited) |
-| `--vhd-sector-bitmap <VHD_SECTOR_BITMAP>` | `ignore` | Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15) |
-| `--spool-dir <SPOOL_DIR>` | `off` | Directory for the stdin spool file |
-| `--mode <MODE>` | `auto` | Space to scan: auto, unallocated, raw, allocated |
-| `--partition <PARTITION>` | `all` | Select partitions: 'all' (default), 'largest' (historical) or a 1-based number |
-| `--offset <OFFSET>` | `off` | Force the volume boot-sector offset (bytes, suffix K/M/G allowed) |
-| `--include-gaps` | `on` | Scan image regions outside every supported volume (gaps and partitions without a supported filesystem); on by default |
-| `--no-gaps` | `off` | Restore the historical behaviour: do not scan gaps or unsupported partitions (use with `--partition largest`) |
-| `--no-fs` | `off` | Skip filesystem detection (raw scanning only) |
+| `--vhd-sector-bitmap <MODE>` | `ignore` | Dynamic VHD sector bitmap |
+| `--max-stdin-bytes <SIZE>` | `0` | Maximum bytes spooled from stdin (0 = unlimited) |
+| `--spool-dir <DIR>` | `off` | Directory for the stdin spool file (default: the system temp directory) |
+| `--on-read-error <POLICY>` | `zero-fill` | What to do when a byte range cannot be read |
 | `--hash-image` | `off` | Hash the complete source image (streaming, can be slow) |
-| `--save-session <FILE>` | `off` | Save the header candidates found by discovery so a later run can skip it |
+| `--mode <SPACE>` | `auto` | Space to scan |
+| `--partition <WHICH>` | `all` |  |
+| `--offset <SIZE>` | `off` | Scan one volume at this byte offset (suffix K/M/G allowed) |
+| `--no-fs` | `off` | Do not detect filesystems; scan the image as raw bytes |
+| `--no-gaps` | `off` | Do not scan gaps between volumes or partitions without a supported filesystem |
+| `--types <TYPES>` | `all` |  |
+| `--align <ALIGN>` | `none` | Where a header may start |
+| `--max-size <SIZE>` | `64M` | Bytes to inspect after a header before giving up |
+| `--pdf-eof <RULE>` | `smart` | Which %%EOF ends a PDF |
+| `--save-session <FILE>` | `off` | Save the candidates found by discovery so a later run can skip it |
 | `--resume <FILE>` | `off` | Skip discovery and carve the candidates saved by --save-session |
-| `--types <TYPES>` | `jpeg,png,pdf,docx,xlsx,sqlite,pptx,mp4,zip,rar` | Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,pptx,sqlite,mp4,zip,rar (default: all) |
-| `--validate <VALIDATE>` | `structure` | Validate structure only, or also decode the payload |
-| `--min-size <MIN_SIZE>` | `256` | Minimum carved file size (bytes, suffix K/M/G allowed) |
-| `--max-size <MAX_SIZE>` | `64M` | Maximum bytes to inspect after a header before giving up |
-| `--min-score <MIN_SCORE>` | `50` | Minimum structural validation score (0-100) |
-| `--max-truncated-size <MAX_TRUNCATED_SIZE>` | `16M` | Maximum size of a truncated file written without --repair (0 = unlimited) |
-| `--pdf-eof <PDF_EOF>` | `smart` | PDF %%EOF selection strategy |
-| `--align <ALIGN>` | `none` | Candidate alignment: none (historical), auto, cluster, sector |
-| `--repair` | `off` | Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; DOCX/XLSX/PPTX/ZIP: central directory rebuilt from verified entries; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial |
-| `--repair-rescore` | `off` | With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79) |
-| `--no-repair-rescore` | `off` | With --repair, keep the carved-prefix score for --min-score (legacy pre-Q13 behavior) |
-| `--complete-only` | `off` | Only write files whose footer was found, not verified (see validity) |
-| `--verified-only` | `off` | Only write files whose authoritative validity is verified |
-| `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256; identical B-06 joins are always collapsed (L5) |
-| `--keep-nested` | `off` | Keep images/PDFs embedded inside a complete carved container |
-| `--fragment-recovery` | `off` | Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps) Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32. Every type is joined; MP4 joins are structural, the others verified. PNG chunk-CRC gaps require both --fragment-recovery and --validate decode; with --fragment-recovery alone those gaps are not joined. A unique CRC match is still checked by deep decode validation; ambiguous joins are suspect |
-| `--max-gap <MAX_GAP>` | `16` | Maximum gap between joined fragments, in clusters (B-06) |
-| `--max-frag-candidates <MAX_FRAG_CANDIDATES>` | `1024` | Maximum candidate joins evaluated by B-06 |
-| `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |
-| `--max-fragments <MAX_FRAGMENTS>` | `2` | Join a PNG of up to this many fragments, closing each break with the chunk CRC-32 (experimental; needs --fragment-recovery and --validate decode; 2 keeps B-06 as it was) |
-| `--image-reassembly` | `off` | Experimental (D-155): reassemble JPEG and PNG files in any number of fragments by how well each cluster continues the image; JPEG results are always suspect, PNG results are kept only when every chunk CRC matches (needs --fragment-recovery) |
-| `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
-| `--metadata` | `off` | H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records. Requires filesystem detection and at least one selected volume |
-| `--metadata-history <SOURCES>` | `off` | D-153: with --metadata on NTFS, also look for deleted files whose MFT record was reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all |
-| `--index-reassembly` | `off` | D-156 (experimental): reassemble MP4, ZIP/DOCX/XLSX/PPTX and SQLite files split into any number of pieces by following the file's own index (MP4 sample table, ZIP central directory, SQLite b-tree pages) through the volume's free space. Needs filesystem detection. MP4 results are structural; a result more than one placement explains is suspect |
-| `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
+| `--validate <DEPTH>` | `structure` | Validate structure only, or also decode the payload |
+| `--min-size <SIZE>` | `256` | Smallest file to write (suffix K/M/G allowed) |
+| `--min-score <SCORE>` | `50` | Lowest validation score to write (0-100) |
+| `--max-truncated-size <SIZE>` | `16M` | Largest truncated file to write without --repair (0 = unlimited) |
+| `--complete-only` | `off` | Only write files whose footer was found |
+| `--verified-only` | `off` | Only write files whose validity is verified |
+| `--repair` | `off` | Repair a truncated file when the repair can be proven (PDF xref rebuild, ZIP-based central directory from verified entries, JPEG/PNG cropped to the recovered rows); progressive JPEG and interlaced PNG stay partial |
+| `--no-repair-rescore` | `off` | Score a repaired file on the carved bytes, not the repaired ones |
+| `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256 |
+| `--keep-nested` | `off` | Keep images and PDFs embedded inside a complete carved container |
+| `--recover <METHODS>` | `off` | Recovery methods beyond header/footer carving, comma-separated or repeated |
+| `--history-sources <SOURCES>` | `all` | NTFS history sources read by --recover ntfs-history, comma-separated |
+| `--fragment-max-gap <CLUSTERS>` | `16` | Largest gap between two fragments, in clusters (--recover fragments) |
+| `--fragment-max-candidates <N>` | `1024` | Most candidate joins evaluated (--recover fragments) |
+| `--fragment-time-limit <DURATION>` | `5s` | Wall-clock limit for joining fragments, 1ms to 10m (--recover fragments) |
+| `--fragment-max-pieces <N>` | `2` | Most fragments joined into one PNG; above 2 needs --validate decode (--recover fragments) |
+| `--output <DIR>` | `required` | Directory for the carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |
-| `--json-report <JSON_REPORT>` | `off` | Write a machine-readable JSON report (schema 1 or 2) |
-| `--csv-report <CSV_REPORT>` | `off` | Write a CSV report |
-| `--html-report <HTML_REPORT>` | `off` | Write a self-contained HTML report with previews, grouped by camera and date |
-| `--report-schema <REPORT_SCHEMA>` | `2` | JSON report schema: 2 (current) or 1 (legacy shape) |
-| `--max-output <MAX_OUTPUT>` | `4G` | Cap on bytes written by one scan (0 = unlimited) |
-| `--sync <SYNC>` | `batch` | Output durability: each (flush every file), batch, or none |
-| `--max-regions <MAX_REGIONS>` | `4096` | Maximum detailed `regions[]` rows before adjacent rows of the same scanned state are summarised (0 = unlimited; H-27) |
-| `--case-id <CASE_ID>` | `off` | Case identifier stored in the report |
-| `--examiner <EXAMINER>` | `off` | Examiner name stored in the report |
-| `--color <COLOR>` | `auto` | When to use colour: auto, always or never (`NO_COLOR` is honoured) |
-| `--no-color` | `off` | Never use colour (same as --color never) |
+| `--sync <WHEN>` | `batch` | When carved files are flushed to disk |
+| `--max-output <SIZE>` | `4G` | Most bytes written by one scan (0 = unlimited) |
+| `--json` | `off` | Print one JSON object per finding on stdout (NDJSON); the display stays on stderr |
+| `--json-report <FILE>` | `off` | Write the JSON report |
+| `--csv-report <FILE>` | `off` | Write the CSV report |
+| `--html-report <FILE>` | `off` | Write a self-contained HTML report with previews, grouped by camera and date |
+| `--report-schema <N>` | `2` | JSON report schema: 2 (current) or 1 (legacy shape) |
+| `--report-max-regions <N>` | `4096` | Most detailed regions[] rows before rows of the same state are summarised (0 = unlimited) |
+| `--case-number <TEXT>` | `off` | Case number stored in the reports |
+| `--examiner <TEXT>` | `off` | Examiner name stored in the reports |
+| `--time-budget <DURATION>` | `0` | Stop after this long and write a partial report (0 = no limit) |
+| `--max-memory <SIZE>` | `1G` | Working memory for carve, join and write buffers. Carved files are streamed, not held in RAM; the E01 chunk table and per-thread inflate buffers are outside this pool, so it is not a cap on total memory |
+| `--max-candidates <N>` | `1000000` | Most header candidates evaluated (0 = the default limit) |
+| `--max-work-per-candidate <SIZE>` | `268435456` | Bytes analysed and validated for one candidate (0 = unlimited) |
+| `--max-validator-memory <SIZE>` | `268435456` | Working memory of one decode validator (0 = the default) |
+| `--max-container-sections <N>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
+| `--threads <N>` | `0` | Worker threads (0 = one per CPU) |
+| `--chunk-size <SIZE>` | `4M` | Bytes read per chunk for parallel scanning |
+| `--color <WHEN>` | `auto` | When to use colour (`NO_COLOR` is honoured) |
 | `--quiet` | `off` | Print only findings, warnings and errors |
 | `--verbose` | `off` | More detail: -v lists rejected candidates, -vv adds offsets and signature matches |
-| `--debug` | `off` | Show full error chains and backtraces (implies -vv) |
+| `--log-file <FILE>` | `off` | Append a plain-text copy of the run (no colour) to this file |
 | `--no-banner` | `off` | Do not print the logo, tagline and disclaimer |
-| `--json` | `off` | Print one JSON object per finding on stdout (NDJSON); the display stays on stderr |
-| `--log-file <PATH>` | `off` | Append a plain-text copy of the run (no colour) to this file |
-| `--threads <THREADS>` | `0` | Worker threads (0 = number of CPUs) |
-| `--chunk-size <CHUNK_SIZE>` | `4M` | Read chunk size for parallel scanning |
-| `--time-budget <TIME_BUDGET>` | `0` | Overall scan wall-clock budget in seconds (0 = unlimited); stops with a partial report |
-| `--max-memory <MAX_MEMORY>` | `1G` | Maximum concurrent working memory for carve, join and write buffers; carved output is streamed from the source, not retained in RAM. The E01 chunk table (checked against this value when the image opens) and per-thread inflate buffers are not part of that pool: it is not a total-RSS cap |
-| `--max-candidates <MAX_CANDIDATES>` | `1000000` | Deterministic limit on header candidates evaluated (0 = default limit) |
-| `--max-work-per-candidate <MAX_WORK_PER_CANDIDATE>` | `268435456` | Deterministic analyzer + validator byte budget for one candidate (0 = unlimited) |
-| `--max-validator-memory <MAX_VALIDATOR_MEMORY>` | `268435456` | Maximum working memory for one decode validator (0 = default) (alias: `--max-decode-bytes`) |
-| `--max-container-sections <MAX_CONTAINER_SECTIONS>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
+| `--debug` | `off` | Show full error chains and backtraces (implies -vv) |
+| `--config <FILE>` | `off` | Read options from a TOML file; an option typed on the command line replaces the file's value |
 <!-- END GENERATED SCAN FLAG TABLE -->

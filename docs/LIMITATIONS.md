@@ -32,14 +32,14 @@ behind it where one exists.
 ## Carving
 
 - **Fragmentation.** By default a fragmented file is truncated, rejected or
-  structurally wrong. `--fragment-recovery` handles two fragments, in one
+  structurally wrong. `--recover fragments` handles two fragments, in one
   free extent, separated by filler or another file's header (and up to eight
-  PNG pieces with `--max-fragments`); it is not a runlist or metadata-based
+  PNG pieces with `--fragment-max-pieces`); it is not a runlist or metadata-based
   reassembler, does not join random gaps, tries at most 32 joins per head, and
   is excluded from the published benchmark. JPEG multi-fragment assembly is
   not implemented. Several pieces separated by other files' data, such as the
   four fragments of a large video on a busy volume, are out of reach; use
-  `--metadata` on NTFS, FAT and exFAT, where the file system names every piece.
+  `--recover metadata` on NTFS, FAT and exFAT, where the file system names every piece.
 - **Payload decoding.** Structural validation does not render content. JPEG
   is checked for marker structure; PDF `--validate decode` checks the object
   graph, xref and page tree but does not render pages; SQLite decode checks
@@ -67,7 +67,7 @@ behind it where one exists.
   MP4 with its index first is taken to end with the last box its head reads. A
   second stitch that also passes makes the first `suspect`. An interior entry
   of a stitched archive that the carver also found stays as its own row.
-- **Index-guided reassembly (D-156, `--index-reassembly`, experimental).**
+- **Index-guided reassembly (D-156, `--recover index`, experimental).**
   It needs a detected FAT32, exFAT or NTFS volume and looks only in its free
   space. A ZIP entry stored without compression that crosses two or more
   breaks cannot be placed (only its CRC-32 at the end could prove it); a
@@ -111,13 +111,13 @@ behind it where one exists.
 
 ## Metadata
 
-- **Directory entries.** Without `--metadata`, Lazare does not use file names,
+- **Directory entries.** Without `--recover metadata`, Lazare does not use file names,
   sizes or paths from the directory or MFT: output files are named by sequence
-  number, type and offset. With `--metadata`, deleted entries are read and
+  number, type and offset. With `--recover metadata`, deleted entries are read and
   reported, but never used as output paths. Orphan-MFT and orphan-directory
   scans are not implemented, and an exFAT file that had a FAT chain is carved
   as contiguous and marked as an assumption.
-- **Large deleted files.** `--metadata` reads one deleted file whole into
+- **Large deleted files.** `--recover metadata` reads one deleted file whole into
   memory, up to the smallest of `--max-size`, the memory left under
   `--max-memory` and `--max-output`; there is no streaming analyzer. A larger
   file keeps its first bytes as a `partial` row, a warning names it and the run
@@ -125,7 +125,7 @@ behind it where one exists.
   NTFS file whose initialised size is below its size is returned with zeroes
   after that point, as the file system reads it, and is marked
   `uninitialized_tail`: those bytes were never written to the disk.
-- **NTFS history (`--metadata-history`).** The `$LogFile`, `$UsnJrnl` and
+- **NTFS history (`--recover ntfs-history`).** The `$LogFile`, `$UsnJrnl` and
   Volume Shadow Copy readers follow Lazare's reading of public descriptions
   (ntfs-3g, libyal) and were tested on images that Lazare's own script builds,
   not on volumes that Windows wrote. `$LogFile` holds only the last few
@@ -149,8 +149,8 @@ behind it where one exists.
   opens, so an acquisition above roughly 700 GiB at 32 KiB chunks needs a
   larger value.
 - **Limits and determinism.** `--max-candidates`, `--max-work-per-candidate`,
-  `--max-output` and `--max-frag-candidates` are deterministic work limits.
-  `--time-budget` and `--frag-time-limit` are wall-clock safety nets, so the
+  `--max-output` and `--fragment-max-candidates` are deterministic work limits.
+  `--time-budget` and `--fragment-time-limit` are wall-clock safety nets, so the
   report marks such a stop as `nondeterministic_stop: true`. All of them exit
   with code 3 and a coded warning.
 - **Panic containment.** A panic in one candidate's analysis is contained and

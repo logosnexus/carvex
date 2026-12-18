@@ -82,7 +82,7 @@ fn scan_with(image: &[u8], dir: &Path, metadata: bool, extra: &[&str]) -> Scan {
         cmd.args(["--max-output", "134217728"]);
     }
     if metadata {
-        cmd.arg("--metadata");
+        cmd.arg("--recover=metadata");
     }
     cmd.args(extra);
     let output = cmd.output().unwrap();
@@ -525,15 +525,15 @@ fn metadata_flag_rejects_incompatible_scan_modes() {
     for extra in [vec!["--no-fs"], vec!["--mode", "allocated"]] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazare"));
         let reject_no_fs = extra == vec!["--no-fs"];
-        cmd.args(["scan", image, "-o", out, "--quiet", "--metadata"])
+        cmd.args(["scan", image, "-o", out, "--quiet", "--recover=metadata"])
             .args(extra);
         if reject_no_fs {
             cmd.arg("--force");
         }
         let result = cmd.output().unwrap();
-        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(stderr.contains("--metadata"), "stderr was {stderr}");
+        assert!(stderr.contains("--recover metadata"), "stderr was {stderr}");
     }
 }
 
@@ -550,7 +550,7 @@ fn metadata_flag_requires_a_selected_volume() {
             "-o",
             out.to_str().unwrap(),
             "--quiet",
-            "--metadata",
+            "--recover=metadata",
         ])
         .output()
         .unwrap();
@@ -2475,7 +2475,10 @@ fn d151_partial_carve_at_extent_end_suggests_metadata() {
     assert!(carved, "no partial JPEG at the extent end: {}", scan.report);
     let hint = hint_warning(&scan.report)
         .unwrap_or_else(|| panic!("no PARTIAL_AT_EXTENT_END: {}", scan.report["warnings"]));
-    assert!(hint["message"].as_str().unwrap().contains("--metadata"));
+    assert!(hint["message"]
+        .as_str()
+        .unwrap()
+        .contains("--recover metadata"));
     assert_eq!(hint["type"], "jpeg");
     assert_eq!(hint["offset"], at as u64);
     // Informational: it must not turn a clean run into exit 3.

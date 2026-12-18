@@ -11,7 +11,7 @@ pub(crate) const GENERIC: &str =
     "re-run with --debug for the full error chain; `lazare scan --help` lists every option";
 
 /// The fragments of an error message that have a more specific hint.
-const BY_MESSAGE: [(&str, &str); 9] = [
+const BY_MESSAGE: [(&str, &str); 7] = [
     (
         "is not empty",
         "pass an empty directory to -o, or --force to write into this one \
@@ -23,20 +23,12 @@ const BY_MESSAGE: [(&str, &str); 9] = [
          with `lazare info <image>`",
     ),
     (
-        "requires filesystem detection",
-        "drop --no-fs, or run `lazare info <image>` to see which volumes are detected",
-    ),
-    (
         "requires at least one selected volume",
         "run `lazare info <image>` to see the volumes, then pick one with --partition",
     ),
     (
         "exceeds --max-memory",
         "raise --max-memory, or lower --threads and --chunk-size",
-    ),
-    (
-        "B-06 limits require",
-        "add --fragment-recovery, or remove --max-gap/--max-frag-candidates/--frag-time-limit",
     ),
     (
         "use --force to replace it",
@@ -89,7 +81,7 @@ mod tests {
         let err =
             anyhow::anyhow!("output directory 'x' is not empty (use --force to write anyway)");
         assert!(hint_for(&err).contains("--force"));
-        let err = anyhow::anyhow!("--metadata requires at least one selected volume");
+        let err = anyhow::anyhow!("--recover metadata requires at least one selected volume");
         assert!(hint_for(&err).contains("lazare info"));
     }
 

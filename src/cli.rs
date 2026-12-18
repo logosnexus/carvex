@@ -1,498 +1,30 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
+mod args;
+mod config;
 mod image_cmd;
+mod legacy;
 
-use crate::fs::{self, FsInfo, HistorySources, PartitionSel};
+use crate::fs::{self, FsInfo, PartitionSel};
 use crate::imaging;
 use crate::io::{
-    open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, InputFormat,
-    OnReadError, OpenOptions, OpenedImage, RegionLog, UnreadableRegion, VhdSectorBitmap,
-    DEFAULT_MAX_CONTAINER_SECTIONS,
+    open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, OnReadError,
+    OpenOptions, OpenedImage, RegionLog, UnreadableRegion,
 };
 use crate::report;
 use crate::scan::{
-    self, AlignMode, Fragment, MetadataPassStats, MetadataResult, ScanContext, ScanMode,
-    ScanOptions, ScanReport, SyncMode, VolumeSummary, Warning, DEFAULT_FRAG_TIME_LIMIT_MS,
-    DEFAULT_MAX_FRAGMENTS, DEFAULT_MAX_FRAG_CANDIDATES, DEFAULT_MAX_GAP_CLUSTERS,
-    DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORK_PER_CANDIDATE, SCHEMA_VERSION,
+    self, Fragment, MetadataPassStats, MetadataResult, ScanContext, ScanMode, ScanOptions,
+    ScanReport, VolumeSummary, Warning, DEFAULT_MAX_FRAGMENTS, SCHEMA_VERSION,
 };
-use crate::signatures::{FileType, PdfEofMode, ValidationMode, DEFAULT_MAX_VALIDATOR_MEMORY};
+use crate::signatures::DEFAULT_MAX_VALIDATOR_MEMORY;
 use crate::ui;
-use crate::util::{human_size, parse_size, Extent};
+use crate::util::{human_size, Extent};
 use anyhow::{bail, Context, Result};
-use clap::builder::styling::{AnsiColor, Effects, Styles};
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use args::{history_sources, Cli, Command, InfoArgs, ScanArgs};
+use clap::{CommandFactory, FromArgMatches};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-/// `--partition largest|all|<N>` (A-07).
-fn parse_partition_sel(s: &str) -> Result<PartitionSel, String> {
-    s.parse()
-}
-
-#[derive(Parser)]
-#[command(
-    name = "lazare",
-    version,
-    about = "Multi-format header/footer file carver for JPEG, PNG, PDF, DOCX, XLSX, PPTX, SQLite, MP4, ZIP and RAR with FAT, exFAT and NTFS awareness",
-    long_about = "Lazare recovers deleted JPEG, PNG, PDF, Word DOCX, Excel XLSX,\n\
-PowerPoint PPTX, SQLite, MP4, ZIP and RAR files from raw disk images. All\n\
-supported signatures are scanned by default; --types narrows the set. It\n\
-combines signature carving (header/footer) with structural validation and,\n\
-for FAT12/16/32, exFAT and NTFS, restricts scanning to unallocated clusters\n\
-reported by the filesystem allocation metadata (FAT, exFAT bitmap or $Bitmap).",
-    override_usage = "lazare [OPTIONS] <COMMAND>",
-    styles = HELP_STYLES,
-    disable_help_flag = true,
-    disable_version_flag = true,
-    after_help = "Examples:\n  \
-lazare info disk.img\n  \
-lazare scan disk.img -o recovered\n  \
-lazare scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
-lazare scan disk.img -o out --partition 1 -vv --log-file run.log\n\n\
-Run 'lazare scan --help' for every option, grouped by Input, Detection, Output, Display and Misc.\n\
-Always work on a forensic copy; Lazare opens the image read-only."
-)]
-struct Cli {
-    #[command(flatten)]
-    display: DisplayArgs,
-    #[command(flatten)]
-    general: GeneralArgs,
-    #[command(subcommand)]
-    command: Command,
-}
-
-/// `-h` and `-V`, declared here so they sit under "Misc" with the other
-/// general flags instead of alone under clap's default "Options".
-#[derive(Args)]
-struct GeneralArgs {
-    /// Print help (see more with '--help')
-    #[arg(short = 'h', long = "help", action = clap::ArgAction::Help, global = true, help_heading = "Misc", display_order = 590)]
-    help: Option<bool>,
-    /// Print version
-    #[arg(short = 'V', long = "version", action = clap::ArgAction::Version, help_heading = "Misc", display_order = 580)]
-    version: Option<bool>,
-}
-
-/// Colours for `--help` (clap prints help before the UI is initialised).
-const HELP_STYLES: Styles = Styles::styled()
-    .header(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
-    .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
-    .literal(AnsiColor::Green.on_default().effects(Effects::BOLD))
-    .placeholder(AnsiColor::Cyan.on_default());
-
-/// Display options that apply to every command.
-#[derive(Args)]
-struct DisplayArgs {
-    /// When to use colour: auto, always or never (`NO_COLOR` is honoured)
-    #[arg(long, value_enum, default_value_t = ui::ColorMode::Auto, global = true, help_heading = "Display", display_order = 400)]
-    color: ui::ColorMode,
-    /// Never use colour (same as --color never)
-    #[arg(long, global = true, help_heading = "Display", display_order = 410)]
-    no_color: bool,
-    /// Show full error chains and backtraces (implies -vv)
-    #[arg(long, global = true, help_heading = "Display", display_order = 440)]
-    debug: bool,
-}
-
-#[derive(Subcommand)]
-// A boxed ScanArgs would only move the cost around; the enum lives on the
-// stack for one parse.
-#[allow(clippy::large_enum_variant)]
-enum Command {
-    /// Identify the filesystem and print volume/allocation statistics
-    Info(InfoArgs),
-    /// Scan an image and write carved files plus a report
-    Scan(ScanArgs),
-    /// Copy a source to one raw image and list what could not be read
-    Image(image_cmd::ImageArgs),
-    /// Show built-in signatures and validators
-    #[command(disable_help_flag = true)]
-    Signatures,
-}
-
-#[derive(Parser)]
-#[command(
-    override_usage = "lazare info <IMAGE> [OPTIONS]",
-    disable_help_flag = true
-)]
-struct InfoArgs {
-    /// Disk image or volume image (`-` reads stdin)
-    #[arg(help_heading = "Input", display_order = 100)]
-    image: PathBuf,
-    /// Image container: auto, raw, split, e01, vhd, vmdk or stdin
-    #[arg(help_heading = "Input", display_order = 110, long, value_enum, default_value_t = InputFormat::Auto)]
-    input_format: InputFormat,
-    /// Allow VMDK extents outside the descriptor directory (unsafe)
-    #[arg(help_heading = "Input", display_order = 120, long)]
-    allow_external_extents: bool,
-    /// What to do when a byte range cannot be read (default: zero-fill)
-    #[arg(help_heading = "Input", display_order = 130, long, value_enum, default_value_t = OnReadError::ZeroFill)]
-    on_read_error: OnReadError,
-    /// Maximum bytes spooled from stdin (0 = unlimited)
-    #[arg(help_heading = "Input", display_order = 140, long, value_parser = parse_size, default_value = "0")]
-    max_stdin_bytes: u64,
-    /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
-    #[arg(
-        help_heading = "Input",
-        display_order = 150,
-        long,
-        value_enum,
-        default_value = "ignore"
-    )]
-    vhd_sector_bitmap: VhdSectorBitmap,
-    /// Directory for the stdin spool file
-    #[arg(help_heading = "Input", display_order = 160, long)]
-    spool_dir: Option<PathBuf>,
-    /// Maximum container metadata memory (default: 1G)
-    #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, default_value = "1G")]
-    max_memory: u64,
-    /// Maximum sections in one container segment (0 = unlimited)
-    #[arg(help_heading = "Input", display_order = 200, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
-    max_container_sections: usize,
-    /// Select a 1-based MBR slot / GPT partition number
-    #[arg(
-        help_heading = "Input",
-        display_order = 170,
-        long,
-        conflicts_with = "offset"
-    )]
-    partition: Option<usize>,
-    /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
-    #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_size, conflicts_with = "partition")]
-    offset: Option<u64>,
-    /// Print machine-readable JSON
-    #[arg(help_heading = "Output", display_order = 300, long)]
-    json: bool,
-    /// Do not print the logo, tagline and disclaimer
-    #[arg(help_heading = "Display", display_order = 450, long)]
-    no_banner: bool,
-}
-
-#[derive(Parser)]
-#[command(
-    override_usage = "lazare scan <IMAGE> -o <DIR> [OPTIONS]",
-    disable_help_flag = true,
-    after_help = "NOTE: PDF '--validate decode' verifies the object graph, xref and page \
-tree; page content is not rendered. Its validity_reason is decoded_object_graph.\n\n\
-Examples:\n  \
-lazare scan disk.img -o recovered\n  \
-lazare scan disk.img -o recovered --mode unallocated --repair --json-report report.json\n  \
-lazare scan evidence.E01 -o recovered --types jpg,pdf --min-size 4K --log-file run.log\n  \
-lazare scan disk.img -o recovered --json -q > findings.ndjson"
-)]
-struct ScanArgs {
-    /// Disk image or volume image (`-` reads stdin; never modified)
-    #[arg(help_heading = "Input", display_order = 100)]
-    image: PathBuf,
-    /// Image container: auto, raw, split, e01, vhd, vmdk or stdin
-    #[arg(help_heading = "Input", display_order = 110, long, value_enum, default_value_t = InputFormat::Auto)]
-    input_format: InputFormat,
-    /// Allow VMDK extents outside the descriptor directory (unsafe)
-    #[arg(help_heading = "Input", display_order = 120, long)]
-    allow_external_extents: bool,
-    /// What to do when a byte range cannot be read (default: zero-fill)
-    #[arg(help_heading = "Input", display_order = 130, long, value_enum, default_value_t = OnReadError::ZeroFill)]
-    on_read_error: OnReadError,
-    /// Maximum bytes spooled from stdin (0 = unlimited)
-    #[arg(help_heading = "Input", display_order = 140, long, value_parser = parse_size, default_value = "0")]
-    max_stdin_bytes: u64,
-    /// Dynamic VHD sector bitmap: ignore (default) or honour (§9 Q15)
-    #[arg(
-        help_heading = "Input",
-        display_order = 150,
-        long,
-        value_enum,
-        default_value = "ignore"
-    )]
-    vhd_sector_bitmap: VhdSectorBitmap,
-    /// Directory for the stdin spool file
-    #[arg(help_heading = "Input", display_order = 160, long)]
-    spool_dir: Option<PathBuf>,
-    /// Comma-separated types: jpeg,jpg,png,pdf,docx,xlsx,pptx,sqlite,mp4,zip,rar (default: all)
-    #[arg(
-        help_heading = "Detection",
-        display_order = 200,
-        short = 't',
-        long = "types",
-        value_delimiter = ',',
-        default_value = "jpeg,png,pdf,docx,xlsx,sqlite,pptx,mp4,zip,rar"
-    )]
-    types: Vec<FileType>,
-    /// Output directory for carved files (must be empty unless --force)
-    #[arg(help_heading = "Output", display_order = 300, short, long)]
-    output: PathBuf,
-    /// Space to scan: auto, unallocated, raw, allocated
-    #[arg(help_heading = "Input", display_order = 170, long, value_enum, default_value_t = ScanMode::Auto)]
-    mode: ScanMode,
-    /// Minimum carved file size (bytes, suffix K/M/G allowed)
-    #[arg(help_heading = "Detection", display_order = 220, long, value_parser = parse_size, default_value = "256")]
-    min_size: u64,
-    /// Maximum bytes to inspect after a header before giving up
-    #[arg(help_heading = "Detection", display_order = 230, long, value_parser = parse_size, default_value = "64M")]
-    max_size: u64,
-    /// Maximum size of a truncated file written without --repair (0 = unlimited)
-    #[arg(help_heading = "Detection", display_order = 250, long, value_parser = parse_size, default_value = "16M")]
-    max_truncated_size: u64,
-    /// Print only findings, warnings and errors
-    #[arg(
-        help_heading = "Display",
-        display_order = 420,
-        short = 'q',
-        long,
-        conflicts_with = "verbose"
-    )]
-    quiet: bool,
-    /// More detail: -v lists rejected candidates, -vv adds offsets and signature matches
-    #[arg(help_heading = "Display", display_order = 430, short = 'v', long, action = clap::ArgAction::Count)]
-    verbose: u8,
-    /// Do not print the logo, tagline and disclaimer
-    #[arg(help_heading = "Display", display_order = 450, long)]
-    no_banner: bool,
-    /// Print one JSON object per finding on stdout (NDJSON); the display stays on stderr
-    #[arg(help_heading = "Display", display_order = 460, long)]
-    json: bool,
-    /// Append a plain-text copy of the run (no colour) to this file
-    #[arg(
-        help_heading = "Display",
-        display_order = 470,
-        long,
-        value_name = "PATH"
-    )]
-    log_file: Option<PathBuf>,
-    /// Maximum concurrent working memory for carve, join and write buffers;
-    /// carved output is streamed from the source, not retained in RAM. The
-    /// E01 chunk table (checked against this value when the image opens) and
-    /// per-thread inflate buffers are not part of that pool: it is not a
-    /// total-RSS cap.
-    #[arg(help_heading = "Misc", display_order = 530, long, value_parser = parse_size, default_value = "1G")]
-    max_memory: u64,
-    /// Maximum sections in one container segment (0 = unlimited)
-    #[arg(help_heading = "Misc", display_order = 570, long, default_value_t = DEFAULT_MAX_CONTAINER_SECTIONS)]
-    max_container_sections: usize,
-    /// Maximum working memory for one decode validator (0 = default)
-    #[arg(help_heading = "Misc", display_order = 560, long, visible_alias = "max-decode-bytes", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
-    max_validator_memory: u64,
-    /// Deterministic limit on header candidates evaluated (0 = default limit)
-    #[arg(help_heading = "Misc", display_order = 540, long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_MAX_CANDIDATES)]
-    max_candidates: u64,
-    /// Deterministic analyzer + validator byte budget for one candidate (0 = unlimited)
-    #[arg(help_heading = "Misc", display_order = 550, long, value_parser = parse_size, default_value_t = DEFAULT_MAX_WORK_PER_CANDIDATE)]
-    max_work_per_candidate: u64,
-    /// Cap on bytes written by one scan (0 = unlimited)
-    #[arg(help_heading = "Output", display_order = 360, long, value_parser = parse_size, default_value = "4G")]
-    max_output: u64,
-    /// Overall scan wall-clock budget in seconds (0 = unlimited); stops with a partial report
-    #[arg(help_heading = "Misc", display_order = 520, long, value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_TIME_BUDGET_SECS)]
-    time_budget: u64,
-    /// Read chunk size for parallel scanning
-    #[arg(help_heading = "Misc", display_order = 510, long, value_parser = parse_size, default_value = "4M")]
-    chunk_size: u64,
-    /// Worker threads (0 = number of CPUs)
-    #[arg(help_heading = "Misc", display_order = 500, long, default_value_t = 0)]
-    threads: usize,
-    /// Minimum structural validation score (0-100)
-    #[arg(
-        help_heading = "Detection",
-        display_order = 240,
-        long,
-        default_value_t = 50
-    )]
-    min_score: u8,
-    /// Repair truncated files only with a deep proof (PDF: xref/trailer rebuild; DOCX/XLSX/PPTX/ZIP: central directory rebuilt from verified entries; PNG/JPEG: crop to recovered rows); progressive JPEG and interlaced PNG stay partial
-    #[arg(help_heading = "Detection", display_order = 280, long)]
-    repair: bool,
-    /// With --repair, score a deep-validated repair on the repaired bytes for --min-score; this is the default (§9 Q13 / D-79)
-    #[arg(
-        help_heading = "Detection",
-        display_order = 290,
-        long,
-        conflicts_with = "no_repair_rescore"
-    )]
-    repair_rescore: bool,
-    /// With --repair, keep the carved-prefix score for --min-score (legacy pre-Q13 behavior)
-    #[arg(
-        help_heading = "Detection",
-        display_order = 300,
-        long,
-        conflicts_with = "repair_rescore"
-    )]
-    no_repair_rescore: bool,
-    /// Only write files whose footer was found, not verified (see validity)
-    #[arg(help_heading = "Detection", display_order = 310, long)]
-    complete_only: bool,
-    /// Only write files whose authoritative validity is verified
-    #[arg(help_heading = "Detection", display_order = 320, long)]
-    verified_only: bool,
-    /// PDF %%EOF selection strategy
-    #[arg(help_heading = "Detection", display_order = 260, long, value_enum, default_value_t = PdfEofMode::Smart)]
-    pdf_eof: PdfEofMode,
-    /// Drop later files with an identical SHA-256; identical B-06 joins are
-    /// always collapsed (L5)
-    #[arg(help_heading = "Detection", display_order = 330, long)]
-    dedupe_hashes: bool,
-    /// Keep images/PDFs embedded inside a complete carved container
-    #[arg(help_heading = "Detection", display_order = 340, long)]
-    keep_nested: bool,
-    /// Validate structure only, or also decode the payload
-    #[arg(help_heading = "Detection", display_order = 210, long, value_enum, default_value_t = ValidationMode::Structure)]
-    validate: ValidationMode,
-    /// Candidate alignment: none (historical), auto, cluster, sector
-    #[arg(help_heading = "Detection", display_order = 270, long, value_enum, default_value_t = AlignMode::None)]
-    align: AlignMode,
-    /// Output durability: each (flush every file), batch, or none
-    #[arg(help_heading = "Output", display_order = 370, long, value_enum, default_value_t = SyncMode::Batch)]
-    sync: SyncMode,
-    /// Allow writing into a non-empty output directory
-    #[arg(help_heading = "Output", display_order = 310, long)]
-    force: bool,
-    /// Write SHA256SUMS for the carved files
-    #[arg(help_heading = "Output", display_order = 320, long)]
-    manifest: bool,
-    /// Select partitions: 'all' (default), 'largest' (historical) or a 1-based number
-    #[arg(help_heading = "Input", display_order = 180, long, value_parser = parse_partition_sel, conflicts_with = "offset")]
-    partition: Option<PartitionSel>,
-    /// Scan image regions outside every supported volume (gaps and
-    /// partitions without a supported filesystem); on by default
-    #[arg(
-        help_heading = "Input",
-        display_order = 200,
-        long,
-        conflicts_with = "no_gaps"
-    )]
-    include_gaps: bool,
-    /// Restore the historical behaviour: do not scan gaps or unsupported
-    /// partitions (use with `--partition largest`)
-    #[arg(
-        help_heading = "Input",
-        display_order = 210,
-        long,
-        conflicts_with = "include_gaps"
-    )]
-    no_gaps: bool,
-    /// Maximum detailed `regions[]` rows before adjacent rows of the same
-    /// scanned state are summarised (0 = unlimited; H-27)
-    #[arg(help_heading = "Output", display_order = 380, long, value_parser = clap::value_parser!(u64), default_value_t = DEFAULT_MAX_REGIONS)]
-    max_regions: u64,
-    /// Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps)
-    /// Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32.
-    /// Every type is joined; MP4 joins are structural, the others verified.
-    /// PNG chunk-CRC gaps require both --fragment-recovery and --validate decode;
-    /// with --fragment-recovery alone those gaps are not joined. A unique CRC match
-    /// is still checked by deep decode validation; ambiguous joins are suspect.
-    #[arg(help_heading = "Detection", display_order = 350, long)]
-    fragment_recovery: bool,
-    /// Maximum gap between joined fragments, in clusters (B-06)
-    #[arg(
-        help_heading = "Detection", display_order = 360,
-        long,
-        value_parser = clap::value_parser!(u64).range(1..=1_000_000),
-        default_value_t = DEFAULT_MAX_GAP_CLUSTERS
-    )]
-    max_gap: u64,
-    /// Maximum candidate joins evaluated by B-06
-    #[arg(
-        help_heading = "Detection", display_order = 370,
-        long,
-        value_parser = clap::value_parser!(u64).range(1..=1_000_000),
-        default_value_t = DEFAULT_MAX_FRAG_CANDIDATES as u64
-    )]
-    max_frag_candidates: u64,
-    /// Wall-clock budget for B-06, in milliseconds
-    #[arg(
-        help_heading = "Detection", display_order = 380,
-        long,
-        value_parser = clap::value_parser!(u64).range(1..=600_000),
-        default_value_t = DEFAULT_FRAG_TIME_LIMIT_MS
-    )]
-    frag_time_limit: u64,
-    /// Join a PNG of up to this many fragments, closing each break with the
-    /// chunk CRC-32 (experimental; needs --fragment-recovery and --validate
-    /// decode; 2 keeps B-06 as it was)
-    #[arg(
-        help_heading = "Detection", display_order = 385,
-        long,
-        value_parser = clap::value_parser!(u64).range(2..=8),
-        default_value_t = DEFAULT_MAX_FRAGMENTS as u64
-    )]
-    max_fragments: u64,
-    /// Experimental (D-155): reassemble JPEG and PNG files in any number of
-    /// fragments by how well each cluster continues the image; JPEG results
-    /// are always suspect, PNG results are kept only when every chunk CRC
-    /// matches (needs --fragment-recovery)
-    #[arg(help_heading = "Detection", display_order = 386, long)]
-    image_reassembly: bool,
-    /// H-27: add a second pass over one volume's free-space stream (concatenated free extents).
-    /// Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires
-    /// exactly one selected volume and filesystem detection.
-    #[arg(help_heading = "Detection", display_order = 390, long)]
-    free_stream: bool,
-    /// H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records.
-    /// Requires filesystem detection and at least one selected volume.
-    #[arg(help_heading = "Detection", display_order = 400, long)]
-    metadata: bool,
-    /// D-153: with --metadata on NTFS, also look for deleted files whose MFT record was
-    /// reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and
-    /// deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all.
-    #[arg(
-        help_heading = "Detection",
-        display_order = 401,
-        long,
-        value_enum,
-        value_delimiter = ',',
-        value_name = "SOURCES",
-        requires = "metadata"
-    )]
-    metadata_history: Vec<HistoryArg>,
-    /// D-156 (experimental): reassemble MP4, ZIP/DOCX/XLSX/PPTX and SQLite files
-    /// split into any number of pieces by following the file's own index (MP4
-    /// sample table, ZIP central directory, SQLite b-tree pages) through the
-    /// volume's free space. Needs filesystem detection. MP4 results are
-    /// structural; a result more than one placement explains is suspect.
-    #[arg(help_heading = "Detection", display_order = 410, long)]
-    index_reassembly: bool,
-    /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
-    #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, conflicts_with = "partition")]
-    offset: Option<u64>,
-    /// Skip filesystem detection (raw scanning only)
-    #[arg(help_heading = "Input", display_order = 220, long)]
-    no_fs: bool,
-    /// Hash the complete source image (streaming, can be slow)
-    #[arg(help_heading = "Input", display_order = 230, long)]
-    hash_image: bool,
-    /// Save the header candidates found by discovery so a later run can skip it
-    #[arg(
-        help_heading = "Input",
-        display_order = 235,
-        long,
-        value_name = "FILE",
-        conflicts_with = "resume"
-    )]
-    save_session: Option<PathBuf>,
-    /// Skip discovery and carve the candidates saved by --save-session
-    #[arg(help_heading = "Input", display_order = 236, long, value_name = "FILE")]
-    resume: Option<PathBuf>,
-    /// Case identifier stored in the report
-    #[arg(help_heading = "Output", display_order = 390, long)]
-    case_id: Option<String>,
-    /// Examiner name stored in the report
-    #[arg(help_heading = "Output", display_order = 400, long)]
-    examiner: Option<String>,
-    /// Write a machine-readable JSON report (schema 1 or 2)
-    #[arg(help_heading = "Output", display_order = 330, long)]
-    json_report: Option<PathBuf>,
-    /// Write a CSV report
-    #[arg(help_heading = "Output", display_order = 340, long)]
-    csv_report: Option<PathBuf>,
-    /// Write a self-contained HTML report with previews, grouped by camera and
-    /// date
-    #[arg(help_heading = "Output", display_order = 345, long)]
-    html_report: Option<PathBuf>,
-    /// JSON report schema: 2 (current) or 1 (legacy shape)
-    #[arg(help_heading = "Output", display_order = 350, long, default_value_t = SCHEMA_VERSION, value_parser = clap::value_parser!(u8).range(1..=2))]
-    report_schema: u8,
-}
 
 /// Run the CLI and return the process exit code.
 ///
@@ -500,7 +32,7 @@ struct ScanArgs {
 /// 2 = clap usage error, 3 = finished but incomplete (warnings that mean
 /// evidence was skipped, see `Warning::incomplete`).
 pub fn run() -> Result<i32> {
-    let cli = parse_cli();
+    let (cli, notices) = parse_cli();
     // D-135 (review bug 2): the log file is opened (in append mode) by
     // `ui::init`, so the path check has to come first.  The backing files of
     // split and container images are checked again once the image is open.
@@ -510,6 +42,11 @@ pub fn run() -> Result<i32> {
         }
     }
     ui::init(ui_config(&cli))?;
+    for notice in &notices {
+        ui::warn(format_args!(
+            "warning[DEPRECATED_OPTION]: {notice}; the old name will be removed in a later release"
+        ));
+    }
     match cli.command {
         Command::Info(args) => info(args),
         Command::Scan(args) => scan(args),
@@ -552,36 +89,116 @@ fn clap_color_choice(args: &[std::ffi::OsString]) -> clap::ColorChoice {
 }
 
 /// Parse the command line like `Cli::parse`, with help and usage errors
-/// coloured according to `--color` / `--no-color`.
-fn parse_cli() -> Cli {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let command = Cli::command().color(clap_color_choice(&args));
-    let matches = command.get_matches_from(&args);
-    Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
+/// coloured according to `--color` / `--no-color`. Returns the deprecation
+/// notices for the old option names that were rewritten (D-157).
+fn parse_cli() -> (Cli, Vec<String>) {
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let color = clap_color_choice(&raw);
+    parse_from(&raw, color).unwrap_or_else(|err| err.exit())
+}
+
+/// The whole parse: old names rewritten, clap, then the `scan` checks clap
+/// cannot express, which fail as usage errors (exit 2) like clap's own.
+fn parse_from(
+    raw: &[std::ffi::OsString],
+    color: clap::ColorChoice,
+) -> Result<(Cli, Vec<String>), clap::Error> {
+    let (mut args, notices) = legacy::translate(raw);
+    let mut command = Cli::command().color(color);
+    command.build();
+    let typed = config::walk(&args, &command);
+    let mut origins = std::collections::BTreeMap::new();
+    if let (Some(path), Some(at)) = (&typed.config, typed.command_at) {
+        let name = args
+            .get(at)
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let loaded = config::load(path, &command, &name, &typed.given)
+            .map_err(|config::ConfigError(kind, message)| command.error(kind, message))?;
+        let tail = args.split_off(at + 1);
+        args.extend(loaded.args);
+        args.extend(tail);
+        origins = loaded.origins;
+    }
+    let matches = command
+        .try_get_matches_from_mut(&args)
+        .map_err(|err| from_config(err, &command, &args, &typed, &origins))?;
+    let mut cli = Cli::from_arg_matches(&matches)?;
+    if let (Command::Scan(scan), Some(("scan", sub))) = (&mut cli.command, matches.subcommand()) {
+        scan.config_file.clone_from(&cli.general.config);
+        if let Err((kind, mut message)) = scan.finish(sub) {
+            if let (Some(path), Some(scan_def)) = (&typed.config, command.find_subcommand("scan")) {
+                if let Some(note) = config::note_for(&message, scan_def, path, &origins) {
+                    message.push_str(&note);
+                }
+            }
+            let mut scan_command = command
+                .find_subcommand_mut("scan")
+                .map_or_else(Cli::command, std::mem::take);
+            return Err(scan_command.error(kind, message));
+        }
+    }
+    Ok((cli, notices))
+}
+
+/// A clap error about an option that came from the config file names the
+/// file, the key and its line, since the user did not type that option.
+fn from_config(
+    err: clap::Error,
+    command: &clap::Command,
+    args: &[std::ffi::OsString],
+    typed: &config::Typed,
+    origins: &std::collections::BTreeMap<String, config::Origin>,
+) -> clap::Error {
+    let (Some(path), false) = (&typed.config, origins.is_empty()) else {
+        return err;
+    };
+    let active = typed
+        .command_at
+        .and_then(|at| args.get(at))
+        .and_then(|name| command.find_subcommand(name.to_string_lossy().as_ref()));
+    let lookup = active
+        .and_then(|s| config::error_arg(&err, s))
+        .or_else(|| config::error_arg(&err, command));
+    let Some(origin) = lookup.and_then(|id| origins.get(&id)) else {
+        return err;
+    };
+    let rendered = err.render().to_string();
+    let first = rendered
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches("error: ")
+        .to_string();
+    let line = origin
+        .line
+        .map_or_else(String::new, |n| format!(", line {n}"));
+    command.clone().error(
+        err.kind(),
+        format!(
+            "{first} (set by `{}` in config file '{}'{line})",
+            origin.key,
+            path.to_string_lossy()
+        ),
+    )
 }
 
 /// Display settings for this run: the global options plus, for `scan`, the
-/// verbosity, banner, JSON and log-file options, and for `info` and `image`
-/// the banner option (D-138).
+/// verbosity, JSON and log-file options (D-138). The signature list never
+/// shows the banner.
 fn ui_config(cli: &Cli) -> ui::Config {
     let mut config = ui::Config {
         color: cli.display.color,
         no_color: cli.display.no_color,
-        no_banner: true,
+        no_banner: cli.display.no_banner || matches!(cli.command, Command::Signatures),
         debug: cli.display.debug,
         verbosity: ui::Verbosity::from_flags(false, 0, cli.display.debug),
         ..ui::Config::default()
     };
     if let Command::Scan(args) = &cli.command {
-        config.no_banner = args.no_banner;
         config.json = args.json;
         config.log_file = args.log_file.clone();
         config.verbosity = ui::Verbosity::from_flags(args.quiet, args.verbose, cli.display.debug);
-    }
-    match &cli.command {
-        Command::Info(args) => config.no_banner = args.no_banner,
-        Command::Image(args) => config.no_banner = args.no_banner,
-        Command::Scan(_) | Command::Signatures => {}
     }
     config
 }
@@ -662,28 +279,34 @@ fn print_info(
 fn info(args: InfoArgs) -> Result<i32> {
     ui::banner();
     let options = OpenOptions {
-        allow_external_extents: args.allow_external_extents,
+        allow_external_extents: args.source.allow_external_extents,
         on_read_error: args.on_read_error,
-        max_stdin_bytes: args.max_stdin_bytes,
-        spool_dir: args.spool_dir.clone(),
-        vhd_sector_bitmap: args.vhd_sector_bitmap,
+        max_stdin_bytes: args.source.max_stdin_bytes,
+        spool_dir: args.source.spool_dir.clone(),
+        vhd_sector_bitmap: args.source.vhd_sector_bitmap,
         container: ContainerLimits {
-            max_sections: args.max_container_sections,
+            max_sections: args.container.max_container_sections,
             max_bytes: args.max_memory,
             stop: None,
         },
     };
-    let image = open_image_with_options(&args.image, args.input_format, &options)?;
+    let image = open_image_with_options(&args.image, args.source.input_format, &options)?;
     for notice in &image.warnings {
         ui::warn(format_args!("warning[{}]: {}", notice.code, notice.message));
     }
     let len = image.len;
     let source = image.source.as_ref();
 
-    // A forced offset or an explicit `--partition` is a single-volume view:
-    // the user opted out of region accounting (same rule as `scan --offset`).
-    if args.offset.is_some() || args.partition.is_some() {
-        let fs = fs::detect_guarded(source, len, args.offset, args.partition)?;
+    // A forced offset or one chosen volume is a single-volume view: the user
+    // opted out of region accounting (same rule as `scan --offset`).
+    // `--partition all` is the default view.
+    let wanted = match args.partition {
+        Some(PartitionSel::Index(n)) => Some(Some(n)),
+        Some(PartitionSel::Largest) => Some(None),
+        Some(PartitionSel::All) | None => None,
+    };
+    if args.offset.is_some() || wanted.is_some() {
+        let fs = fs::detect_guarded(source, len, args.offset, wanted.flatten())?;
         let volumes = vec![VolumeSummary::from_fs(1, &fs, true)];
         return print_info(&args, len, &fs, volumes, Vec::new());
     }
@@ -815,33 +438,6 @@ fn write_reports(report: &scan::ScanReport, args: &ScanArgs) -> Result<()> {
     Ok(())
 }
 
-fn validate_scan_args(args: &ScanArgs) -> Result<()> {
-    if !args.fragment_recovery
-        && (args.max_gap != DEFAULT_MAX_GAP_CLUSTERS
-            || args.max_frag_candidates != DEFAULT_MAX_FRAG_CANDIDATES as u64
-            || args.frag_time_limit != DEFAULT_FRAG_TIME_LIMIT_MS
-            || args.max_fragments != DEFAULT_MAX_FRAGMENTS as u64)
-    {
-        bail!("B-06 limits require --fragment-recovery");
-    }
-    if args.image_reassembly && !args.fragment_recovery {
-        bail!("--image-reassembly requires --fragment-recovery");
-    }
-    if args.free_stream && args.no_fs {
-        bail!("--free-stream requires filesystem detection (remove --no-fs)");
-    }
-    if args.free_stream && args.mode == ScanMode::Allocated {
-        bail!("--free-stream cannot be combined with --mode allocated");
-    }
-    if args.metadata && args.no_fs {
-        bail!("--metadata requires filesystem detection (remove --no-fs)");
-    }
-    if args.metadata && args.mode == ScanMode::Allocated {
-        bail!("--metadata cannot be combined with --mode allocated");
-    }
-    Ok(())
-}
-
 #[derive(Default)]
 struct ScanSelection {
     volumes: Vec<FsInfo>,
@@ -963,7 +559,7 @@ fn append_not_scanned_warnings(
             format!(
                 "partition {} (type {}, byte {}) was not scanned: \
              no supported FAT12/16/32, exFAT or NTFS filesystem{}; \
-             use --include-gaps to scan it raw",
+             drop --no-gaps to scan it raw",
                 p.index,
                 p.type_name,
                 p.byte_offset(512),
@@ -977,7 +573,7 @@ fn append_not_scanned_warnings(
             "GAP_NOT_SCANNED",
             format!(
                 "{} image region(s) outside every partition \
-             ({} in total) were not scanned; use --include-gaps",
+             ({} in total) were not scanned; drop --no-gaps to scan them",
                 set.gaps.len(),
                 human_size(total)
             ),
@@ -1098,7 +694,7 @@ fn select_scan_regions(
     // A-07 step 2: gaps are included by default; `--no-gaps` restores the
     // historical step-1 behaviour. `--include-gaps` remains accepted for
     // scripts written against the old CLI.
-    let include_gaps = args.include_gaps || !args.no_gaps;
+    let include_gaps = !args.no_gaps;
 
     let mut selection = if args.no_fs {
         if needs_fs {
@@ -1179,7 +775,7 @@ fn build_scan_options(
         threads: args.threads,
         min_score: args.min_score,
         repair: args.repair,
-        score_repaired: args.repair_rescore || !args.no_repair_rescore,
+        score_repaired: !args.no_repair_rescore,
         complete_only: args.complete_only,
         verified_only: args.verified_only,
         pdf_eof: args.pdf_eof,
@@ -1239,6 +835,9 @@ fn config_rows(args: &ScanArgs, image: &OpenedImage, volumes: &[FsInfo]) -> Vec<
         ),
         ("Format".to_string(), image.format.as_str().to_string()),
     ];
+    if let Some(path) = &args.config_file {
+        rows.push(("Config".to_string(), path.display().to_string()));
+    }
     if volumes.is_empty() {
         let state = if args.no_fs {
             "not detected (--no-fs)"
@@ -1271,6 +870,9 @@ fn config_rows(args: &ScanArgs, image: &OpenedImage, volumes: &[FsInfo]) -> Vec<
     };
     rows.push(("Signatures".to_string(), types.join(", ")));
     rows.push(("Mode".to_string(), mode));
+    if !args.recover.is_empty() {
+        rows.push(("Recover".to_string(), args.recover_names().join(", ")));
+    }
     rows.push(("Output".to_string(), args.output.display().to_string()));
     rows.push((
         "Threads".to_string(),
@@ -1667,13 +1269,13 @@ fn apply_free_stream_pass(
     interrupt: scan::Interrupt,
 ) -> Result<()> {
     if spec.volumes.len() != 1 {
-        bail!("--free-stream requires exactly one selected volume; use --partition <N>");
+        bail!("--recover free-stream requires exactly one selected volume; use --partition <N>");
     }
     let temp = tempfile::tempdir().context("cannot create free-stream work directory")?;
     let volume = spec
         .volumes
         .first()
-        .context("--free-stream has no selected volume")?;
+        .context("--recover free-stream has no selected volume")?;
     let (stream, stream_report) = run_free_stream_pass(
         spec.physical,
         volume,
@@ -1724,7 +1326,7 @@ fn apply_metadata_pass(
     on_read_error: OnReadError,
 ) -> Result<()> {
     if volumes.is_empty() {
-        bail!("--metadata requires at least one selected volume");
+        bail!("--recover metadata requires at least one selected volume");
     }
     let start_seq = report.files.len() as u64 + 1;
     let mut known = report
@@ -1772,13 +1374,13 @@ fn scan_open_options(
         .then(|| open_started + std::time::Duration::from_secs(args.time_budget));
     let open_interrupt = interrupt.clone();
     let options = OpenOptions {
-        allow_external_extents: args.allow_external_extents,
+        allow_external_extents: args.source.allow_external_extents,
         on_read_error: args.on_read_error,
-        max_stdin_bytes: args.max_stdin_bytes,
-        spool_dir: args.spool_dir.clone(),
-        vhd_sector_bitmap: args.vhd_sector_bitmap,
+        max_stdin_bytes: args.source.max_stdin_bytes,
+        spool_dir: args.source.spool_dir.clone(),
+        vhd_sector_bitmap: args.source.vhd_sector_bitmap,
         container: ContainerLimits {
-            max_sections: args.max_container_sections,
+            max_sections: args.container.max_container_sections,
             max_bytes: args.max_memory,
             stop: Some(Box::new(move || {
                 open_interrupt.requested()
@@ -1833,7 +1435,7 @@ fn open_scan_image(
     options: &OpenOptions,
     interrupt: &scan::Interrupt,
 ) -> Result<Opening> {
-    match open_image_with_options(&args.image, args.input_format, options) {
+    match open_image_with_options(&args.image, args.source.input_format, options) {
         Ok(image) => Ok(Opening::Ready(image)),
         Err(error) if error.downcast_ref::<crate::image::OpenStopped>().is_some() => {
             let (code, message) = open_stopped_outcome(interrupt, args.time_budget);
@@ -1845,7 +1447,6 @@ fn open_scan_image(
 }
 
 fn scan(args: ScanArgs) -> Result<i32> {
-    validate_scan_args(&args)?;
     ui::banner();
     let interrupt = scan::install_interrupt_handler()?;
     let (options, open_started) = scan_open_options(&args, &interrupt);
@@ -1877,7 +1478,7 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .map_or(len, crate::io::SourceIdentity::initial_size);
     let (mut opts, ctx) = build_scan_options(
         &args,
-        args.include_gaps || !args.no_gaps,
+        !args.no_gaps,
         image_sha256,
         image_mtime,
         input_format,
@@ -2041,35 +1642,11 @@ mod exit_code_tests {
     }
 }
 
-/// D-153: one `--metadata-history` source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum HistoryArg {
-    /// Old `$MFT` record images in `$LogFile`.
-    Logfile,
-    /// Deletions named in `$UsnJrnl` (names and counts only).
-    Usn,
-    /// The `$MFT` of Volume Shadow Copy snapshots.
-    Vss,
-    /// Every source.
-    All,
-}
-
-fn history_sources(args: &[HistoryArg]) -> HistorySources {
-    let mut sources = HistorySources::NONE;
-    for arg in args {
-        match arg {
-            HistoryArg::Logfile => sources.logfile = true,
-            HistoryArg::Usn => sources.usn = true,
-            HistoryArg::Vss => sources.vss = true,
-            HistoryArg::All => sources = HistorySources::ALL,
-        }
-    }
-    sources
-}
-
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod display_flag_tests {
     use super::*;
+    use clap::Parser;
     use std::ffi::OsString;
 
     fn args(list: &[&str]) -> Vec<OsString> {
@@ -2091,6 +1668,240 @@ mod display_flag_tests {
         Cli::command().debug_assert();
     }
 
+    fn scan_with(extra: &[&str]) -> Result<(ScanArgs, Vec<String>), clap::Error> {
+        let mut list = vec!["lazare", "scan", "disk.img", "-o", "out"];
+        list.extend_from_slice(extra);
+        let (cli, notices) = parse_from(&args(&list), clap::ColorChoice::Never)?;
+        match cli.command {
+            Command::Scan(scan) => Ok((scan, notices)),
+            _ => panic!("expected the scan subcommand"),
+        }
+    }
+
+    fn scan_ok(extra: &[&str]) -> ScanArgs {
+        match scan_with(extra) {
+            Ok((scan, _)) => scan,
+            Err(err) => panic!("{extra:?} did not parse: {err}"),
+        }
+    }
+
+    #[test]
+    fn d157_recover_turns_on_each_method_and_its_implied_ones() {
+        let none = scan_ok(&[]);
+        assert!(!none.metadata && !none.fragment_recovery && !none.free_stream);
+        assert!(none.metadata_history.is_empty());
+
+        let scan = scan_ok(&["--recover", "images,index", "--recover=free-stream"]);
+        assert!(scan.fragment_recovery, "images implies fragments");
+        assert!(scan.image_reassembly && scan.index_reassembly && scan.free_stream);
+        assert!(!scan.metadata);
+
+        let scan = scan_ok(&["--recover", "ntfs-history", "--history-sources", "usn,vss"]);
+        assert!(scan.metadata, "ntfs-history implies metadata");
+        let sources = args::history_sources(&scan.metadata_history);
+        assert!(sources.usn && sources.vss && !sources.logfile);
+
+        let scan = scan_ok(&["--recover", "ntfs-history"]);
+        assert_eq!(
+            args::history_sources(&scan.metadata_history),
+            crate::fs::HistorySources::ALL
+        );
+        let scan = scan_ok(&["--recover", "metadata"]);
+        assert_eq!(
+            args::history_sources(&scan.metadata_history),
+            crate::fs::HistorySources::NONE
+        );
+
+        let scan = scan_ok(&[
+            "--recover",
+            "fragments",
+            "--fragment-max-gap",
+            "32",
+            "--fragment-time-limit",
+            "250ms",
+            "--validate",
+            "decode",
+            "--fragment-max-pieces",
+            "4",
+        ]);
+        assert_eq!(
+            (scan.max_gap, scan.frag_time_limit, scan.max_fragments),
+            (32, 250, 4)
+        );
+    }
+
+    #[test]
+    fn d157_bad_combinations_are_usage_errors() {
+        let cases: [(&[&str], &str); 11] = [
+            (
+                &["--fragment-max-gap", "4"],
+                "--fragment-max-gap only applies to --recover fragments",
+            ),
+            (
+                &["--fragment-time-limit", "1s"],
+                "--fragment-time-limit only applies",
+            ),
+            (
+                &["--fragment-max-candidates", "9"],
+                "--fragment-max-candidates only applies",
+            ),
+            (
+                &["--recover", "fragments", "--fragment-max-pieces", "3"],
+                "needs --validate decode",
+            ),
+            (
+                &["--history-sources", "usn"],
+                "only applies to --recover ntfs-history",
+            ),
+            (
+                &["--recover", "metadata", "--history-sources", "usn"],
+                "only applies to --recover ntfs-history",
+            ),
+            (
+                &["--recover", "metadata", "--no-fs"],
+                "--recover metadata reads the filesystem",
+            ),
+            (
+                &["--recover", "index", "--no-fs"],
+                "--recover index reads the filesystem",
+            ),
+            (
+                &["--recover", "free-stream", "--mode", "allocated"],
+                "cannot be used with --mode allocated",
+            ),
+            (&["--no-repair-rescore"], "--repair"),
+            (&["--recover", "everything"], "invalid value"),
+        ];
+        for (extra, want) in cases {
+            let Err(err) = scan_with(extra) else {
+                panic!("{extra:?} parsed");
+            };
+            assert_eq!(err.exit_code(), 2, "{extra:?}: {err}");
+            let text = err.to_string();
+            assert!(text.contains(want), "{extra:?}: {text}");
+        }
+        // A default restated on the command line is still "given".
+        assert!(scan_with(&["--fragment-max-gap", "16"]).is_err());
+        assert!(scan_with(&["--recover", "images", "--fragment-max-gap", "4"]).is_ok());
+    }
+
+    #[test]
+    fn d157_the_old_names_still_work_with_a_notice() {
+        let Ok((scan, notices)) = scan_with(&[
+            "--fragment-recovery",
+            "--max-gap",
+            "8",
+            "--frag-time-limit",
+            "300",
+            "--metadata",
+            "--metadata-history",
+            "logfile",
+            "--include-gaps",
+            "--case-id",
+            "C-7",
+        ]) else {
+            panic!("the old names did not parse");
+        };
+        assert!(scan.fragment_recovery && scan.metadata);
+        assert_eq!((scan.max_gap, scan.frag_time_limit), (8, 300));
+        assert!(args::history_sources(&scan.metadata_history).logfile);
+        assert_eq!(scan.case_id.as_deref(), Some("C-7"));
+        assert_eq!(notices.len(), 7, "{notices:?}");
+    }
+
+    /// An option shared by several commands has one name, value name,
+    /// section and help text everywhere (D-157).
+    #[test]
+    fn d157_shared_options_read_the_same_in_every_command() {
+        let root = Cli::command();
+        let commands: Vec<&clap::Command> = ["info", "scan", "image"]
+            .iter()
+            .filter_map(|name| root.find_subcommand(name))
+            .collect();
+        assert_eq!(commands.len(), 3);
+        let shared = [
+            "input_format",
+            "allow_external_extents",
+            "vhd_sector_bitmap",
+            "max_stdin_bytes",
+            "spool_dir",
+            "max_container_sections",
+            "max_memory",
+            "json",
+        ];
+        let describe = |command: &clap::Command, id: &str| {
+            command.get_arguments().find(|a| a.get_id() == id).map(|a| {
+                (
+                    a.get_long().map(str::to_string),
+                    a.get_value_names()
+                        .map(|v| v.iter().map(ToString::to_string).collect::<Vec<_>>()),
+                    a.get_help_heading().map(str::to_string),
+                )
+            })
+        };
+        for id in shared {
+            let first = describe(commands[0], id);
+            assert!(first.is_some(), "info has no {id}");
+            for command in &commands[1..] {
+                assert_eq!(
+                    describe(command, id),
+                    first,
+                    "{id} differs in {}",
+                    command.get_name()
+                );
+            }
+        }
+        for id in &shared[..6] {
+            let help = |c: &clap::Command| {
+                c.get_arguments()
+                    .find(|a| a.get_id() == *id)
+                    .map(|a| a.get_help().map(ToString::to_string))
+            };
+            assert_eq!(help(commands[0]), help(commands[1]), "{id}");
+            assert_eq!(help(commands[1]), help(commands[2]), "{id}");
+        }
+    }
+
+    /// Help is for users: no decision or review IDs (D-157).
+    #[test]
+    fn d157_help_carries_no_internal_ids() {
+        fn internal(text: &str) -> bool {
+            let padded = format!(" {text}");
+            let bytes = padded.as_bytes();
+            text.contains('§')
+                || bytes.windows(4).any(|w| {
+                    !w[0].is_ascii_alphanumeric()
+                        && matches!(w[1], b'A' | b'B' | b'D' | b'H' | b'L' | b'Q')
+                        && w[2] == b'-'
+                        && w[3].is_ascii_digit()
+                })
+        }
+        let root = Cli::command();
+        for command in root.get_subcommands() {
+            for arg in command.get_arguments() {
+                let mut texts: Vec<String> = arg
+                    .get_help()
+                    .map(ToString::to_string)
+                    .into_iter()
+                    .collect();
+                texts.extend(arg.get_long_help().map(ToString::to_string));
+                texts.extend(
+                    arg.get_possible_values()
+                        .iter()
+                        .filter_map(|v| v.get_help().map(ToString::to_string)),
+                );
+                for text in texts {
+                    assert!(
+                        !internal(&text),
+                        "{} {}: {text}",
+                        command.get_name(),
+                        arg.get_id()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_default_scan_types_cover_every_registered_format() {
         let cli = parse(&["lazare", "scan", "image.img", "-o", "out"]);
@@ -2099,7 +1910,7 @@ mod display_flag_tests {
         };
         let mut got = args.types;
         got.sort_by_key(|kind| kind.label());
-        let mut want = FileType::all().to_vec();
+        let mut want = crate::signatures::FileType::all().to_vec();
         want.sort_by_key(|kind| kind.label());
         assert_eq!(got, want);
     }

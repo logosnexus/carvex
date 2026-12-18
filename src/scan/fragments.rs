@@ -1010,13 +1010,13 @@ fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warnin
     if state.candidate_limit {
         warnings.push(Warning::new(
             "FRAGMENT_CANDIDATE_LIMIT",
-            "B-06 stopped after reaching the authoritative --max-frag-candidates work-unit budget",
+            "B-06 stopped after reaching the authoritative --fragment-max-candidates work-unit budget",
         ));
     }
     if state.time_limit {
         warnings.push(Warning::new(
             "FRAGMENT_TIME_LIMIT",
-            "B-06 stopped after reaching the wall-clock --frag-time-limit safety net",
+            "B-06 stopped after reaching the wall-clock --fragment-time-limit safety net",
         ));
     }
 }

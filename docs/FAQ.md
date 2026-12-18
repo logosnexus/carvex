@@ -70,7 +70,7 @@ verified files. See [status and validity](REPORTS.md#status-and-validity).
 
 ### Can Lazare recover the original file names?
 
-With `--metadata`, Lazare reads deleted FAT, exFAT and NTFS directory entries
+With `--recover metadata`, Lazare reads deleted FAT, exFAT and NTFS directory entries
 and reports their names, sizes and times in the JSON report. Output files are
 always named by sequence, type and offset, so a recovered name never decides
 where a file is written.
@@ -79,14 +79,14 @@ where a file is written.
 
 A carve reads one run of free clusters. If the file system stored the file in
 several pieces, the carve stops at the end of the first one and the report says
-`PARTIAL_AT_EXTENT_END`. Run again with `--metadata`: for NTFS the file's run
+`PARTIAL_AT_EXTENT_END`. Run again with `--recover metadata`: for NTFS the file's run
 list names every piece, and raise `--max-size` to the file's size so that it
 is not clipped (a clipped file is still kept as a partial row). Fragment recovery cannot do this when
 the pieces are far apart, because it only joins pieces separated by filler.
 
 ### Can it recover fragmented files?
 
-Partly. `--fragment-recovery` joins a file split into two pieces when the gap
+Partly. `--recover fragments` joins a file split into two pieces when the gap
 between them is filler or another file's header, and only keeps the result if
 the validator proves it: JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite
 as `verified`, MP4 as `structural` (nothing decodes the video). Random gaps and

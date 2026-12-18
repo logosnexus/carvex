@@ -368,7 +368,7 @@ manifest and leaves no `.tmp` file.
 
 `--validate decode` uses format-specific validators. For PNG, the validator
 checks the expected filtered-scanline size derived from IHDR against
-`--max-decode-bytes` (default 256 MiB) as soon as IHDR is available. If the
+`--max-validator-memory` (default 256 MiB) as soon as IHDR is available. If the
 declared image exceeds that bound, the candidate is downgraded to
 `validation=partial` before any IDAT data is inflated. Otherwise, IDAT payloads
 are inflated incrementally through `flate2::Decompress` into a fixed 64 KiB
@@ -499,7 +499,7 @@ Scores are used to filter junk candidates. The default threshold is 50.
 ### 3.6. Bounded bifragment gap carving (B-06)
 
 Bifragment Gap Carving (BGC) is available as an opt-in stage enabled by
-`--fragment-recovery`. It is not part of the default scan and was not used for
+`--recover fragments`. It is not part of the default scan and was not used for
 the published benchmark. The stage works only inside a detected volume (tested
 on FAT32 and NTFS), where cluster boundaries supply the fragment geometry. A header
 candidate is treated as the first fragment; a later cluster-aligned offset is
@@ -518,9 +518,9 @@ a head ending in filler or a tail beginning in filler are rejected, except for
 the head's own first cluster and short zero-padded tails used by compact
 fixtures. At most 32 joins per head and 16 validated alternatives are examined.
 
-`--max-frag-candidates` is the authoritative work-unit budget for both head
+`--fragment-max-candidates` is the authoritative work-unit budget for both head
 probes and join attempts. Reaching it emits `FRAGMENT_CANDIDATE_LIMIT` and exits
-3 deterministically. `--frag-time-limit` is a wall-clock safety net; reaching
+3 deterministically. `--fragment-time-limit` is a wall-clock safety net; reaching
 it emits `FRAGMENT_TIME_LIMIT`, sets `nondeterministic_stop: true`, and also
 exits 3. Both paths write a partial report. Every probe and join is inside the
 H-10 panic boundary and the H-05/H-06 validator budgets.
@@ -593,7 +593,7 @@ metadata/runlist-assisted reassembly is implemented.
 
 ### 3.6a. Opt-in free-space stream (Part T H-27)
 
-`--free-stream` adds a second scan pass over the free extents of exactly one
+`--recover free-stream` adds a second scan pass over the free extents of exactly one
 selected volume. The extents are concatenated in ascending physical order into
 a read-only logical stream; the scanner sees only that stream, so allocated
 clusters are never read by the pass. The stream stores the prefix-sum start of
@@ -618,7 +618,7 @@ was measured per family and is recorded with the same evidence.
 
 ### 3.6b. Opt-in deleted filesystem metadata (Part T H-28/H-29)
 
-`--metadata` adds a bounded, opt-in pass over deleted FAT32 directory entries
+`--recover metadata` adds a bounded, opt-in pass over deleted FAT32 directory entries
 (H-28) and NTFS `$MFT` records (H-29). It requires filesystem detection and at
 least one selected volume; `--no-fs` and `--mode allocated` are rejected. FAT
 directory chains are assumed contiguous from a plausible start cluster, while
@@ -631,9 +631,9 @@ Metadata alone never grants `verified`: content validity still comes from the
 format validator, and unsupported, overwritten, uninitialized, parent/sequence
 inconsistent or partially readable candidates are downgraded. The pass applies
 the normal `--types`, score, truncation, complete-only, candidate, memory,
-output and time limits; `--verified-only --metadata` emits no rows and reports
+output and time limits; `--verified-only --recover metadata` emits no rows and reports
 `METADATA_VERIFIED_ONLY`. A zero `--time-budget` means unlimited here, and a
-manifest generated with `--metadata` is rewritten after the merge so it covers
+manifest generated with `--recover metadata` is rewritten after the merge so it covers
 metadata-only files too.
 
 A metadata-only row has `source="metadata"`. When its physical offset and exact
@@ -653,7 +653,7 @@ the CSV header is unchanged. Stable warnings are `METADATA`,
 `METADATA_MFT_LIMIT` are in the exit-3 incomplete set because they indicate
 dropped evidence.
 
-With `--metadata-history` (D-153), `options.metadata_history` lists the
+With `--recover ntfs-history` (D-153), `options.metadata_history` lists the
 sources read (`logfile`, `usn`, `vss`), history rows have `metadata_source`
 `ntfs_logfile` or `ntfs_vss` and a `history_source` check, and their notes say
 where the record came from (`logfile_dealloc_image`, `logfile_replayed_image`,
@@ -867,7 +867,7 @@ it, matching the `extent_id` used by carved-file records. Unscanned regions
 have `extent_id: null`. Both steps are linear in the number of rows: the tagged
 rows are sorted once and flattened with a single coverage end, and `extent_id`
 is assigned by binary search on the already sorted scan plan (H-37). The rows,
-their order and the `--max-regions` merge rules are unchanged. `--max-regions`
+their order and the `--report-max-regions` merge rules are unchanged. `--report-max-regions`
 (default 4096, 0 = unlimited) merges adjacent rows with the same `scanned`
 state and sets `summarized: true` on the result; a merge across different
 original kinds uses the additive `mixed` kind. Coverage and `Σ len(scanned regions) == bytes_scanned` are never
@@ -892,8 +892,8 @@ later one (H-60).
 A second signal latches `force` and returns from the handler; it does not call
 `exit` from the signal path (H-60, Q24). The normal unwind still finishes the
 current output batch, removes its temporary files, writes the partial report
-and manifest, and only then exits 130. Optional post-passes (`--free-stream`,
-`--metadata`) are skipped after the second signal so the report is not delayed.
+and manifest, and only then exits 130. Optional post-passes (`--recover free-stream`,
+`--recover metadata`) are skipped after the second signal so the report is not delayed.
 
 A third signal is the escape hatch (L5, D-122): it exits 130 at once from the
 `ctrlc` handler thread, without the report or the cleanup, and `*.tmp*` files
@@ -1017,7 +1017,7 @@ binary, `ab_bench.py --matrix` gives 24 of 24 identical rows (report without
 timing keys, tree digest, exit code) on `mixed_fat32.img`, `mixed_ntfs.img` and
 the raw twin of `DeletedImage.e01`, and 28 of the 32 filesystem-aware rows on
 the four benchmark images are identical; the four that differ are the NTFS
-`--metadata` rows (below). A default scan writes the same tree on the raw twin,
+`--recover metadata` rows (below). A default scan writes the same tree on the raw twin,
 the E01 and `mixed_fat32.img`; the report of an image without a supported
 filesystem differs only in the wording of `FS_DETECTION_FAILED` (it now adds
 "(FAT12/16 and exFAT were tried too)"); it reads 3,072 bytes more on each of
@@ -1053,7 +1053,7 @@ in `docs/DECISIONS.md` with its evidence and what it does not do.
   FAT16 or exFAT volume that earlier releases scanned raw (exit 3,
   `FS_DETECTION_FAILED`, live files included) is now scanned `unallocated` with
   exit 0: on a 16 MiB FAT16 image with four deleted files and one live file, five
-  files before and four now, the four with names under `--metadata`;
+  files before and four now, the four with names under `--recover metadata`;
   `--mode raw` still returns the five.
 - **`--html-report FILE` (D-129).** One self-contained page (no script, content
   security policy `default-src 'none'`, previews as `data:` URIs, every string
@@ -1072,7 +1072,7 @@ in `docs/DECISIONS.md` with its evidence and what it does not do.
   scan still completes. Measured: 0.65 s fresh against 0.06 s resumed on a
   1 GiB image, 0.56 s against 0.26 s on the E01, `files[]` identical. There is
   no resume from the middle of an interrupted discovery.
-- **`--max-fragments N` (D-131).** With `--fragment-recovery --validate decode`,
+- **`--fragment-max-pieces N` (D-131).** With `--recover fragments --validate decode`,
   B-06 chains PNG chunk-CRC junctions through three to eight pieces. On a
   synthetic FAT32 corpus (8 PNGs x 2 seeds per piece count) three pieces go from
   0 to 10 of 16 exact and four pieces from 0 to 9 of 16 with Pillow's 64 KiB IDAT
@@ -1413,7 +1413,7 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
    the file: it is carved unrepaired with `repair attempted, not validated` and
    a `repair reason:` note (D-120).
    PNG decode validation has an independent expected-size bound,
-   `--max-decode-bytes` (256 MiB default), and streams inflation through a fixed
+   `--max-validator-memory` (256 MiB default), and streams inflation through a fixed
    64 KiB buffer. Images above that bound are reported as `validation=partial`
    without being inflated. The default benchmark path does not use decode
    validation, so the frozen figures are unaffected.

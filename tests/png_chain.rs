@@ -340,17 +340,17 @@ fn cli_requires_the_flags_the_chain_depends_on() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
-    let (code, err) = run(&["--max-fragments", "3"]);
-    assert_ne!(code, Some(0));
-    assert!(err.contains("--fragment-recovery"), "{err}");
-    let (code, err) = run(&["--fragment-recovery", "--max-fragments", "3"]);
+    let (code, err) = run(&["--fragment-max-pieces", "3"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--recover fragments"), "{err}");
+    let (code, err) = run(&["--recover=fragments", "--fragment-max-pieces", "3"]);
     assert_ne!(code, Some(0));
     assert!(err.contains("--validate decode"), "{err}");
-    let (code, err) = run(&["--fragment-recovery", "--max-fragments", "9"]);
+    let (code, err) = run(&["--recover=fragments", "--fragment-max-pieces", "9"]);
     assert_eq!(code, Some(2), "{err}");
     let (code, err) = run(&[
-        "--fragment-recovery",
-        "--max-fragments",
+        "--recover=fragments",
+        "--fragment-max-pieces",
         "3",
         "--validate",
         "decode",

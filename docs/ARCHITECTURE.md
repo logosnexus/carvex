@@ -57,10 +57,10 @@ according to the degree of completeness of the evidence.
 | `src/scan/fragments/` | B-06 fragment recovery: `src/scan/fragments.rs` orchestration and fuzz entry points, `gap.rs` footers and gap evidence, `joins.rs` join candidates and the PNG CRC oracle, `head.rs` head validation and `try_fragment_join`, `kinds.rs` what B-06 knows about each file type (D-152): how its end is found and what a stitch has to show. |
 | `src/scan/{filter,output,metadata,summary}.rs` | Post-filter (suppression, warnings); file writing, `--sync`, output limit and manifest; the deleted-metadata pass; console summary through `crate::ui`. Unit tests of the scan module are in `src/scan/tests/`. |
 | `src/scan/interrupt.rs` | Cooperative Ctrl-C state for one scan: the first interrupt stops after the current work and writes a partial report. |
-| `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |
+| `src/scan/png_chain.rs` | `--fragment-max-pieces` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |
 | `src/session.rs` | `--save-session` / `--resume` (D-130): the discovery result as an untrusted JSON file with an image fingerprint. |
 | `src/html/*` | `--html-report` (D-129): self-contained page, bounded EXIF reader, thumbnails. |
-| `src/image/free_stream.rs` | `--free-stream`: a read-only logical stream over one volume's free extents that never reads an allocated byte. |
+| `src/image/free_stream.rs` | `--recover free-stream`: a read-only logical stream over one volume's free extents that never reads an allocated byte. |
 | `src/cli/image_cmd.rs` | Option parsing and reporting for `lazare image`; the copy itself lives in `src/imaging.rs`. |
 | `src/imaging.rs` | `lazare image` (D-132): chunked copy with a temporary file, SHA-256, the unreadable-range map and the same-file refusals; raw or E01 output (D-138). |
 | `src/ewf_write.rs` | EWF-E01 writer (D-138): one segment, `header2`/`header`, `volume`, `sectors`/`table`/`table2` groups of up to 16 375 chunks compressed in parallel, `data`, `error2`, MD5 `hash`, `done`. |
@@ -85,7 +85,7 @@ according to the degree of completeness of the evidence.
    and scan buffers. All offset/length operations use checked/saturating
    arithmetic. Decode validation reserves a best-effort temporary budget. PNG
    decode validation additionally checks the expected raw size at IHDR against
-   `--max-validator-memory` (alias `--max-decode-bytes`, 256 MiB default) before inflation, then streams IDAT
+   `--max-validator-memory` (alias `--max-validator-memory`, 256 MiB default) before inflation, then streams IDAT
    through a fixed 64 KiB buffer with lazy row/filter checks; it does not retain
    a full IDAT copy, decoded image or row-offset vector. JPEG/PDF decoder
    internals are not fully instrumented.

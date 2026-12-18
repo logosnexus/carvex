@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare `--metadata` with `--metadata --metadata-history all` on images
+"""Compare `--recover metadata` with `--recover ntfs-history` on images
 from ntfs_history_fixture.py (D-153). Prints one JSON summary per scenario.
 
 Usage: ntfs_history_eval.py LAZARE IMAGE_DIR WORK_DIR scenario...
@@ -16,7 +16,7 @@ from pathlib import Path
 
 def run(lazare, image, out, report, extra):
     shutil.rmtree(out, ignore_errors=True)
-    cmd = [lazare, "scan", str(image), "-o", str(out), "--metadata", "--json-report", str(report), *extra]
+    cmd = [lazare, "scan", str(image), "-o", str(out), "--json-report", str(report), *extra]
     start = time.monotonic()
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _, status, usage = os.wait4(p.pid, 0)
@@ -65,9 +65,10 @@ def main():
     lazare, images, work = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     for name in sys.argv[4:]:
         truth = json.loads((images / f"{name}.json").read_text())
-        base, base_cost = run(lazare, images / f"{name}.img", work / f"{name}-base", work / f"{name}-base.json", [])
+        base, base_cost = run(lazare, images / f"{name}.img", work / f"{name}-base", work / f"{name}-base.json",
+                               ["--recover", "metadata"])
         hist, hist_cost = run(lazare, images / f"{name}.img", work / f"{name}-hist", work / f"{name}-hist.json",
-                              ["--metadata-history", "all"])
+                              ["--recover", "ntfs-history"])
         b, h = score(truth, base), score(truth, hist)
         by_kind = {}
         for t in truth["files"]:

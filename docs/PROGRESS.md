@@ -4853,3 +4853,39 @@ Evidence: 186 synthetic FAT32/exFAT/NTFS images: 94/132 fragmented targets
         files.
 Decision: D-156.
 ```
+
+### Command line grouped by stage — D-157 (2026-12-18, branch `cli/d157-structured-options`)
+
+```text
+Task: owner request: make the command line explicit, consistent, strict and
+        the same across commands; the options were many, unrelated and hard
+        to follow.
+Change: scan options in sections (Input, Volumes, Find, Keep, Recovery,
+        Output, Reports, Limits, Display); six opt-in switches become
+        --recover methods; tuning options named after their method; durations
+        with units; dependency checks are usage errors before the image is
+        opened; input options shared by info/scan/image; old names still
+        accepted with a DEPRECATED_OPTION warning (src/cli/legacy.rs).
+        Report options and schema unchanged.
+Tests: cargo test --locked (all pass, new d157_* tests), cargo clippy
+        --all-targets --all-features --locked -D warnings, cargo fmt --check,
+        scripts/gate.sh.
+Decision: D-157.
+```
+
+### Options from a TOML file — D-158 (2026-12-18, branch `cli/d157-structured-options`)
+
+```text
+Task: owner request: besides options typed one by one, accept options from
+        one file, `--config config.toml`.
+Change: global `--config FILE` (src/cli/config.rs): keys are long option
+        names, one table per command, optional section tables; entries become
+        options inserted after the command word, typed options win; strict
+        checks with file, key and line in every error; help section Recover
+        renamed Recovery; docs/examples/lazare.toml. toml_edit 0.25 (parse,
+        already in the tree) becomes a direct dependency.
+Tests: cargo test --locked (all pass, 5 new d158_* tests), cargo clippy
+        --all-targets --all-features --locked -D warnings, cargo fmt --check,
+        scripts/gate.sh.
+Decision: D-158.
+```

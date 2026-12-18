@@ -160,6 +160,9 @@ tempfile = "3"
 anstream = "1"
 anstyle = "1"
 terminal_size = "0.4"
+# D-158: `--config FILE`. Parse only, with spans for line numbers in messages;
+# already in the tree (through proc-macro-crate) with the same version.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 # D-136: the Windows device queries need `DeviceIoControl`, which is unsafe;
 # they live in their own crate so the lazare crate keeps `forbid(unsafe_code)`.

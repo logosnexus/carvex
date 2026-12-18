@@ -430,7 +430,7 @@ def case_r8(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
       * default                       -> all volumes + gap, exit 0;
       * --partition largest --no-gaps -> historical 30 files, warnings, exit 3;
       * --partition all --no-gaps     -> both volumes, gap still skipped;
-      * --partition all --include-gaps -> nothing unscanned, exit 0.
+      * --partition all               -> nothing unscanned, exit 0.
     """
     fat32 = FAT32_IMAGE
     if fat32 is None or not fat32.is_file():
@@ -514,12 +514,12 @@ def case_r8(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     if len(produced(res3)) != 60:
         return f"--partition all --no-gaps: expected 60 files, got {len(produced(res3))}"
 
-    # 4. The old `--include-gaps` flag is still accepted.
-    res4 = run_lazare(lazare, image, work, ["--partition", "all", "--include-gaps"])
+    # 4. `--partition all` with gaps (the default; `--include-gaps` before D-157).
+    res4 = run_lazare(lazare, image, work, ["--partition", "all"])
     if res4.proc.returncode != 0:
-        return f"--include-gaps: expected exit 0, got {res4.proc.returncode}: {res4.stderr.strip()}"
+        return f"--partition all: expected exit 0, got {res4.proc.returncode}: {res4.stderr.strip()}"
     if "GAP_NOT_SCANNED" in res4.stderr:
-        return "--include-gaps: gap warning persists"
+        return "--partition all: gap warning persists"
     regions4 = (res4.report or {}).get("regions") or []
     skipped = [
         r
@@ -527,9 +527,9 @@ def case_r8(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
         if r.get("kind") in ("gap", "unsupported") and r.get("scanned") is not True
     ]
     if skipped:
-        return f"--include-gaps: regions[] still lists unscanned regions {skipped}"
+        return f"--partition all: regions[] still lists unscanned regions {skipped}"
     if len(produced(res4)) != 60:
-        return f"--include-gaps: expected 60 files, got {len(produced(res4))}"
+        return f"--partition all: expected 60 files, got {len(produced(res4))}"
     return ""
 
 
@@ -1635,8 +1635,8 @@ def case_x15(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     bait_b = jpeg2.read_bytes()
 
     bgc_args = [
-        "--min-size", "1", "--fragment-recovery", "--max-gap", "16",
-        "--max-frag-candidates", "4096", "--frag-time-limit", "5000",
+        "--min-size", "1", "--recover", "fragments", "--fragment-max-gap", "16",
+        "--fragment-max-candidates", "4096", "--fragment-time-limit", "5s",
     ]
 
     # 1. Three real, deleted files split at half length on cluster boundaries.
@@ -1947,7 +1947,7 @@ def case_x20(lazare: Path, work: Path, corpus: Path, ntfs: Path | None) -> str:
     capped_work = work / "capped"
     capped_work.mkdir(exist_ok=True)
     capped = run_lazare(lazare, FAT32_IMAGE, capped_work,
-                        ["--mode", "raw", "--max-regions", "1"], timeout=120)
+                        ["--mode", "raw", "--report-max-regions", "1"], timeout=120)
     if capped.proc.returncode != 0 or capped.report is None:
         return f"cap run failed: exit {capped.proc.returncode} {capped.proc.stderr!r}"
     if capped.report.get("options", {}).get("max_regions") != 1:

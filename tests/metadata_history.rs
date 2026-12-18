@@ -157,7 +157,7 @@ fn assert_recovered(report: &Value, note: &str) {
 #[test]
 fn d153_plain_metadata_does_not_see_files_whose_record_was_reused() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, report) = run(dir.path(), "base", &["--metadata"]);
+    let (_, report) = run(dir.path(), "base", &["--recover=metadata"]);
     assert!(metadata_rows(&report).is_empty());
     assert!(report["options"].get("metadata_history").is_none());
     let hashes: HashSet<&str> = report["files"]
@@ -177,7 +177,7 @@ fn d153_all_sources_recover_each_reused_record_once() {
     let (_, report) = run(
         dir.path(),
         "all",
-        &["--metadata", "--metadata-history", "all"],
+        &["--recover=ntfs-history", "--history-sources", "all"],
     );
     // $LogFile is read first; the shadow copy finds the same three files and
     // adds nothing.
@@ -203,7 +203,7 @@ fn d153_logfile_alone_rebuilds_the_runlists() {
     let (_, report) = run(
         dir.path(),
         "logfile",
-        &["--metadata", "--metadata-history", "logfile"],
+        &["--recover=ntfs-history", "--history-sources", "logfile"],
     );
     for row in metadata_rows(&report) {
         let notes = notes(row);
@@ -221,7 +221,7 @@ fn d153_shadow_copy_alone_reads_the_old_mft() {
     let (_, report) = run(
         dir.path(),
         "vss",
-        &["--metadata", "--metadata-history", "vss"],
+        &["--recover=ntfs-history", "--history-sources", "vss"],
     );
     assert_recovered(&report, "vss_snapshot_copy");
 }
@@ -232,7 +232,7 @@ fn d153_usn_alone_names_deletions_it_cannot_recover() {
     let (_, report) = run(
         dir.path(),
         "usn",
-        &["--metadata", "--metadata-history", "usn"],
+        &["--recover=ntfs-history", "--history-sources", "usn"],
     );
     assert!(metadata_rows(&report).is_empty());
     let warning = history_warning(&report);
@@ -243,17 +243,18 @@ fn d153_usn_alone_names_deletions_it_cannot_recover() {
 }
 
 #[test]
-fn d153_metadata_history_requires_metadata() {
+fn d157_history_sources_require_recover_ntfs_history() {
     let dir = tempfile::tempdir().unwrap();
     let img = image(dir.path());
     let out = dir.path().join("out");
     let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
         .args(["scan", &img, "-o", out.to_str().unwrap(), "--quiet"])
-        .args(["--metadata-history", "all"])
+        .args(["--recover", "metadata", "--history-sources", "all"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--metadata"));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("--history-sources only applies to --recover ntfs-history"));
 }
 
 #[test]
@@ -268,7 +269,7 @@ fn d153_usn_journal_is_found_by_name_when_extend_has_no_index_root() {
         dir.path(),
         &img,
         "byname",
-        &["--metadata", "--metadata-history", "usn"],
+        &["--recover=ntfs-history", "--history-sources", "usn"],
     );
     let warning = history_warning(&report);
     assert!(warning.contains("3 deletion(s)"), "{warning}");
@@ -285,7 +286,7 @@ fn d153_a_volume_without_a_usn_journal_is_not_an_error() {
         dir.path(),
         &img,
         "nousn",
-        &["--metadata", "--metadata-history", "all"],
+        &["--recover=ntfs-history", "--history-sources", "all"],
     );
     assert_eq!(output.status.code(), Some(0), "{:#?}", report["warnings"]);
     assert!(history_warning(&report).contains("$UsnJrnl: not found"));
@@ -340,7 +341,7 @@ fn zip_family_image(dir: &Path) -> String {
 fn d154_plain_metadata_recovers_a_deleted_zip_from_its_mft_record() {
     let dir = tempfile::tempdir().unwrap();
     let img = zip_family_image(dir.path());
-    let (_, report) = run_image(dir.path(), &img, "base", &["--metadata"]);
+    let (_, report) = run_image(dir.path(), &img, "base", &["--recover=metadata"]);
     let rows = metadata_rows(&report);
     let (name, kind, hash) = ZIP_FAMILY[3];
     let row = rows
@@ -360,7 +361,7 @@ fn d154_history_recovers_every_deleted_office_and_zip_file_by_content() {
         dir.path(),
         &img,
         "all",
-        &["--metadata", "--metadata-history", "all"],
+        &["--recover=ntfs-history", "--history-sources", "all"],
     );
     let rows = metadata_rows(&report);
     let mut hashes = HashSet::new();

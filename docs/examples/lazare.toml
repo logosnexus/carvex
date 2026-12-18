@@ -1,0 +1,52 @@
+# Example Lazare configuration, read with `lazare --config lazare.toml ...`.
+#
+# Keys are the long option names without the leading dashes, so
+# `lazare scan --help` documents every key and its values. An option typed on
+# the command line replaces the value set here (a list as a whole). Paths are
+# relative to the directory Lazare is started in, as on the command line.
+#
+# Global options come before the first table.
+color = "auto"
+no-banner = true
+
+# One table per command. Options may be written straight under [scan], or
+# under a table named after their help section ([scan.volumes],
+# [scan.recovery], ...), which must then be the option's own section.
+[scan.volumes]
+mode = "unallocated"
+partition = "all"
+
+[scan.find]
+types = ["jpeg", "png", "pdf", "docx", "xlsx", "sqlite"]
+
+[scan.keep]
+validate = "decode"
+repair = true
+
+[scan.recovery]
+recover = ["metadata", "fragments"]
+fragment-max-gap = 32
+fragment-time-limit = "10s"
+
+[scan.output]
+manifest = true
+
+[scan.reports]
+json-report = "report.json"
+html-report = "report.html"
+case-number = "2026-0042"
+examiner = "J. Doe"
+
+[scan.limits]
+time-budget = "2h"
+max-memory = "2G"
+
+[scan.display]
+verbose = 1
+
+[info]
+json = true
+
+[image]
+output-format = "e01"
+compression = "best"

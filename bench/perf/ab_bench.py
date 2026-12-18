@@ -42,7 +42,7 @@ MATRIX = [
     ("decode", ["--validate", "decode"]),
     ("repair", ["--repair"]),
     ("decode+repair", ["--validate", "decode", "--repair"]),
-    ("fragment-recovery", ["--fragment-recovery"]),
+    ("fragment-recovery", ["--recover", "fragments"]),
     ("complete-only", ["--complete-only"]),
     ("verified-only", ["--verified-only"]),
     ("dedupe", ["--dedupe-hashes"]),

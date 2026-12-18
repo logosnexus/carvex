@@ -53,7 +53,7 @@ pub(super) fn effective_max_output(opts: &ScanOptions) -> u64 {
 #[serde(rename_all = "lowercase")]
 pub enum ScanMode {
     /// Detect volumes and scan every allocated and unallocated region (default).
-    #[value(help = "detect volumes and scan all regions (default)")]
+    #[value(help = "detect volumes and scan all regions")]
     Auto,
     /// Scan only unallocated space of the detected volumes.
     #[value(help = "scan only unallocated space")]
@@ -82,7 +82,7 @@ impl ScanMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AlignMode {
-    /// Preserve the historical behaviour: every byte is a candidate.
+    /// Every byte is a candidate (the historical behaviour).
     #[default]
     None,
     /// Cluster boundary for FS-aware modes, sector boundary for raw.
@@ -100,11 +100,10 @@ pub enum SyncMode {
     /// Flush each file before it is renamed into place.
     Each,
     /// Flush a bounded batch of files (one `syncfs` on Linux), rename the
-    /// batch, then flush the touched directories once (the default after
-    /// §9 Q14).
+    /// batch, then flush the touched directories once.
     #[default]
     Batch,
-    /// Do not flush data or directories (explicit opt-out).
+    /// Do not flush data or directories.
     None,
 }
 

@@ -193,7 +193,7 @@ fn d155_filler_of_one_repeated_byte_is_never_joined() {
 }
 
 #[test]
-fn d155_the_cli_requires_fragment_recovery() {
+fn d157_recover_images_implies_fragments() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("empty.img");
     std::fs::write(&image, vec![0u8; 64 * 1024]).unwrap();
@@ -203,11 +203,10 @@ fn d155_the_cli_requires_fragment_recovery() {
             image.to_str().unwrap(),
             "-o",
             dir.path().join("out").to_str().unwrap(),
-            "--image-reassembly",
+            "--recover=images",
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("--fragment-recovery"), "{stderr}");
+    assert!(matches!(out.status.code(), Some(0 | 3)), "{stderr}");
 }

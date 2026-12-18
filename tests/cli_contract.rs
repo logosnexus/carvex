@@ -428,13 +428,13 @@ fn fragment_recovery_is_opt_in_and_reported_only_when_enabled() {
         "--quiet",
         "--min-size",
         "1",
-        "--fragment-recovery",
-        "--max-gap",
+        "--recover=fragments",
+        "--fragment-max-gap",
         "4",
-        "--max-frag-candidates",
+        "--fragment-max-candidates",
         "32",
-        "--frag-time-limit",
-        "250",
+        "--fragment-time-limit",
+        "250ms",
         "--json-report",
         report_path.to_str().unwrap(),
     ]);
@@ -461,16 +461,16 @@ fn fragment_recovery_is_opt_in_and_reported_only_when_enabled() {
         image.to_str().unwrap(),
         "-o",
         dir.path().join("bad-out").to_str().unwrap(),
-        "--max-gap",
+        "--fragment-max-gap",
         "4",
     ]);
     assert_eq!(
         rejected.status.code(),
-        Some(1),
+        Some(2),
         "stderr: {}",
         stderr(&rejected)
     );
-    assert!(stderr(&rejected).contains("--fragment-recovery"));
+    assert!(stderr(&rejected).contains("only applies to --recover fragments"));
 }
 
 /// A-07 step 2: a default scan reads both volumes and the gap, so nothing is
@@ -625,7 +625,8 @@ fn partition_all_writes_each_volume_into_its_own_subdirectory() {
 }
 
 /// A-07: `--include-gaps` stays accepted after step 2 (gaps are on by default)
-/// and still finishes with exit 0 and an honest `regions[]`.
+/// and still finishes with exit 0 and an honest `regions[]`. Since D-157 the
+/// old name is dropped with a deprecation notice.
 #[test]
 fn include_gaps_finishes_with_exit_zero() {
     let dir = tempfile::tempdir().unwrap();
@@ -655,6 +656,10 @@ fn include_gaps_finishes_with_exit_zero() {
     let err = stderr(&out);
     assert!(!err.contains("GAP_NOT_SCANNED"), "stderr: {err}");
     assert!(!err.contains("VOLUME_NOT_SCANNED"), "stderr: {err}");
+    assert!(
+        err.contains("--include-gaps is the default and no longer an option"),
+        "stderr: {err}"
+    );
 
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();

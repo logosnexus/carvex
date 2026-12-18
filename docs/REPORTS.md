@@ -45,7 +45,7 @@ writing.
 ```
 
 Sequence numbers can have gaps after nested files are removed; that is
-expected. Names recovered with `--metadata` are reported in the JSON report but
+expected. Names recovered with `--recover metadata` are reported in the JSON report but
 are never used as output paths.
 
 ## Status and validity
@@ -188,9 +188,9 @@ Common warning codes:
 | `FS_BOOT_BACKUP_USED` | Sector 0 was unusable and the backup boot sector was used. |
 | `IMAGE_MODIFIED` | The source changed while it was being scanned. |
 | `FRAGMENT_CANDIDATE_LIMIT`, `FRAGMENT_TIME_LIMIT` | Fragment recovery stopped at its budget. |
-| `TRUNCATED_TOO_LARGE` | A truncated file was longer than `--max-truncated-size` and was not written. With `--metadata` the message names the deleted file. A deleted file that `--max-size`, `--max-memory` or `--max-output` shortened never gets it: it is kept as a partial row. |
-| `METADATA_TRUNCATED_BY_LIMITS`, `METADATA_MEMORY_LIMIT` | `--metadata` kept only the first bytes of a deleted file because `--max-size` (or `--max-output`) or `--max-memory` was lower than its declared size. One warning per file, up to 32 per code, naming the file and the flag to raise; the row is `partial` with `validity_reason: truncated_by_limits`. |
-| `PARTIAL_AT_EXTENT_END` | A `partial` carve ran to the end of its free extent, which is how a file split into fragments ends. Run again with `--metadata` to follow the file system's run list. Informational: it does not change the exit code. |
+| `TRUNCATED_TOO_LARGE` | A truncated file was longer than `--max-truncated-size` and was not written. With `--recover metadata` the message names the deleted file. A deleted file that `--max-size`, `--max-memory` or `--max-output` shortened never gets it: it is kept as a partial row. |
+| `METADATA_TRUNCATED_BY_LIMITS`, `METADATA_MEMORY_LIMIT` | `--recover metadata` kept only the first bytes of a deleted file because `--max-size` (or `--max-output`) or `--max-memory` was lower than its declared size. One warning per file, up to 32 per code, naming the file and the flag to raise; the row is `partial` with `validity_reason: truncated_by_limits`. |
+| `PARTIAL_AT_EXTENT_END` | A `partial` carve ran to the end of its free extent, which is how a file split into fragments ends. Run again with `--recover metadata` to follow the file system's run list. Informational: it does not change the exit code. |
 | `CANDIDATE_PANIC` | One candidate's analysis panicked and was contained; the others continued. |
 | `SESSION_RESUMED`, `SESSION_NOT_SAVED` | A saved discovery session was used, or could not be saved. |
 | `INTERRUPTED` | Ctrl-C stopped the run (exit 4 or 130). |
@@ -204,7 +204,7 @@ with `interrupted: true` and the files already published remain (exit 4). The
 
 1. Hash the source image before analysis and keep the value with your notes.
 2. Run `lazare info` and keep its output (or `--json`).
-3. Scan with `--manifest --json-report` and, if useful, `--case-id` and
+3. Scan with `--manifest --json-report` and, if useful, `--case-number` and
    `--examiner`.
 4. Check the exit code and `warnings[]`; treat exit 3 as incomplete.
 5. Use `validity`, not `status`, when you describe how a file was checked.

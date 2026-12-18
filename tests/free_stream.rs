@@ -75,7 +75,7 @@ fn scan(image: &[u8], dir: &Path, free_stream: bool) -> Scan {
         "1",
     ]);
     if free_stream {
-        cmd.arg("--free-stream");
+        cmd.arg("--recover=free-stream");
     }
     let status = cmd.status().unwrap();
     assert!(status.success(), "scan failed: {status}");

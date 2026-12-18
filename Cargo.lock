@@ -460,6 +460,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "terminal_size",
+ "toml_edit",
 ]
 
 [[package]]

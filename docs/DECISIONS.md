@@ -6004,3 +6004,134 @@ decision, and the consequences.
   - Use B-06's gap evidence (filler, other headers) to bound where a piece
     may lie: not needed, the index places each piece by its own check, and
     a bound would have excluded the live-gap cases of the dataset.
+
+## D-157. The command line is grouped by stage, and opt-in analyses become `--recover` methods (2026-12-18)
+
+- **Context:** by the end of D-156 `lazare scan` had about 60 options in one
+  flat list. Six opt-in analyses had arrived one decision at a time, each as
+  its own switch (`--metadata`, `--metadata-history`, `--fragment-recovery`,
+  `--image-reassembly`, `--index-reassembly`, `--free-stream`), and their
+  tuning options did not say which analysis they belonged to (`--max-gap`,
+  `--max-fragments`, `--frag-time-limit` in bare milliseconds). Some
+  dependencies were checked after the image was opened (exit 1), some not at
+  all (`--index-reassembly` with `--no-fs`), and two switches only restated
+  the default (`--include-gaps`, `--repair-rescore`). The same input option
+  was spelled and documented separately in `info`, `scan` and `image`, `info
+  --partition` took only a number, `--case-id` in `scan` was `--case-number`
+  in `image`, and the help cited internal ids (H-36, §9 Q14, D-138). The owner
+  asked for a command line that is explicit, consistent, strict and the same
+  across commands, because the options had little visible relation to each
+  other and were hard to follow.
+- **Decision:**
+  1. **Sections follow a scan.** `scan --help` lists Input, Volumes, Find,
+     Keep, Recovery, Output, Reports, Limits, Display, then the global
+     options; `image` uses the same names where they apply (Input, Output,
+     Reports, E01, Limits). The definitions live in `src/cli/args.rs`.
+  2. **One option per concept.** The analyses are values of `--recover`
+     (`metadata`, `ntfs-history`, `fragments`, `images`, `index`,
+     `free-stream`), comma-separated or repeated. A method turns on what it
+     depends on: `ntfs-history` implies `metadata`, `images` implies
+     `fragments`. `--history-sources` picks the NTFS sources.
+  3. **Names carry their scope.** A method's tuning options start with its
+     name (`--fragment-max-gap`, `--fragment-max-candidates`,
+     `--fragment-time-limit`, `--fragment-max-pieces`), report options with
+     `--report-`, and `--case-number` is the spelling in both commands. A
+     switch only turns something off (`--no-fs`, `--no-gaps`,
+     `--no-repair-rescore`); there is no switch for a default.
+  4. **Values have units.** Sizes take `K`/`M`/`G`; durations take
+     `ms`/`s`/`m`/`h` (`--time-budget`, `--fragment-time-limit`).
+     `info --partition` takes `all`, `largest` or a number, as `scan` does.
+  5. **Dependencies are usage errors.** After clap parses, `ScanArgs::finish`
+     rejects an option that belongs to a method not asked for, a method that
+     needs the filesystem with `--no-fs`, one that works on free space with
+     `--mode allocated`, and `--fragment-max-pieces` above 2 without
+     `--validate decode`, with exit 2 and one line that names both options,
+     before the image is opened. An option counts as given when it is on the
+     command line, so restating a default is caught too.
+  6. **Shared options are defined once** (`SourceArgs`, `ContainerArgs`) and
+     flattened into the three commands; `--no-banner` joins `--color` and
+     `--debug` as global options; `--no-color` stays accepted but hidden.
+     Help text names no internal ids, and a test keeps it that way.
+  7. **The old names keep working for this release.** `src/cli/legacy.rs`
+     rewrites them before clap sees the arguments (skipping the values of
+     options and stopping at `--`), and the run prints one
+     `warning[DEPRECATED_OPTION]` per old name with the new one. A bare
+     number given to `--frag-time-limit` becomes milliseconds. The two
+     dropped switches are accepted and ignored with a notice. The report's
+     `options` object, the JSON schema and the library API are unchanged;
+     `ScanContext.argv` keeps the arguments as typed.
+- **Alternatives considered:**
+  - Subcommands per analysis (`lazare recover fragments IMAGE`): rejected, the
+    analyses run in one pass over the same candidates and are combined in
+    practice; splitting them would repeat every scan option.
+  - Rename without keeping the old names: rejected, scripts written for the
+    earlier builds call them; one release of warnings costs a small translation table.
+  - Keep one switch per analysis and only regroup the help: rejected, the
+    grouping alone does not say that `--max-gap` belongs to fragment recovery
+    or that `--image-reassembly` needs it.
+- **Tests:** unit tests in `src/cli.rs` (`d157_*`: each method and what it
+  implies, eleven rejected combinations with exit 2, the old names with their
+  notices, the shared options in every command, no internal ids in any help),
+  `src/cli/legacy.rs` (values and other commands left alone) and
+  `src/cli/args.rs` (text defaults match the engine constants); the
+  integration tests use the new names, and `tests/ui_output.rs` checks the
+  section order.
+
+## D-158. Options can come from a TOML file (`--config FILE`) (2026-12-18)
+
+- **Context:** after D-157 a scan for one case still meant a long command line
+  typed again for every image of the case. The owner asked that Lazare also
+  take its options from one file passed with `--config`, for example
+  `--config config.toml`, besides the options typed one by one.
+- **Decision:**
+  1. **The file is the command line in another form.** Keys are the long
+     option names without dashes, values are written as they are typed
+     (`"10s"`, `"2G"`, a list for an option that takes several), global
+     options come before any table, and each command has its own table
+     (`[scan]`, `[info]`, `[image]`). An option can also be filed under a
+     table named after its help section (`[scan.recovery]`), which must be
+     its own section. So `--help` documents the file, and a new option is
+     available in the file without any further code.
+  2. **One parser, one set of checks.** `src/cli/config.rs` turns each entry
+     into `--name=value` and inserts it after the command word, and clap and
+     `ScanArgs::finish` check it like a typed option. Errors that come from the
+     file name the file, the key and its line; the check messages of D-157
+     gain the key and line of each option they name that came from the file.
+  3. **The command line wins, option by option.** Before the file is read,
+     the typed arguments are walked to find which options were given; the
+     file's entry for any of them is dropped, so a typed list replaces the
+     file's list as a whole and nothing is appended.
+  4. **Strict.** Unknown keys, a key in the wrong section, a key set twice
+     (directly and in a section table), a global option inside a command
+     table, a switch with a string, a list for a single-value option, and a
+     file that is not UTF-8, not valid TOML or larger than 1 MiB are usage
+     errors (exit 2). The tables of every command are checked, not only the
+     one that runs. The image, `--help`, `--version` and `--config` cannot be
+     set; old names are refused with the new name.
+  5. **Paths stay relative to the working directory**, as on the command line,
+     so a path means the same whether it is typed or filed.
+  6. **Reports:** `argv` keeps what was typed (with the `--config` path) and
+     `options` records the values used, so a report still shows how its scan
+     ran; the run summary gains a `Config` row. Schema unchanged.
+  7. **Help section renamed:** "Recover" becomes "Recovery", so that the
+     section table `[scan.recovery]` and the option `recover` can sit in the
+     same `[scan]` table (TOML forbids a key and a table with one name).
+- **Dependencies:** `toml_edit` 0.25 (parse only) becomes a direct dependency.
+  It was already in the tree through `proc-macro-crate`, so `Cargo.lock` gains
+  no package; MSRV 1.85, MIT OR Apache-2.0.
+- **Alternatives considered:**
+  - Deserialize the file into its own `serde` struct: rejected, every option
+    would be declared twice and the two lists would drift; the help would no
+    longer document the file.
+  - Let the file win, or merge lists: rejected, a file is the base for a case
+    and the command line is the change for this run; appending would make a
+    typed `--types pdf` mean "also PDF".
+  - Look for a default file (`./lazare.toml`, `~/.config/lazare`): rejected
+    for now, an evidence run should not change because of a file nobody
+    named.
+  - Resolve paths against the file's directory: rejected, the same text would
+    mean different paths in the file and on the command line.
+- **Tests:** `src/cli/config.rs` (`d158_*`: file values reach the options and
+  typed ones win, section tables, every kind of mistake with exit 2 and the
+  file's name, `--config` after the command and values starting with `-`, the
+  example file valid for every command).

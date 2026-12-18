@@ -8,8 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **`--metadata-history logfile,usn,vss|all`** (D-153, opt-in, needs
-  `--metadata`): on NTFS, recover deleted files whose `$MFT` record was reused
+- **`--config FILE`** (D-158): options read from a TOML file. Keys are the long
+  option names without dashes, in one table per command (`[scan]`, `[info]`,
+  `[image]`) and optionally in a table per help section (`[scan.recovery]`);
+  global options come first. An option typed on the command line replaces the
+  file's value. Unknown keys, a key in the wrong section, a key set twice and
+  bad values are usage errors (exit 2) that name the file, key and line; the
+  same dependency checks apply as on the command line. An example is in
+  `docs/examples/lazare.toml`. `toml_edit` (already in the tree) becomes a
+  direct dependency.
+- **`--recover ntfs-history` with `--history-sources logfile,usn,vss|all`** (D-153, opt-in, implies `--recover metadata`): on NTFS, recover deleted files whose `$MFT` record was reused
   by a new file. Old record images are rebuilt from `$LogFile` (the image
   logged when the record was freed, or the record replayed through its
   logged operations), read from the `$MFT` of each Volume Shadow Copy
@@ -19,9 +27,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `verified`, and are counted in a `METADATA_HISTORY` warning
   (`METADATA_HISTORY_LIMIT` and `METADATA_HISTORY_UNREADABLE` when a bound
   was hit or a source could not be read). The report's `options` gains
-  `metadata_history`. A default scan, and `--metadata` alone, are unchanged.
+  `metadata_history`. A default scan, and `--recover metadata` alone, are unchanged.
 - **`ntfs_history` fuzz target** for the three new readers.
-- **`--index-reassembly`** (experimental, D-156): puts back an MP4, ZIP, DOCX,
+- **`--recover index`** (experimental, D-156): puts back an MP4, ZIP, DOCX,
   XLSX, PPTX or SQLite file split into any number of pieces by following its
   own index (sample table, central directory, b-tree pages) through the
   volume's free space. Results pass the usual deep validation; MP4 results are
@@ -29,7 +37,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `join.method` gains `index_mp4_sample_table`, `index_zip_central_directory`
   and `index_sqlite_btree`; `options.index_reassembly` is new. Off by default:
   a scan without the flag is unchanged.
-- **`--image-reassembly`** (experimental, D-155, needs `--fragment-recovery`)
+- **`--recover images`** (experimental, D-155, turns on `--recover fragments` too)
   reassembles JPEG and PNG files whose fragments are separated by other data,
   choosing each next cluster by how well the picture continues across the
   boundary and backtracking from dead ends. JPEG results are always `suspect`;
@@ -38,7 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   against about 9 % and 70 % for B-06 alone; 3 of the 1,330 joins made on the
   development and held-out sets were wrong, all `suspect`. `join.method`
   gains `jpeg_boundary_match` and `png_boundary_match`.
-- **`--fragment-recovery` joins every supported type** (D-152): DOCX, XLSX,
+- **`--recover fragments` joins every supported type** (D-152): DOCX, XLSX,
   PPTX, ZIP, RAR, SQLite and MP4 now join JPEG, PNG and PDF. The ZIP family and
   RAR end at their end record and are `verified` by the CRC-32 of every entry;
   SQLite uses the length in its header and needs a b-tree or freelist trunk
@@ -52,7 +60,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when a cluster of the tail was missing.
 - **`join.method`** in the report gains `sqlite_page_walk` and `mp4_nal_walk`
   (the schema lists the three methods).
-- **`--metadata` recovers deleted files up to `--max-size`** (D-151). A deleted
+- **`--recover metadata` recovers deleted files up to `--max-size`** (D-151). A deleted
   NTFS, FAT or exFAT file is read through its run list or cluster chain up to
   the smallest of `--max-size`, the memory left under `--max-memory` and
   `--max-output`. A file larger than that keeps its first bytes as a `partial`
@@ -68,14 +76,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   summary counts every one. It is in the exit-3 set because evidence was cut.
 - **`PARTIAL_AT_EXTENT_END` warning.** When a partial carve ran to the end of
   its free extent, which is how a file split into fragments ends, the report
-  suggests `--metadata`. It is informational and does not change the exit code.
-  It is not emitted with `--metadata`, with `--mode raw` or without a
+  suggests `--recover metadata`. It is informational and does not change the exit code.
+  It is not emitted with `--recover metadata`, with `--mode raw` or without a
   detected volume.
-- **Cross-reference notes.** A `--metadata` row that extends a carved prefix at
+- **Cross-reference notes.** A `--recover metadata` row that extends a carved prefix at
   the same offset carries `extends_seq_N` in `metadata_notes`; the carved row
   gains `extended_by_seq_M`. Neither row is rewritten.
 
 ### Changed
+
+- **The `scan` options are grouped and renamed (D-157).** `lazare scan --help`
+  now lists them in sections that follow a scan: Input, Volumes, Find, Keep,
+  Recovery, Output, Reports, Limits, Display. The six opt-in analyses become
+  values of one option, `--recover metadata,ntfs-history,fragments,images,index,free-stream`
+  (comma-separated or repeated), and each tuning option carries its method's
+  name. The old spellings still work for this release and print a
+  `DEPRECATED_OPTION` warning naming the new one:
+
+  | Old name | Now |
+  |---|---|
+  | `--metadata` | `--recover metadata` |
+  | `--metadata-history X` | `--recover ntfs-history --history-sources X` |
+  | `--fragment-recovery` | `--recover fragments` |
+  | `--image-reassembly` | `--recover images` |
+  | `--index-reassembly` | `--recover index` |
+  | `--free-stream` | `--recover free-stream` |
+  | `--max-gap` | `--fragment-max-gap` |
+  | `--max-frag-candidates` | `--fragment-max-candidates` |
+  | `--frag-time-limit MS` | `--fragment-time-limit DURATION` (`250ms`, `5s`) |
+  | `--max-fragments` | `--fragment-max-pieces` |
+  | `--max-regions` | `--report-max-regions` |
+  | `--case-id` | `--case-number` (as in `lazare image`) |
+  | `--max-decode-bytes` | `--max-validator-memory` |
+  | `--include-gaps`, `--repair-rescore` | dropped: they restated the default |
+
+- **Options that depend on each other are checked before the scan starts.** A
+  `--fragment-*` or `--history-sources` option without its method, a method that
+  needs the filesystem with `--no-fs`, or one that works on free space with
+  `--mode allocated` is now a usage error (exit 2) with one line naming both
+  options. Before, they exited 1, a `--fragment-*` option given at its
+  default value passed without the method, and `--index-reassembly` with
+  `--no-fs` was not checked.
+- **`--time-budget` takes a unit** (`90s`, `15m`, `2h`; a bare number is still
+  seconds), like `--fragment-time-limit`.
+- **Shared options read the same everywhere.** `info`, `scan` and `image` take
+  the same input options (`--input-format`, `--allow-external-extents`,
+  `--vhd-sector-bitmap`, `--max-stdin-bytes`, `--spool-dir`) with the same help,
+  `--no-banner` is a global option like `--color`, `info --partition` accepts
+  `all`, `largest` or a number as `scan` does, and `--no-color` is hidden from
+  the help (it still works; `--color never` is the documented form). Help text no
+  longer cites internal review or decision ids.
+- The report's `options` object and the JSON schema are unchanged.
 
 - **`METADATA_MEMORY_LIMIT` now means one entry was shortened by
   `--max-memory`.** It no longer stops the pass: the cumulative byte total
@@ -108,7 +159,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **`--metadata` skipped deleted ZIP, DOCX, XLSX and PPTX files** (D-154) on
+- **`--recover metadata` skipped deleted ZIP, DOCX, XLSX and PPTX files** (D-154) on
   NTFS, FAT and exFAT: a deleted record or directory entry was kept only when
   its first bytes named one type, and those four share the ZIP header. Any
   supported header now keeps it; the type is still decided from the content.
@@ -118,7 +169,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A hard-coded 64 MiB limit on one data attribute made the whole entry
   unsupported, and the only trace was "1 deleted metadata candidate(s) could
   not be parsed". A fragmented 478 MiB MP4 could not be recovered with
-  `--metadata` for that reason.
+  `--recover metadata` for that reason.
 - **MP4: "tracks index samples but the file has no mdat box"** was reported
   for a buffer cut inside `mdat` or `moof`, where the box exists but runs past
   the end. The note is no longer wrong; a file without `moov` whose `mdat` is

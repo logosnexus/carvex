@@ -18,13 +18,14 @@ versions below are taken from `Cargo.lock` at release time; builds/gates use
 | `jpeg-decoder` | 0.3.2 | JPEG decoding when `--validate decode` (not used in the benchmark) | MIT OR Apache-2.0 |
 | `md-5` | 0.11.0 | MD5 of E01 images written by `lazare image` | MIT OR Apache-2.0 |
 | `memchr` | 2.8.4 | Fast header/footer search on large images | Unlicense OR MIT |
-| `miniz_oxide` | 0.9.1 | Inflater state that can be cloned at a cluster boundary, to follow a deflated ZIP entry through several pieces (`--index-reassembly`, D-156); already in the tree through `flate2` | MIT OR Zlib OR Apache-2.0 |
+| `miniz_oxide` | 0.9.1 | Inflater state that can be cloned at a cluster boundary, to follow a deflated ZIP entry through several pieces (`--recover index`, D-156); already in the tree through `flate2` | MIT OR Zlib OR Apache-2.0 |
 | `rayon` | 1.12.0 | Parallel carving by chunk, deterministic results | MIT OR Apache-2.0 |
 | `serde` | 1.0.230 | Serialize report | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.157 | JSON report | MIT OR Apache-2.0 |
 | `sha2` | 0.11.3 | File/image SHA-256, streaming (moved to 0.11 with `md-5`, D-149) | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | Temporary spool for stdin images; temporary directories in integration tests | MIT OR Apache-2.0 |
 | `terminal_size` | 0.4.4 | Console width for the status line and tables on Linux and Windows without `unsafe` in Lazare (D-126) | MIT OR Apache-2.0 |
+| `toml_edit` | 0.25.19 | Reads `--config` files, parse only, with the positions used to name the line of a bad key (D-158); already in the tree through `proc-macro-crate` | MIT OR Apache-2.0 |
 | `rustix` (`fs`) | 1.1.6 | Linux only: `syncfs` of the output file system for `--sync batch` (H-56) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `mimalloc` | 0.1.52 | musl targets only: allocator of the static release binaries (R2-02) | MIT |
 | `lazare-winio` | 0.1.0 (path, `crates/winio`) | Windows only: length and logical sector size of a raw disk or volume through `DeviceIoControl` (D-136); the only `unsafe` code of the project, outside the `lazare` crate | MIT |

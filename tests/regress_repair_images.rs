@@ -354,8 +354,8 @@ fn low_pre_repair_score_is_recovered_by_default() {
     assert_pillow_top_rows(&original, &carved, "png", rows, 0);
 }
 
-/// The pre-Q13 flag remains accepted for compatibility; it is a no-op because
-/// rescoring is now the default.
+/// The pre-Q13 flag remains accepted as a deprecated old name (D-157); it
+/// is a no-op because rescoring is the default.
 #[test]
 fn low_pre_repair_score_is_recovered_with_opt_in_rescoring() {
     let original = corpus("png/png_04_palette_600x400.png");

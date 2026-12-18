@@ -356,7 +356,7 @@ pub enum PdfEofMode {
     #[value(help = "stop at the last %%EOF marker")]
     Last,
     /// Choose per revision when the tail is unambiguous (default).
-    #[value(help = "choose per revision when the tail is unambiguous (default)")]
+    #[value(help = "choose per revision when the tail is unambiguous")]
     #[default]
     Smart,
 }
@@ -375,7 +375,7 @@ impl fmt::Display for PdfEofMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ValidationMode {
-    /// Structural validation only (fast, default, backwards compatible).
+    /// Structural validation only (fast).
     #[default]
     Structure,
     /// Additionally decode the payload to detect spliced or corrupt files.

@@ -482,7 +482,7 @@ fn the_cli_recovers_names_from_a_fat16_volume_by_default_and_no_fs_opts_out() {
     let report = scan_json(
         &image,
         &dir.path().join("ext"),
-        &["--metadata", "--types", "png,jpeg"],
+        &["--recover=metadata", "--types", "png,jpeg"],
     );
     assert_eq!(report["filesystem"]["kind"], "fat16");
     let names: Vec<_> = report["files"]
@@ -624,7 +624,7 @@ fn regions_tile_a_fat12_and_a_fat16_image_in_every_mode() {
             &[],
             &["--mode", "allocated"],
             &["--mode", "raw"],
-            &["--metadata"],
+            &["--recover=metadata"],
         ];
         for (n, mode) in modes.iter().enumerate() {
             let mut extra = vec!["--types", "png,jpeg"];

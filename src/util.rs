@@ -269,6 +269,38 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
     u64::try_from(bytes).map_err(|_| too_large())
 }
 
+/// Parse a duration (D-157): a whole number with an optional unit `ms`, `s`,
+/// `m` or `h`. A bare number is seconds, so every duration option reads the
+/// same way.
+pub fn parse_duration(text: &str) -> Result<std::time::Duration, String> {
+    let t = text.trim();
+    let digits_end = t
+        .find(|c: char| !c.is_ascii_digit() && c != '_')
+        .unwrap_or(t.len());
+    let num = t[..digits_end].replace('_', "");
+    if num.is_empty() {
+        return Err(format!(
+            "invalid duration: {text} (examples: 500ms, 30s, 10m, 2h)"
+        ));
+    }
+    let unit_ms: u64 = match t[digits_end..].trim().to_ascii_lowercase().as_str() {
+        "ms" => 1,
+        "" | "s" => 1_000,
+        "m" | "min" => 60_000,
+        "h" => 3_600_000,
+        other => {
+            return Err(format!(
+                "unknown duration unit '{other}' (use ms, s, m or h)"
+            ))
+        }
+    };
+    num.parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit_ms))
+        .map(std::time::Duration::from_millis)
+        .ok_or_else(|| format!("duration is too large: {text}"))
+}
+
 /// Return file size and mtime (Unix seconds) without opening the file.
 ///
 /// D-136: a Windows disk or volume (`\\.\PhysicalDrive2`) cannot be
@@ -363,6 +395,20 @@ impl Extent {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d157_durations_take_a_unit_and_default_to_seconds() {
+        use std::time::Duration;
+        assert_eq!(parse_duration("30").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_duration("10m").unwrap(), Duration::from_secs(600));
+        assert_eq!(parse_duration("2h").unwrap(), Duration::from_secs(7200));
+        assert_eq!(parse_duration(" 5 s ").unwrap(), Duration::from_secs(5));
+        assert!(parse_duration("1.5s").is_err());
+        assert!(parse_duration("s").is_err());
+        assert!(parse_duration("5d").is_err());
+        assert!(parse_duration("99999999999999999999h").is_err());
+    }
 
     #[test]
     fn parses_sizes() {

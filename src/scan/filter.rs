@@ -133,7 +133,7 @@ pub(super) fn extent_end_hint(
         "PARTIAL_AT_EXTENT_END",
         "partial file(s) run to the end of their free extent, which is how a fragmented or \
          oversized deleted file ends; if the file system still lists them, re-run with \
-         --metadata to follow their run lists",
+         --recover metadata to follow their run lists",
         first.candidate.kind,
         first.candidate.offset,
         first.output_len,

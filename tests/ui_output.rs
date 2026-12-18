@@ -504,12 +504,25 @@ fn scan_help_is_grouped_and_ends_with_examples() {
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     let help = out(&o);
-    for heading in ["Input:", "Detection:", "Output:", "Display:", "Misc:"] {
-        assert!(
-            help.lines().any(|l| l.trim_end() == heading),
-            "missing {heading} in\n{help}"
-        );
-    }
+    // D-157: the sections follow the order a scan runs in.
+    let headings = [
+        "Input:",
+        "Volumes:",
+        "Find:",
+        "Keep:",
+        "Recovery:",
+        "Output:",
+        "Reports:",
+        "Limits:",
+        "Display:",
+        "Misc:",
+    ];
+    let found: Vec<&str> = help
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| headings.contains(l))
+        .collect();
+    assert_eq!(found, headings, "sections out of order in\n{help}");
     let usage = help
         .lines()
         .find(|l| l.starts_with("Usage:"))
@@ -527,7 +540,6 @@ fn scan_help_is_grouped_and_ends_with_examples() {
     for flag in [
         "--no-banner",
         "--color",
-        "--no-color",
         "--json",
         "--log-file",
         "--quiet",
