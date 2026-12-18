@@ -156,3 +156,170 @@ fn default_scan_unchanged_without_the_flag() {
     assert!(scan.report["options"].get("free_stream").is_none());
     assert!(free_stream_files(&scan.report).is_empty());
 }
+
+/// D-160: run a free-stream scan with extra arguments, `TMPDIR` pointed at
+/// `tmp`, and return the exit code, the report and the output directory.
+fn scan_free_stream(
+    image: &[u8],
+    dir: &Path,
+    extra: &[&str],
+    tmp: &Path,
+) -> (i32, Value, std::path::PathBuf) {
+    let img_path = dir.join("image.img");
+    let out = dir.join("out");
+    let json = dir.join("report.json");
+    fs::write(&img_path, image).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_lazare"))
+        .args([
+            "scan",
+            img_path.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--quiet",
+            "--json-report",
+            json.to_str().unwrap(),
+            "--mode",
+            "unallocated",
+            "--types",
+            "jpeg",
+            "--validate",
+            "decode",
+            "--min-size",
+            "1",
+            "--recover=free-stream",
+        ])
+        .args(extra)
+        .env("TMPDIR", tmp)
+        .env("TMP", tmp)
+        .env("TEMP", tmp)
+        .status()
+        .unwrap();
+    let report: Value = match fs::read(&json) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+        Err(_) => panic!("scan exited with {status} and wrote no report"),
+    };
+    (status.code().unwrap_or(-1), report, out)
+}
+
+fn warning_codes(report: &Value) -> Vec<String> {
+    report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn carved_bytes(out: &Path) -> u64 {
+    fs::read_dir(out)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file() && path.file_name().unwrap() != "SHA256SUMS")
+        .map(|path| fs::metadata(path).unwrap().len())
+        .sum()
+}
+
+fn island_image() -> (Vec<u8>, Vec<u8>) {
+    let original = corpus("jpeg/jpeg_01_baseline_640x480.jpg");
+    let island = corpus("jpeg/jpeg_04_grayscale_512x512.jpg");
+    let image = image_with_island(&original, &island, true);
+    (image, original)
+}
+
+#[test]
+fn d160_manifest_lists_free_stream_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (image, original) = island_image();
+    let (code, report, out) = scan_free_stream(&image, dir.path(), &["--manifest"], tmp.path());
+    assert_eq!(code, 0, "report: {report}");
+    assert_eq!(free_stream_files(&report).len(), 1, "report: {report}");
+    let manifest = fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+    let listed: Vec<(&str, &str)> = manifest
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split_once("  ").expect("sha256sum line"))
+        .collect();
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(listed.len(), files.len(), "manifest: {manifest}");
+    for file in files {
+        let path = file["path"].as_str().unwrap();
+        let entry = listed
+            .iter()
+            .find(|(_, name)| *name == path)
+            .unwrap_or_else(|| panic!("{path} missing from SHA256SUMS:\n{manifest}"));
+        assert_eq!(entry.0, sha256(&fs::read(out.join(path)).unwrap()));
+    }
+    assert!(listed.iter().any(|(hash, _)| *hash == sha256(&original)));
+}
+
+#[test]
+fn d160_free_stream_stays_within_max_output() {
+    let (image, _) = island_image();
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, report, out) = scan_free_stream(&image, dir.path(), &[], tmp.path());
+    assert_eq!(code, 0, "report: {report}");
+    let total = carved_bytes(&out);
+    let added = free_stream_files(&report)[0]["size"].as_u64().unwrap();
+    assert!(added > 1 && added <= total);
+
+    // A limit one byte short of the unlimited run leaves no room for the
+    // free-stream result: it must not be written, and the run says so.
+    let cap = total - 1;
+    let dir = tempfile::tempdir().unwrap();
+    let cap_arg = cap.to_string();
+    let (code, report, out) =
+        scan_free_stream(&image, dir.path(), &["--max-output", &cap_arg], tmp.path());
+    assert_eq!(code, 3, "report: {report}");
+    assert!(carved_bytes(&out) <= cap, "wrote past --max-output {cap}");
+    assert_eq!(
+        report["stats"]["bytes_written"].as_u64().unwrap(),
+        carved_bytes(&out)
+    );
+    assert!(warning_codes(&report)
+        .iter()
+        .any(|code| code == "OUTPUT_LIMIT"));
+}
+
+#[test]
+fn d160_scratch_files_stay_inside_the_output_directory() {
+    let (image, _) = island_image();
+    let dir = tempfile::tempdir().unwrap();
+    // The scratch directory is removed when the pass ends, so an empty system
+    // temp directory afterwards proves nothing; one that does not exist does:
+    // the pass fails if it tries to put anything there.
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("no-such-temp-dir");
+    let (code, report, out) = scan_free_stream(&image, dir.path(), &[], &missing);
+    assert_eq!(code, 0, "report: {report}");
+    assert_eq!(free_stream_files(&report).len(), 1, "report: {report}");
+    assert!(!missing.exists());
+    let leftovers: Vec<_> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "scratch left in -o: {leftovers:?}");
+}
+
+#[test]
+fn d160_nested_pass_does_not_report_volume_stages_as_skipped() {
+    let (image, _) = island_image();
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, report, _) = scan_free_stream(
+        &image,
+        dir.path(),
+        &["--recover=fragments,images,index"],
+        tmp.path(),
+    );
+    assert_eq!(code, 0, "report: {report}");
+    let codes = warning_codes(&report);
+    for skipped in ["FRAGMENT_RECOVERY_SKIPPED", "INDEX_REASSEMBLY_SKIPPED"] {
+        assert!(
+            !codes.iter().any(|code| code == skipped),
+            "{skipped} in {codes:?}"
+        );
+    }
+}

@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--recover free-stream` follows the run's limits and write path** (D-160).
+  Files it adds are now listed in `SHA256SUMS` with `--manifest`; it writes no
+  more than what is left of `--max-output` (an `OUTPUT_LIMIT` warning and exit
+  3 when results were left out); its scratch files stay in a hidden directory
+  inside `-o` instead of the system temporary directory; accepted files are
+  moved into place with the atomic, symlink-safe rename used by the normal
+  pass instead of being copied; and it no longer reports `fragments`, `images`
+  or `index` as skipped when those methods ran in the normal pass.
+
 ## [0.1.0] — 2026-12-18
 
 First public version, *Lazare, veni foras*.
