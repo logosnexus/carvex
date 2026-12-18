@@ -5019,3 +5019,10 @@ zero_meaning_default warning. Example config gains [info.display] and
 d169_log_file_over_the_source_or_output_is_refused,
 d169_zero_meaning_default_is_deprecated.
 ```
+
+### Name a directory given as the image — D-170 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/image.rs open_guarded checks is_dir before opening. Test
+tests/ui_output.rs d170_a_directory_input_is_named_in_the_error (info, scan).
+```

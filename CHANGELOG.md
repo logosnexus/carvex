@@ -54,6 +54,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A preview that crashes its decoder no longer stops the HTML report.** The
   file is listed without a preview, as when a preview bound is reached.
 - `--recover free-stream` no longer adds the free-space stream to `bytes_scanned`; the field again counts image bytes once and matches the scanned regions.
+- Giving a directory as the image now fails with "'PATH' is a directory; give a disk image file or a device" instead of a bare "Is a directory (os error 21)".
 
 ## [0.1.0] — 2026-12-18
 

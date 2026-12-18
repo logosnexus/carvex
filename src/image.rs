@@ -623,6 +623,14 @@ fn open_guarded(
     options: &OpenOptions,
     read_retries: u32,
 ) -> Result<OpenedImage> {
+    // D-170: opening a directory fails with a bare OS error that names no
+    // path; say which argument was wrong and what is expected instead.
+    if path != Path::new("-") && std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        bail!(
+            "'{}' is a directory; give a disk image file or a device",
+            path.display()
+        );
+    }
     // A malformed container must produce a typed error, never an unwind that
     // escapes the CLI. The closure is unwind-safe by construction: it only
     // builds owned values and returns them after all parsers have finished.

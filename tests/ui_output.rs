@@ -1512,3 +1512,30 @@ fn d169_zero_meaning_default_is_deprecated() {
         );
     }
 }
+
+/// D-170: a directory given as the image is named in the error.
+#[test]
+fn d170_a_directory_input_is_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["info".to_string()],
+        vec![
+            "scan".to_string(),
+            "-o".to_string(),
+            dir.path().join("out").to_str().unwrap().to_string(),
+        ],
+    ] {
+        let o = Command::new(bin())
+            .args(&args)
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        let e = err(&o);
+        assert_eq!(o.status.code(), Some(1), "{e}");
+        assert!(
+            e.contains("is a directory; give a disk image file or a device"),
+            "{e}"
+        );
+        assert!(e.contains(dir.path().to_str().unwrap()), "{e}");
+    }
+}

@@ -6351,3 +6351,9 @@ while 0 means unlimited for `--max-output`, `--time-budget` and
 `--max-work-per-candidate`. Changing the meaning would surprise existing
 scripts, so 0 keeps working, is warned about, and the help no longer
 advertises it; a later release can reject it.
+
+## D-170. Name a directory given as the image (2026-12-18)
+
+Opening a directory reached the OS error without any path, so the message
+did not say which argument was wrong. The image opener now checks for a
+directory first (never for `-`) and names it, for `info`, `scan` and `image`.
