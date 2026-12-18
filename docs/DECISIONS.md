@@ -6312,3 +6312,11 @@ acquired by `ewfacquire` as one segment and as a seven-segment set reads back
 through `lazare scan --hash-image` with the source SHA-256, and `ewfverify`
 reports SUCCESS with matching MD5 for the E01 written by `lazare image`. The
 page now says exactly that and keeps EnCase and FTK Imager as untested.
+
+## D-167. Count free-stream bytes once (2026-12-18)
+
+The free-space stream re-reads clusters that the volume pass has already
+scanned. Adding its byte count to `bytes_scanned` made the field larger than
+the image and broke the rule that it equals the sum of the scanned regions,
+which throughput and coverage checks rely on. The nested pass's duration and
+result counters are still added; its byte count is not.

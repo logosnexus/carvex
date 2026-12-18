@@ -1155,9 +1155,9 @@ fn add_free_stream_stats(
     duplicates: usize,
     copied_bytes: u64,
 ) {
-    report.bytes_scanned = report
-        .bytes_scanned
-        .saturating_add(stream_report.bytes_scanned);
+    // D-167: the free stream re-reads clusters the volume pass already
+    // covered, so `bytes_scanned` keeps counting image bytes once and still
+    // equals the sum of the scanned regions.
     report.duration_ms = report.duration_ms.saturating_add(stream_report.duration_ms);
     report.stats.candidates = report
         .stats

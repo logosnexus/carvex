@@ -47,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or `index` as skipped when those methods ran in the normal pass.
 - **A preview that crashes its decoder no longer stops the HTML report.** The
   file is listed without a preview, as when a preview bound is reached.
+- `--recover free-stream` no longer adds the free-space stream to `bytes_scanned`; the field again counts image bytes once and matches the scanned regions.
 
 ## [0.1.0] — 2026-12-18
 

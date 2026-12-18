@@ -4987,3 +4987,11 @@ Checked: ewfacquire (-S 1.5GiB and -S 8MiB, 7 segments) -> lazare SHA-256
 38aea2b8... == source; lazare image -> ewfverify SUCCESS, MD5 match.
 VHD/VMDK still generated fixtures only (qemu-img not installed).
 ```
+
+### Count free-stream bytes once — D-167 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/cli.rs add_free_stream_stats no longer adds stream bytes_scanned.
+Test tests/free_stream.rs d167_free_stream_does_not_count_image_bytes_twice
+(same bytes_scanned with and without --recover free-stream, <= image_size).
+```

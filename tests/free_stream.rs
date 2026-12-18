@@ -157,6 +157,23 @@ fn default_scan_unchanged_without_the_flag() {
     assert!(free_stream_files(&scan.report).is_empty());
 }
 
+/// D-167: the free stream re-reads free clusters the volume pass already
+/// scanned; `bytes_scanned` counts image bytes once, with or without it.
+#[test]
+fn d167_free_stream_does_not_count_image_bytes_twice() {
+    let original = corpus("jpeg/jpeg_01_baseline_640x480.jpg");
+    let island = corpus("jpeg/jpeg_04_grayscale_512x512.jpg");
+    let image = image_with_island(&original, &island, true);
+    let plain_dir = tempfile::tempdir().unwrap();
+    let stream_dir = tempfile::tempdir().unwrap();
+    let plain = scan(&image, plain_dir.path(), false);
+    let stream = scan(&image, stream_dir.path(), true);
+    assert_eq!(free_stream_files(&stream.report).len(), 1);
+    let scanned = stream.report["bytes_scanned"].as_u64().unwrap();
+    assert_eq!(scanned, plain.report["bytes_scanned"].as_u64().unwrap());
+    assert!(scanned <= stream.report["image_size"].as_u64().unwrap());
+}
+
 /// D-160: run a free-stream scan with extra arguments, `TMPDIR` pointed at
 /// `tmp`, and return the exit code, the report and the output directory.
 fn scan_free_stream(
