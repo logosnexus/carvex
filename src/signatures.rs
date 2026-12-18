@@ -172,6 +172,15 @@ impl FileType {
         Self::all()
     }
 
+    /// Whether `head` starts like a file of any supported type, the shared ZIP
+    /// local-file header included. A deleted directory entry or `$MFT` record
+    /// is only worth reporting when its data starts like a file; which type it
+    /// is, for the ZIP family, is decided later from the content (D-142,
+    /// D-154).
+    pub fn head_is_known(head: &[u8]) -> bool {
+        Self::all().into_iter().any(|kind| kind.matches_head(head))
+    }
+
     /// The types whose header alone names the format. DOCX, XLSX, PPTX and
     /// plain ZIP share the ZIP local-file header (D-137, D-142), so a deleted
     /// entry's first bytes cannot tell them apart; `SQLite`, MP4 (`ftyp`) and
@@ -1788,6 +1797,14 @@ mod tests {
     #[test]
     fn defaults_are_every_registered_type() {
         assert_eq!(FileType::defaults(), FileType::all());
+    }
+
+    #[test]
+    fn d154_a_zip_head_is_a_known_head() {
+        assert!(FileType::head_is_known(b"PK\x03\x04\x14\x00"));
+        assert!(FileType::head_is_known(b"\x89PNG\r\n\x1a\n"));
+        assert!(!FileType::head_is_known(b"PK\x05\x06"));
+        assert!(!FileType::head_is_known(b"not a file"));
     }
 
     #[test]

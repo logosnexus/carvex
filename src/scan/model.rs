@@ -258,6 +258,9 @@ pub struct ReportOptions {
     /// H-28/H-29 deleted-metadata pass was enabled (omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<bool>,
+    /// D-153 NTFS history sources the metadata pass read (omitted unless set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_history: Option<Vec<&'static str>>,
 }
 
 /// Configuration/data structure.
@@ -358,6 +361,8 @@ impl Warning {
                 | "METADATA_CANDIDATE_LIMIT"
                 | "METADATA_MFT_SKIPPED"
                 | "METADATA_MFT_LIMIT"
+                | "METADATA_HISTORY_LIMIT"
+                | "METADATA_HISTORY_UNREADABLE"
                 | "SESSION_NOT_SAVED"
         )
     }

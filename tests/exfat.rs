@@ -973,3 +973,23 @@ fn regions_tile_an_exfat_image_in_every_mode() {
         }
     }
 }
+
+#[test]
+fn d154_deleted_office_and_zip_files_are_recovered_from_exfat_entries() {
+    let docx = std::fs::read("tests/fixtures/d137_pydocx.docx").unwrap();
+    let zip = std::fs::read("tests/fixtures/d142_deflate.zip").unwrap();
+    let mut w = Writer::new("CARDVOL");
+    let a = w.add_file(FileSpec::new("letter.docx"), &docx);
+    let b = w.add_file(FileSpec::new("photos.zip"), &zip);
+    w.delete(&a, true, false);
+    w.delete(&b, true, false);
+    let image = w.image();
+    let entries = deleted(&image);
+    for (name, original) in [("letter.docx", &docx), ("photos.zip", &zip)] {
+        let entry = entries
+            .iter()
+            .find(|e| e.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name} missing from {entries:?}"));
+        assert_eq!(&read_back(&image, entry), original, "{name}");
+    }
+}

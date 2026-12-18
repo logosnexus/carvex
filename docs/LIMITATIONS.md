@@ -108,6 +108,16 @@ behind it where one exists.
   NTFS file whose initialised size is below its size is returned with zeroes
   after that point, as the file system reads it, and is marked
   `uninitialized_tail`: those bytes were never written to the disk.
+- **NTFS history (`--metadata-history`).** The `$LogFile`, `$UsnJrnl` and
+  Volume Shadow Copy readers follow Lazare's reading of public descriptions
+  (ntfs-3g, libyal) and were tested on images that Lazare's own script builds,
+  not on volumes that Windows wrote. `$LogFile` holds only the last few
+  megabytes of changes, so an old deletion is usually gone from it. Only a
+  record's unnamed `$DATA` is rebuilt; a file whose runs lived in extension
+  records is reported without them (`attribute_list_unresolved`). A rebuilt
+  record is checked against today's `$Bitmap`; a shadow-copy record is read
+  with its snapshot's data and is not. Only the newest bytes of `$UsnJrnl`,
+  up to the work budget, are read.
 - **The extent-end hint is a heuristic.** `PARTIAL_AT_EXTENT_END` fires only
   when the analyzer read the carve to the end of its free extent. A carve that
   stopped earlier for another reason, such as a PNG whose decode ended before

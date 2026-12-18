@@ -195,6 +195,61 @@ pub struct MetadataLimits {
     pub max_output_bytes: u64,
     /// Overall metadata wall-clock budget; zero means unlimited.
     pub time_budget: Duration,
+    /// NTFS history sources read by `--metadata-history` (D-153). All off by
+    /// default, so a plain `--metadata` scan is unchanged.
+    pub history: HistorySources,
+}
+
+/// NTFS history sources that `--metadata-history` adds to `--metadata` (D-153).
+///
+/// Each one can bring back the runlist of a deleted file whose `$MFT` record
+/// has since been reused: an older copy of the record kept in `$LogFile`, or
+/// the record as a Volume Shadow Copy snapshot kept it. `$UsnJrnl` holds no
+/// runlist; it names and dates deletions and counts the ones nothing else
+/// could bring back.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistorySources {
+    /// Read `$MFT` record images from `$LogFile`.
+    pub logfile: bool,
+    /// Read deletion events from `$Extend\$UsnJrnl:$J`.
+    pub usn: bool,
+    /// Read `$MFT` from Volume Shadow Copy snapshots.
+    pub vss: bool,
+}
+
+impl HistorySources {
+    /// No history source: the default.
+    pub const NONE: Self = Self {
+        logfile: false,
+        usn: false,
+        vss: false,
+    };
+    /// Every history source.
+    pub const ALL: Self = Self {
+        logfile: true,
+        usn: true,
+        vss: true,
+    };
+
+    /// True when at least one source is selected.
+    pub fn any(self) -> bool {
+        self.logfile || self.usn || self.vss
+    }
+
+    /// Selected sources as stable names, for reports.
+    pub fn names(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.logfile {
+            out.push("logfile");
+        }
+        if self.usn {
+            out.push("usn");
+        }
+        if self.vss {
+            out.push("vss");
+        }
+        out
+    }
 }
 
 /// Conservative defaults used by both production and fuzz harnesses.
@@ -210,6 +265,7 @@ pub const DEFAULT_METADATA_LIMITS: MetadataLimits = MetadataLimits {
     max_candidates: 4096,
     max_output_bytes: u64::MAX,
     time_budget: Duration::ZERO,
+    history: HistorySources::NONE,
 };
 
 /// Sanitize a recovered name for display only. Names never influence output paths.
@@ -241,6 +297,39 @@ pub struct MetadataScanStats {
     pub mft_skipped: usize,
     /// Records beyond the `$MFT` scan bound.
     pub mft_unscanned: u64,
+    /// What the NTFS history sources found (D-153); zero without them.
+    pub history: HistoryStats,
+}
+
+/// Counters of the NTFS history sources (D-153).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryStats {
+    /// `$LogFile` record pages read.
+    pub logfile_pages: usize,
+    /// `$LogFile` pages skipped for a fixup or header error.
+    pub logfile_bad_pages: usize,
+    /// `$LogFile` operations that addressed `$MFT`.
+    pub logfile_mft_ops: usize,
+    /// `$MFT` record images rebuilt from `$LogFile`.
+    pub logfile_images: usize,
+    /// Deleted entries added from `$LogFile`.
+    pub logfile_entries: usize,
+    /// `$UsnJrnl` records read.
+    pub usn_records: usize,
+    /// Distinct deletions `$UsnJrnl` recorded.
+    pub usn_deletes: usize,
+    /// Of those, deletions no source could bring a runlist back for.
+    pub usn_unrecovered: usize,
+    /// `$UsnJrnl` was not found: the journal is off, which is not an error.
+    pub usn_absent: bool,
+    /// Volume Shadow Copy stores read.
+    pub vss_stores: usize,
+    /// Deleted entries added from Volume Shadow Copy snapshots.
+    pub vss_entries: usize,
+    /// A source was cut short by a limit.
+    pub limited: bool,
+    /// Selected sources that could not be found or read.
+    pub unreadable: usize,
 }
 
 /// Deleted entries plus the coverage counters of the scan that found them.

@@ -1,8 +1,8 @@
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 
 use crate::fs::{
-    self as fsx, FsInfo, MetadataLimits, MetadataPieceKind, MetadataReads, VolumeCtx,
-    DEFAULT_METADATA_LIMITS,
+    self as fsx, FsInfo, HistorySources, MetadataLimits, MetadataPieceKind, MetadataReads,
+    VolumeCtx, DEFAULT_METADATA_LIMITS,
 };
 use crate::io::{read_exact_at, ImageSource, RegionLog, UnreadableRegion};
 #[cfg(any(test, feature = "fuzzing"))]

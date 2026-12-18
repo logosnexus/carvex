@@ -8,12 +8,13 @@
 //! makes recovery exact; otherwise the FAT chain was freed at deletion and
 //! contiguity is an assumption, reported as such.
 
-use super::fat32::{dos_datetime, signature_match};
+use super::fat32::dos_datetime;
 use super::{
     sanitize_name, DeletedEntry, FsInfo, FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind,
     VolumeCtx,
 };
 use crate::io::ImageSource;
+use crate::signatures::FileType;
 use crate::util::{merge_extents, Extent};
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -764,7 +765,7 @@ impl Walker<'_, '_> {
                 .unwrap_or_default()
         };
         // Without a recognisable signature a deleted entry is only a guess.
-        if signature_match(&head).is_none() {
+        if !FileType::head_is_known(&head) {
             return Ok(None);
         }
         let mut entry = DeletedEntry::new(METADATA_SOURCE);

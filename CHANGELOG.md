@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`--metadata-history logfile,usn,vss|all`** (D-153, opt-in, needs
+  `--metadata`): on NTFS, recover deleted files whose `$MFT` record was reused
+  by a new file. Old record images are rebuilt from `$LogFile` (the image
+  logged when the record was freed, or the record replayed through its
+  logged operations), read from the `$MFT` of each Volume Shadow Copy
+  snapshot, and named from `$UsnJrnl` deletions. The new rows carry
+  `metadata_notes` such as `logfile_dealloc_image`, `logfile_replayed_image`,
+  `vss_snapshot_copy`, `mft_record_reused` and `usn_delete_seen`, are never
+  `verified`, and are counted in a `METADATA_HISTORY` warning
+  (`METADATA_HISTORY_LIMIT` and `METADATA_HISTORY_UNREADABLE` when a bound
+  was hit or a source could not be read). The report's `options` gains
+  `metadata_history`. A default scan, and `--metadata` alone, are unchanged.
+- **`ntfs_history` fuzz target** for the three new readers.
 - **`--fragment-recovery` joins every supported type** (D-152): DOCX, XLSX,
   PPTX, ZIP, RAR, SQLite and MP4 now join JPEG, PNG and PDF. The ZIP family and
   RAR end at their end record and are `verified` by the CRC-32 of every entry;
@@ -77,6 +90,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `max_entry_bytes`.
 
 ### Fixed
+
+- **`--metadata` skipped deleted ZIP, DOCX, XLSX and PPTX files** (D-154) on
+  NTFS, FAT and exFAT: a deleted record or directory entry was kept only when
+  its first bytes named one type, and those four share the ZIP header. Any
+  supported header now keeps it; the type is still decided from the content.
+  On the D-154 evaluation image 16 of 16 deleted files come back instead of 4.
 
 - **A deleted NTFS file above 64 MiB was dropped whatever `--max-size` said.**
   A hard-coded 64 MiB limit on one data attribute made the whole entry

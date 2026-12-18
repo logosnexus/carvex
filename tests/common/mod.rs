@@ -85,6 +85,7 @@ pub fn scan_options(types: Vec<FileType>, mode: ScanMode) -> ScanOptions {
         max_fragments: lazare::scan::DEFAULT_MAX_FRAGMENTS,
         free_stream: false,
         metadata: false,
+        metadata_history: lazare::fs::HistorySources::NONE,
     }
 }
 

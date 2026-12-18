@@ -5529,3 +5529,174 @@ decision, and the consequences.
   - `fuzz_fragment_join` also runs `fuzz_fragment_footers`: the footer
     search with every footer reader, and the declared lengths. Before, no
     fuzz target reached those readers.
+
+## D-153. `--metadata-history`: deleted NTFS files from `$LogFile`, `$UsnJrnl` and Volume Shadow Copies (2026-12-17, experimental branch)
+
+- **Context:** `--metadata` reads deleted `$MFT` records. When a new file takes
+  a freed record, its old runlist is gone from `$MFT` and the deleted file can
+  only be carved, which for a fragmented file gives a prefix. NTFS keeps older
+  copies of records in three places: `$LogFile` (the redo and undo data of
+  recent `$MFT` changes, including the whole record image logged when a
+  record is freed), the `$MFT` of each Volume Shadow Copy snapshot, and
+  `$UsnJrnl:$J` (names, references and reasons, but no runlists). The owner
+  asked for this direction to be tried on its own branch
+  (`exp/ntfs-journal-vss-metadata`) and measured.
+- **Decision:**
+  1. A new opt-in flag, `--metadata-history logfile,usn,vss|all`, which needs
+     `--metadata`. It sets `MetadataLimits::history` (`HistorySources`). A
+     default scan and `--metadata` alone do not read any of the three.
+  2. `$LogFile` (`src/fs/ntfs/logfile.rs`): restart pages give the log page
+     size; record pages are fixed up (a torn page is counted and skipped) and
+     walked by `next_record_offset`, records that span pages included. Client
+     records whose target, VCN and cluster index name an `$MFT` record within
+     `$MFT` are kept (bounded by operation count and redo+undo bytes). The
+     replay keeps, per record, (a) the undo image of
+     `DeallocateFileRecordSegment` when it is a whole record image, (b) the
+     image of `InitializeFileRecordSegment` followed forward through
+     `CreateAttribute`, `DeleteAttribute`, `UpdateResidentValue`,
+     `UpdateMappingPairs` and `SetNewAttributeSizes`, and (c) a freed image
+     taken backward through the same operations with their undo data, which
+     restores a runlist that was cut before the record was freed. Of each
+     chain the version whose runlist covers the most of `$DATA` is kept.
+     Operations are trusted to address `$MFT` only under a target attribute
+     that a whole record image was logged against.
+  3. Shadow copies (`src/fs/ntfs/vss.rs`): the volume header at 0x1E00, the
+     catalog (type 2 and 3 entries) and the block lists (copy, forwarder,
+     overlay with its sector bitmap, not-used) are read as libvshadow
+     describes them, bounded by catalog blocks, stores and descriptors and
+     without following a loop. A snapshot is read through its own store, then
+     the newer stores, then the current volume. Its `$MFT` is scanned with the
+     ordinary record reader, records in use included (records 0-23 are
+     skipped); an entry's pieces are mapped to where the snapshot's bytes are
+     now, so a file overwritten after the snapshot is read as it was.
+  4. `$UsnJrnl` (`src/fs/ntfs/usn.rs`): `$UsnJrnl` is found under `$Extend`
+     through its `$I30` index root or, when the root does not name it (the
+     entries are in an index allocation), as the record in use among the
+     first 4096 whose `$FILE_NAME` is `$UsnJrnl` under `$Extend`. A volume
+     without it has its change journal off, which the summary says and which
+     is not a warning. The newest `max_work_bytes` of `$J` are read. V2 and V3 records give, per record number and sequence, the
+     name and whether a deletion was seen. It names unnamed history entries
+     (`usn_name`), adds `usn_delete_seen`, and counts deletions for which no
+     source found a runlist.
+  5. An entry from history is skipped when the record is in use now with the
+     same sequence number (it is today's file) and when a piece list was
+     already emitted. A `$LogFile` entry is checked against today's `$Bitmap`
+     like any deleted record; a shadow-copy entry is not (its bytes are the
+     snapshot's) and carries `vss_snapshot_copy`. A `$LogFile` image is
+     "detached": its extension records and parent are not read
+     (`attribute_list_unresolved`), and it has no record offset.
+  6. Rows keep `source: metadata`; `metadata_source` is `ntfs_logfile` or
+     `ntfs_vss`; a `history_source` check is added; the notes are
+     `logfile_dealloc_image`, `logfile_replayed_image`,
+     `logfile_attribute_only`, `vss_snapshot_copy`, `mft_record_reused`,
+     `usn_delete_seen` and `usn_name`. As for every metadata row, nothing
+     here makes a row `verified`. Names are reported, never used as paths.
+  7. One `METADATA_HISTORY` warning counts what each source read and added;
+     `METADATA_HISTORY_LIMIT` and `METADATA_HISTORY_UNREADABLE` (exit 3) say
+     that a bound was reached or a source could not be read. The report's
+     `options.metadata_history` lists the sources; no field was renamed.
+  8. Bounds: the `$LogFile` read and the `$UsnJrnl` tail are each at most
+     `max_work_bytes` (64 MiB by default); operations, record images, stores
+     (16), catalog blocks (64) and descriptors are capped; entries share
+     `max_entries` with the ordinary scan.
+- **Evaluation:** no Windows-written image was available here (installing
+  ntfs-3g or running a Windows CI job was left for the owner to approve), so
+  `scripts/ntfs_history_fixture.py` builds NTFS images with fragmented PNG
+  and JPEG files, a `$LogFile`, a `$UsnJrnl:$J` and a shadow copy store, and
+  `scripts/ntfs_history_eval.py` compares `--metadata` with
+  `--metadata --metadata-history all`. The script follows the same reading of
+  the formats as the code, so it shows that the code does what that reading
+  says, not that Windows writes what it says. Results (deleted files
+  recovered whole, base / history):
+
+  | Image | Deleted | `--metadata` | `+ history` |
+  |---|---|---|---|
+  | records not reused | 16 | 16 | 16 (no duplicates) |
+  | reused, whole log | 16 | 0 | 14 (2 overwritten by new files) |
+  | reused, half overwritten | 16 | 0 | 6 (10 overwritten) |
+  | shadow copy, log wrapped, half overwritten | 16 | 0 | 16 |
+  | log wrapped (8 delete-only, 4 nothing) | 16 | 0 | 10 |
+  | 256 MiB, 120 deleted | 120 | 0 | 59 (61 overwritten) |
+
+  Every deleted file whose bytes were still on the volume, or in the shadow
+  copy, came back whole once there was a log record or snapshot of it. No
+  row was wrong: no live file was reported as deleted, and no row whose bytes
+  differ from the original was `structural`. Overwritten files gave `partial`
+  or `suspect` rows, or none. History added at most 0.16 s of wall time and
+  6 MiB of peak memory on these images (64 to 256 MiB, 2 MiB `$LogFile`); a
+  full 64 MiB `$LogFile` was not timed.
+- **Found on the way (not changed here):**
+  - A deleted NTFS record is kept only when its first bytes name a type in
+    `FileType::header_named()`, which leaves out the ZIP family (D-137), so
+    `--metadata` does not recover deleted ZIP, DOCX, XLSX or PPTX files from
+    `$MFT`. The fixture uses PNG and JPEG for that reason. Fixed in D-154.
+  - `overwritten_clusters` tests only the first cluster of each run against
+    `$Bitmap`; a new file inside a run is not counted. Validation still
+    labelled those rows `partial` or `suspect` in the evaluation.
+- **Tests:** unit tests in `src/fs/ntfs/logfile_tests.rs` (8),
+  `src/fs/ntfs/vss_tests.rs` (6), `usn.rs` (2), `history.rs` (1) and
+  `history_parsers_return_on_hostile_bytes`; `tests/metadata_history.rs` (8)
+  on `tests/fixtures/d153_ntfs_history.img.gz` (8 MiB image, 82 KB gzipped,
+  from the fixture script's `tiny` scenario). Fuzzing: the `ntfs_history`
+  target feeds the same bytes to the log parser and replay, the shadow-copy
+  reader and the journal index; `cargo-fuzz` is not installed here, so it was
+  built but not run.
+- **Alternatives considered:**
+  - Replay the whole log as ntfs-3g's `ntfsrecover` does, including index
+    and bitmap operations: more than recovery needs, and a wrong replay of an
+    index could only add wrong names.
+  - Make history part of `--metadata`: rejected, it reads up to two more
+    64 MiB areas and its rows rest on a reading of formats that is not
+    checked against Windows yet.
+  - Read shadow copies through their own `$Bitmap`: the snapshot's bitmap
+    says what was allocated then, not whether the bytes survive now; the
+    snapshot view already returns the old bytes.
+
+## D-154. Deleted ZIP-family files are kept by the metadata pass (2026-12-17)
+
+- **Context:** D-153's evaluation found that `--metadata` never recovered a
+  deleted ZIP, DOCX, XLSX or PPTX file from an NTFS `$MFT` record. The record
+  scan kept an entry only when its first bytes matched a type in
+  `FileType::header_named()`, which D-141 limited to the types whose header
+  names one format, so the shared ZIP local-file header was left out. The
+  FAT32 and exFAT directory walks used the same filter. The owner chose to fix
+  this before testing on Windows-written images.
+- **Decision:**
+  1. The filter asks only whether the data starts like a supported file:
+     the new `FileType::head_is_known()` checks every type in
+     `FileType::all()`, the ZIP header included. NTFS records (live `$MFT`,
+     `$LogFile` and shadow-copy images), FAT32 entries and exFAT entry sets
+     all use it.
+  2. Which type a ZIP head is stays the metadata pass's decision from the
+     content (D-142): the Office analyzers run before the plain `zip` one,
+     and only types in `--types` are tried. `header_named()` is unchanged.
+  3. No report field changes; a deleted ZIP-family file gets the same row,
+     notes and validity as any other deleted file.
+- **Evidence:** on the evaluation images built by
+  `scripts/ntfs_history_fixture.py` (16 deleted, fragmented files of DOCX,
+  XLSX, PPTX, ZIP, PNG and JPEG, 3 of each ZIP-family type):
+
+  | Scenario | Deleted | Before | After | After, `--metadata-history all` |
+  | --- | --- | --- | --- | --- |
+  | `z0`: records not reused | 16 | 4 | 16 | 16 |
+  | `z1`: records reused, whole log | 16 | 0 | 0 | 16 (4 before) |
+
+  Every recovered file has its exact SHA-256 and the type of its content
+  (`docx`, `xlsx`, `pptx`, `zip`). No live file was reported as deleted and
+  no history row was `verified`. The `s0` to `s4` and `big` results of D-153
+  do not change (those images have no ZIP-family files). The images are
+  synthetic, as in D-153.
+- **Tests:** `d154_a_zip_head_is_a_known_head` (unit);
+  `d154_fat_deleted_office_and_zip_files_are_recovered_and_named_by_content`
+  (`tests/metadata.rs`);
+  `d154_deleted_office_and_zip_files_are_recovered_from_exfat_entries`
+  (`tests/exfat.rs`); `d154_plain_metadata_recovers_a_deleted_zip_from_its_mft_record`
+  and `d154_history_recovers_every_deleted_office_and_zip_file_by_content`
+  (`tests/metadata_history.rs`, on `tests/fixtures/d154_ntfs_zip_family.img.gz`,
+  the fixture script's `ztiny` scenario, 8 MiB image, 127 KB gzipped). Each
+  of these fails without the change.
+- **Alternatives considered:**
+  - Name ZIP-family heads from the record's file name extension: a name is
+    a claim, not content, and D-137 already rejected naming from the header.
+  - Add only `FileType::Zip` to `header_named()`: its callers would then name
+    every Office file `.zip`.

@@ -125,6 +125,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ntfs_history"
+path = "fuzz_targets/ntfs_history.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "office_sqlite"
 path = "fuzz_targets/office_sqlite.rs"
 test = false

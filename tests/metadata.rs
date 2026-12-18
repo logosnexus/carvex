@@ -301,6 +301,28 @@ fn fat_deleted_jpeg_png_pdf_are_recovered_with_exact_sha256_and_size() {
 }
 
 #[test]
+fn d154_fat_deleted_office_and_zip_files_are_recovered_and_named_by_content() {
+    for (name, kind) in [
+        ("d137_pydocx.docx", "docx"),
+        ("d137_openpyxl.xlsx", "xlsx"),
+        ("d142_pptx.pptx", "pptx"),
+        ("d142_deflate.zip", "zip"),
+    ] {
+        let payload = fs::read(format!("tests/fixtures/{name}")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let image = fat_image(&payload, None, true, false);
+        let scan = scan_with(&image, dir.path(), true, &["--types", "docx,xlsx,pptx,zip"]);
+        // The file is contiguous, so the carve finds it too: the metadata
+        // pass annotates that row instead of adding a second one.
+        let row = row_by_hash(&scan.report, &sha256(&payload));
+        assert_eq!(row["type"], kind, "{name}: {row}");
+        assert_eq!(row["size"], payload.len() as u64, "{name}");
+        assert_eq!(row["contiguous_assumed"], true, "{name}: {row}");
+        assert!(row["original_name"].as_str().is_some(), "{name}: {row}");
+    }
+}
+
+#[test]
 fn fat_long_and_non_ascii_names_are_display_only() {
     let dir = tempfile::tempdir().unwrap();
     let payload = png_1x1();

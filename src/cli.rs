@@ -2,7 +2,7 @@
 
 mod image_cmd;
 
-use crate::fs::{self, FsInfo, PartitionSel};
+use crate::fs::{self, FsInfo, HistorySources, PartitionSel};
 use crate::imaging;
 use crate::io::{
     open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, InputFormat,
@@ -426,6 +426,19 @@ struct ScanArgs {
     /// Requires filesystem detection and at least one selected volume.
     #[arg(help_heading = "Detection", display_order = 400, long)]
     metadata: bool,
+    /// D-153: with --metadata on NTFS, also look for deleted files whose MFT record was
+    /// reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and
+    /// deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all.
+    #[arg(
+        help_heading = "Detection",
+        display_order = 401,
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "SOURCES",
+        requires = "metadata"
+    )]
+    metadata_history: Vec<HistoryArg>,
     /// Force the volume boot-sector offset (bytes, suffix K/M/G allowed)
     #[arg(help_heading = "Input", display_order = 190, long, value_parser = parse_size, conflicts_with = "partition")]
     offset: Option<u64>,
@@ -1177,6 +1190,7 @@ fn build_scan_options(
         max_fragments: usize::try_from(args.max_fragments).unwrap_or(DEFAULT_MAX_FRAGMENTS),
         free_stream: args.free_stream,
         metadata: args.metadata,
+        metadata_history: history_sources(&args.metadata_history),
     };
     let ctx = ScanContext {
         argv: std::env::args().collect(),
@@ -2007,6 +2021,32 @@ mod exit_code_tests {
         assert!(!sampled_before_the_passes);
         assert_eq!(scan_exit_code(true, false, &interrupt), 130);
     }
+}
+
+/// D-153: one `--metadata-history` source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum HistoryArg {
+    /// Old `$MFT` record images in `$LogFile`.
+    Logfile,
+    /// Deletions named in `$UsnJrnl` (names and counts only).
+    Usn,
+    /// The `$MFT` of Volume Shadow Copy snapshots.
+    Vss,
+    /// Every source.
+    All,
+}
+
+fn history_sources(args: &[HistoryArg]) -> HistorySources {
+    let mut sources = HistorySources::NONE;
+    for arg in args {
+        match arg {
+            HistoryArg::Logfile => sources.logfile = true,
+            HistoryArg::Usn => sources.usn = true,
+            HistoryArg::Vss => sources.vss = true,
+            HistoryArg::All => sources = HistorySources::ALL,
+        }
+    }
+    sources
 }
 
 #[cfg(test)]

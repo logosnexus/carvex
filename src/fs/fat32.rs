@@ -754,15 +754,6 @@ fn short_display_name(raw: &[u8], limit: usize) -> Option<String> {
     sanitize_name(&text, limit)
 }
 
-// Extension guess for a deleted entry: only the types whose header names the
-// format, since DOCX and XLSX share the ZIP header (D-137).
-pub(super) fn signature_match(head: &[u8]) -> Option<&'static str> {
-    FileType::header_named()
-        .into_iter()
-        .find(|kind| kind.matches_head(head))
-        .map(FileType::ext)
-}
-
 fn fat32_start(entry: &[u8]) -> u64 {
     let start_high = u64::from(le16_at(entry, 0x14));
     let start_low = u64::from(le16_at(entry, 0x1A));
@@ -873,7 +864,7 @@ fn build_fat32_deleted_entry(
     };
     // An allocated FAT chain plus mismatching content is a guess, not evidence
     // of recovery: never emit a partial row for it.
-    if signature_match(&head).is_none() {
+    if !FileType::head_is_known(&head) {
         return Ok(None);
     }
     // D-151: only the bytes the cap keeps are examined and recovered.

@@ -190,6 +190,8 @@ pub struct ScanOptions {
     pub free_stream: bool,
     /// H-28/H-29: opt in to deleted filesystem metadata recovery.
     pub metadata: bool,
+    /// D-153: NTFS history sources the metadata pass also reads.
+    pub metadata_history: HistorySources,
 }
 
 impl ScanOptions {
@@ -238,6 +240,8 @@ impl ScanOptions {
                 .then_some(self.max_fragments as u64),
             free_stream: self.free_stream.then_some(true),
             metadata: self.metadata.then_some(true),
+            metadata_history: (self.metadata && self.metadata_history.any())
+                .then(|| self.metadata_history.names()),
         }
     }
 }
@@ -285,6 +289,7 @@ impl Default for ScanOptions {
             max_fragments: DEFAULT_MAX_FRAGMENTS,
             free_stream: false,
             metadata: false,
+            metadata_history: HistorySources::NONE,
         }
     }
 }

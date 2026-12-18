@@ -244,6 +244,16 @@ default.
   bytes as a `partial` row and a warning names it (exit 3). A row that extends
   a carved prefix is cross-referenced with `extends_seq_N` and
   `extended_by_seq_M` in `metadata_notes`.
+- **`--metadata-history logfile,usn,vss`** (or `all`; needs `--metadata`)
+  looks further on NTFS for deleted files whose `$MFT` record a new file has
+  taken (D-153). `logfile` rebuilds old record images from `$LogFile`, `vss`
+  reads the `$MFT` of each Volume Shadow Copy snapshot (and the file's bytes as
+  they were then), and `usn` names the deletions `$UsnJrnl` records, so a
+  name can be put on a rebuilt record and a deletion that nothing could
+  recover is counted. These rows have `metadata_notes` such as
+  `logfile_dealloc_image`, `logfile_replayed_image`, `vss_snapshot_copy` and
+  `mft_record_reused`; they are at most `structural`, never `verified`, and a
+  `METADATA_HISTORY` warning counts what each source read and added.
 - **`--fragment-recovery`** joins a file split into two fragments when the gap
   between them is filler (zeroes, a few distinct bytes or a short repeating
   pattern) or starts with another file's header. It works for every type; a
@@ -453,6 +463,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--max-fragments <MAX_FRAGMENTS>` | `2` | Join a PNG of up to this many fragments, closing each break with the chunk CRC-32 (experimental; needs --fragment-recovery and --validate decode; 2 keeps B-06 as it was) |
 | `--free-stream` | `off` | H-27: add a second pass over one volume's free-space stream (concatenated free extents). Only ascending-LBA fragments are recovered; allocated clusters are never read. Requires exactly one selected volume and filesystem detection |
 | `--metadata` | `off` | H-28/H-29: recover deleted FAT, exFAT and NTFS directory entries and MFT records. Requires filesystem detection and at least one selected volume |
+| `--metadata-history <SOURCES>` | `off` | D-153: with --metadata on NTFS, also look for deleted files whose MFT record was reused: record images in `$LogFile`, the `$MFT` of Volume Shadow Copy snapshots, and deletions named in `$UsnJrnl`. Comma-separated: logfile, usn, vss or all |
 | `--output <OUTPUT>` | `required` | Output directory for carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |

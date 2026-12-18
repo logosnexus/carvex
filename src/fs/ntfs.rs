@@ -10,6 +10,12 @@ use crate::util::Extent;
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 
+mod history;
+pub use history::{LOGFILE_SOURCE, VSS_SOURCE};
+mod logfile;
+mod usn;
+mod vss;
+
 #[derive(Debug, Clone, Copy)]
 struct Run {
     vcn: u64,
@@ -884,15 +890,6 @@ fn filetime_iso(raw: u64) -> Option<String> {
     ))
 }
 
-// Extension guess for a deleted entry: only the types whose header names the
-// format, since DOCX and XLSX share the ZIP header (D-137).
-fn ntfs_signature_match(head: &[u8]) -> Option<&'static str> {
-    FileType::header_named()
-        .into_iter()
-        .find(|kind| kind.matches_head(head))
-        .map(FileType::ext)
-}
-
 fn read_volume_bitmap(
     ntfs: &NtfsCtx<'_>,
     mft_runs: &[Run],
@@ -1093,7 +1090,7 @@ fn ntfs_resident_entry(
     unsupported: bool,
     mut entry: DeletedEntry,
 ) -> Option<DeletedEntry> {
-    if ntfs_signature_match(bytes).is_none() && !unsupported {
+    if !FileType::head_is_known(bytes) && !unsupported {
         return None;
     }
     // D-151: a resident value is bounded by the record, but the cap applies
@@ -1237,6 +1234,10 @@ struct MftScan<'a, 'b> {
     total_records: u64,
     /// Current sequence number of parent records already looked up.
     parents: std::cell::RefCell<BTreeMap<u64, Option<SeqState>>>,
+    /// `metadata_source` of the entries this scan builds.
+    source_name: &'static str,
+    /// Also build entries for records in use (a snapshot's `$MFT`, D-153).
+    include_in_use: bool,
 }
 
 impl MftScan<'_, '_> {
@@ -1436,8 +1437,11 @@ fn parent_reference(attrs: &[DeletedAttr]) -> Option<u64> {
         .map(|parent| parent & 0x0000_FFFF_FFFF_FFFF)
 }
 
+/// First record number that is not an NTFS system file. Records 0-23 are
+/// metadata files or reserved, and a history scan of records in use skips them.
+const FIRST_USER_RECORD: u64 = 24;
+
 fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> {
-    let limits = scan.limits;
     let geom = &scan.geom;
     let Ok(mut rec) = scan
         .ntfs
@@ -1453,7 +1457,8 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
         return Ok(RecordOutcome::Damaged);
     }
     let seq = u16_at(&rec, 0x10).unwrap_or(0);
-    if seq == 0 || u8_at(&rec, 0x16).unwrap_or(0) & 1 != 0 {
+    let in_use = u8_at(&rec, 0x16).unwrap_or(0) & 1 != 0;
+    if seq == 0 || (in_use && !(scan.include_in_use && index >= FIRST_USER_RECORD)) {
         return Ok(RecordOutcome::Nothing);
     }
     // An extension record continues another file's attributes; it is read
@@ -1461,18 +1466,53 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
     if u64_at(&rec, 0x20).is_ok_and(|base| base & 0x0000_FFFF_FFFF_FFFF != 0) {
         return Ok(RecordOutcome::Nothing);
     }
-    let Ok(mut attrs) = parse_deleted_attrs(&rec, limits) else {
+    record_entry(
+        scan,
+        &rec,
+        &RecordSpec {
+            index,
+            seq,
+            source: scan.source_name,
+            detached: false,
+        },
+    )
+}
+
+/// One record image to turn into a deleted entry.
+struct RecordSpec {
+    index: u64,
+    seq: u16,
+    source: &'static str,
+    /// The image comes from `$LogFile`, not from the `$MFT` it sits in: its
+    /// extension records and parent are not read (D-153).
+    detached: bool,
+}
+
+/// Build the deleted entry for one fixed-up record image.
+fn record_entry(scan: &MftScan<'_, '_>, rec: &[u8], spec: &RecordSpec) -> Result<RecordOutcome> {
+    let limits = scan.limits;
+    let geom = &scan.geom;
+    let index = spec.index;
+    let Ok(mut attrs) = parse_deleted_attrs(rec, limits) else {
         return Ok(RecordOutcome::Nothing);
     };
     let mut list_note = None;
     if attrs.iter().any(|a| a.type_id == 0x20) {
-        let (resolved, note) = resolve_attribute_list(scan, (index, seq), attrs);
-        attrs = resolved;
-        list_note = Some(note);
+        if spec.detached {
+            list_note = Some("attribute_list_unresolved");
+        } else {
+            let (resolved, note) = resolve_attribute_list(scan, (index, spec.seq), attrs);
+            attrs = resolved;
+            list_note = Some(note);
+        }
     }
     // A reference to the parent is judged against the parent's own current
     // sequence number, not this record's.
-    let parent = parent_reference(&attrs).and_then(|number| scan.record_sequence(number));
+    let parent = if spec.detached {
+        None
+    } else {
+        parent_reference(&attrs).and_then(|number| scan.record_sequence(number))
+    };
     let Some(data) = attrs.iter().find(|a| a.type_id == 0x80 && a.name.is_none()) else {
         return Ok(RecordOutcome::Nothing);
     };
@@ -1485,16 +1525,18 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
         parent,
     });
     let unsupported = meta.unsupported;
-    let mut entry = DeletedEntry::new("ntfs_deleted_mft");
+    let mut entry = DeletedEntry::new(spec.source);
     entry.name = meta.name;
     entry.mtime = meta.mtime;
     entry.notes = meta.notes;
     entry.notes.extend(list_note.map(str::to_string));
     entry.unsupported = unsupported;
-    let record_phys = scan
-        .ntfs
-        .record_physical(&scan.mft_runs, index.saturating_mul(geom.record_size));
-    entry.record_offset = record_phys;
+    entry.record_offset = if spec.detached {
+        None
+    } else {
+        scan.ntfs
+            .record_physical(&scan.mft_runs, index.saturating_mul(geom.record_size))
+    };
     entry.record_number = Some(index);
 
     if let Some(bytes) = &data.resident {
@@ -1519,7 +1561,7 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
             RecordOutcome::Nothing
         });
     }
-    if ntfs_signature_match(&head).is_none()
+    if !FileType::head_is_known(&head)
         && !entry.unsupported
         && !head_unreadable
         && entry.overwritten_clusters == 0
@@ -1538,6 +1580,42 @@ pub fn deleted_entries(
     boot: &[u8],
     limits: &MetadataLimits,
 ) -> Result<DeletedEntries> {
+    let (record_scan, scan_records) = open_mft_scan(ctx, boot, limits, "ntfs_deleted_mft")?;
+    // H-35: `max_entries` bounds emitted entries only.  The scan itself is
+    // bounded by the size of `$MFT` and the byte budget, and every record left
+    // unscanned is reported instead of disappearing silently.
+    let mut scan = MetadataScanStats {
+        mft_unscanned: record_scan.total_records.saturating_sub(scan_records),
+        ..MetadataScanStats::default()
+    };
+    let mut out = Vec::new();
+    for index in 0..scan_records {
+        if out.len() >= limits.max_entries {
+            break;
+        }
+        scan.mft_scanned = scan.mft_scanned.saturating_add(1);
+        match scan_mft_record(&record_scan, index)? {
+            RecordOutcome::Nothing => {}
+            RecordOutcome::Damaged => scan.mft_skipped = scan.mft_skipped.saturating_add(1),
+            RecordOutcome::Entry(entry) => out.push(*entry),
+        }
+    }
+    if limits.history.any() {
+        let room = limits.max_entries.saturating_sub(out.len());
+        let found = history::history_entries(&record_scan, &out, room, &mut scan.history)?;
+        out.extend(found);
+    }
+    Ok(DeletedEntries { entries: out, scan })
+}
+
+/// Read the geometry, `$MFT` runlist and `$Bitmap` of the volume `ctx`
+/// names, and return the scan state plus the number of records to scan.
+fn open_mft_scan<'a, 'b>(
+    ctx: &'a VolumeCtx<'b>,
+    boot: &[u8],
+    limits: &'a MetadataLimits,
+    source_name: &'static str,
+) -> Result<(MftScan<'a, 'b>, u64)> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
     let ntfs = NtfsCtx {
         source: ctx.source,
@@ -1560,40 +1638,25 @@ pub fn deleted_entries(
         .data_size
         .checked_div(geom.record_size)
         .unwrap_or(0);
-    // H-35: `max_entries` bounds emitted entries only.  The scan itself is
-    // bounded by the size of `$MFT` and the byte budget, and every record left
-    // unscanned is reported instead of disappearing silently.
     let scan_records = total_records.min(limits.max_mft_scan_bytes / geom.record_size.max(1));
-    let mut scan = MetadataScanStats {
-        mft_unscanned: total_records.saturating_sub(scan_records),
-        ..MetadataScanStats::default()
-    };
     let volume_end = ctx.offset.saturating_add(ctx.max_len);
     let bitmap = bitmap_for_scan(ctx, &ntfs, &mft_runs, &geom, limits)?;
-    let record_scan = MftScan {
-        ctx,
-        ntfs,
-        geom,
-        mft_runs,
-        bitmap,
-        limits,
-        volume_end,
-        total_records,
-        parents: std::cell::RefCell::default(),
-    };
-    let mut out = Vec::new();
-    for index in 0..scan_records {
-        if out.len() >= limits.max_entries {
-            break;
-        }
-        scan.mft_scanned = scan.mft_scanned.saturating_add(1);
-        match scan_mft_record(&record_scan, index)? {
-            RecordOutcome::Nothing => {}
-            RecordOutcome::Damaged => scan.mft_skipped = scan.mft_skipped.saturating_add(1),
-            RecordOutcome::Entry(entry) => out.push(*entry),
-        }
-    }
-    Ok(DeletedEntries { entries: out, scan })
+    Ok((
+        MftScan {
+            ctx,
+            ntfs,
+            geom,
+            mft_runs,
+            bitmap,
+            limits,
+            volume_end,
+            total_records,
+            parents: std::cell::RefCell::default(),
+            source_name,
+            include_in_use: false,
+        },
+        scan_records,
+    ))
 }
 
 /// Bounded parser entry point for the `ntfs_deleted_mft` fuzz target.
@@ -1616,6 +1679,52 @@ pub fn deleted_entries_fuzz(
     deleted_entries(&ctx, boot, limits)
         .map(|deleted| deleted.entries)
         .unwrap_or_default()
+}
+
+/// Bounded entry point for the `ntfs_history` fuzz target (D-153): the same
+/// bytes are read as a `$LogFile` (then replayed), as a volume with Volume
+/// Shadow Copy stores and as a `$UsnJrnl:$J` stream.
+#[doc(hidden)]
+pub fn history_parsers_fuzz(data: &[u8]) -> usize {
+    let geom = logfile::LogGeometry {
+        cluster_size: 4096,
+        record_size: 1024,
+        mft_records: 4096,
+    };
+    let log_limits = logfile::LogLimits {
+        max_ops: 256,
+        max_op_bytes: 256 * 1024,
+        max_images: 64,
+    };
+    let parsed = logfile::parse_log(data, &geom, &log_limits);
+    let images = logfile::replay(&parsed.ops, &geom, &log_limits);
+
+    let source = SliceSource { data };
+    let volume = vss::VolumeAt {
+        source: &source,
+        offset: 0,
+        len: data.len() as u64,
+    };
+    let vss_limits = vss::VssLimits {
+        max_catalog_blocks: 8,
+        max_stores: 4,
+        max_descriptors: 4096,
+    };
+    let (stores, _) = vss::read_stores(&volume, &vss_limits);
+    let mut mapped = 0usize;
+    for index in 0..stores.len() {
+        let view = vss::SnapshotView::new(&stores, index, data.len() as u64);
+        for offset in (0..view.len()).step_by(vss::BLOCK as usize).take(64) {
+            mapped = mapped.saturating_add(usize::from(view.locate(offset).is_some()));
+        }
+        mapped = mapped.saturating_add(view.map_range(0, view.len()).map_or(0, |m| m.len()));
+    }
+
+    let (journal, _) = usn::index_journal(data, 1024);
+    images
+        .len()
+        .saturating_add(mapped)
+        .saturating_add(journal.len())
 }
 
 #[cfg(test)]
@@ -1665,5 +1774,37 @@ mod tests {
             fat: None,
         };
         assert!(parse(&ctx, &[0u8; 100]).is_err());
+    }
+
+    // D-153: the history readers return, bounded, on hostile bytes laid out to
+    // look like their formats. A stand-in for the `ntfs_history` fuzz target
+    // where libFuzzer is not available.
+    #[test]
+    fn history_parsers_return_on_hostile_bytes() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..300 {
+            let len = 0x4000 * (1 + (next() % 6) as usize);
+            let mut data: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            // Plant the magic values the readers look for, so the walk gets
+            // past its first check.
+            for page in (0..len).step_by(4096) {
+                let magic: &[u8] = match (round + page / 4096) % 3 {
+                    0 => b"RSTR",
+                    1 => b"RCRD",
+                    _ => b"FILE",
+                };
+                data[page..page + 4].copy_from_slice(magic);
+            }
+            if len > 0x2000 {
+                data[0x1E00..0x1E10].copy_from_slice(&vss::VSS_ID);
+            }
+            let _ = history_parsers_fuzz(&data);
+        }
     }
 }

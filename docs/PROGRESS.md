@@ -4792,3 +4792,38 @@ Change: (1) a deleted entry clipped by the per-entry cap is kept whatever
         are taken in image order.
 Decision: D-151 and D-152 amendments.
 ```
+
+### NTFS history for `--metadata` — D-153 (2026-12-17, branch `exp/ntfs-journal-vss-metadata`)
+
+```text
+Task: owner request: try three directions for fragmented deleted files on
+        separate branches and analyse the results; this branch is direction
+        1, deeper NTFS metadata ($LogFile, $UsnJrnl, VSS).
+Change: --metadata-history logfile,usn,vss|all (needs --metadata);
+        src/fs/ntfs/{logfile,usn,vss,history}.rs; METADATA_HISTORY warnings;
+        options.metadata_history; ntfs_history fuzz target;
+        scripts/ntfs_history_fixture.py and ntfs_history_eval.py;
+        tests/metadata_history.rs with d153_ntfs_history.img.gz.
+Result: on the synthetic images every deleted file whose bytes survive (on
+        the volume or in the shadow copy) and that the log or a snapshot
+        covers came back whole; none of them with --metadata alone; no wrong
+        row. No Windows-written image was tested.
+SKIPPED: fuzz run (cargo-fuzz not installed), MSRV build (1.88 toolchain
+        missing), actionlint and cargo-deny (not installed), mkntfs tests.
+Decision: D-153.
+```
+
+### Deleted ZIP-family files in `--metadata` — D-154 (2026-12-17, branch `exp/ntfs-journal-vss-metadata`)
+
+```text
+Task: owner chose to fix the D-153 finding first: --metadata dropped
+        deleted ZIP, DOCX, XLSX and PPTX files.
+Change: FileType::head_is_known(); NTFS, FAT32 and exFAT deleted-entry
+        filters use it; fixture script gains z0, z1 and ztiny scenarios;
+        tests in metadata.rs, exfat.rs and metadata_history.rs with
+        d154_ntfs_zip_family.img.gz.
+Result: z0 4 -> 16 of 16 deleted files; z1 with history 4 -> 16 of 16; every
+        file with its content's type and exact SHA-256; no wrong row.
+SKIPPED: as D-153 (fuzz run, MSRV build, actionlint, cargo-deny, mkntfs).
+Decision: D-154.
+```

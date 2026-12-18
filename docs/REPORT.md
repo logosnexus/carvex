@@ -653,6 +653,17 @@ the CSV header is unchanged. Stable warnings are `METADATA`,
 `METADATA_MFT_LIMIT` are in the exit-3 incomplete set because they indicate
 dropped evidence.
 
+With `--metadata-history` (D-153), `options.metadata_history` lists the
+sources read (`logfile`, `usn`, `vss`), history rows have `metadata_source`
+`ntfs_logfile` or `ntfs_vss` and a `history_source` check, and their notes say
+where the record came from (`logfile_dealloc_image`, `logfile_replayed_image`,
+`logfile_attribute_only`, `vss_snapshot_copy`) and what was seen
+(`mft_record_reused`, `usn_delete_seen`, `usn_name`). The warnings are
+`METADATA_HISTORY` (what each source read and added),
+`METADATA_HISTORY_LIMIT` (a bound was reached) and
+`METADATA_HISTORY_UNREADABLE` (a source could not be read); the last two are
+in the exit-3 set.
+
 NTFS record provenance is physical, not index-based (H-35). For record `i` the
 pass maps byte `i × record_size` through the parsed `$MFT` runlist to the
 volume offset of the run that owns it; `offset`, `lba`, the output file name

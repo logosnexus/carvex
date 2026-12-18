@@ -144,6 +144,7 @@ pub(super) fn metadata_limits(opts: &ScanOptions, cache_bytes: u64) -> (Metadata
     limits.max_work_bytes = limits.max_work_bytes.min(memory);
     limits.max_mft_scan_bytes = limits.max_mft_scan_bytes.min(memory);
     limits.time_budget = opts.time_budget;
+    limits.history = opts.metadata_history;
     (limits, cap.1)
 }
 
@@ -208,8 +209,22 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
             ));
         }
     }
+    match entry.metadata_source {
+        fsx::ntfs::LOGFILE_SOURCE => checks.push(ValidationCheck::new(
+            "history_source",
+            None,
+            "runlist rebuilt from an older $MFT record image kept in $LogFile; the record may describe an earlier version of the file",
+        )),
+        fsx::ntfs::VSS_SOURCE => checks.push(ValidationCheck::new(
+            "history_source",
+            None,
+            "runlist and bytes read through a Volume Shadow Copy snapshot, as the volume stood when the snapshot was taken",
+        )),
+        _ => {}
+    }
     if entry.is_fat_source()
         || entry.metadata_source == "ntfs_deleted_mft"
+        || entry.metadata_source == fsx::ntfs::LOGFILE_SOURCE
         || entry.metadata_source == crate::fs::exfat::METADATA_SOURCE
     {
         if entry.allocation_unknown {
@@ -431,6 +446,9 @@ fn deleted_entries_for_volume(
                     ),
                 ));
             }
+            if volume.kind == crate::fs::FsKind::Ntfs {
+                push_history_warnings(ctx, &deleted.scan.history, state);
+            }
             Some(deleted.entries)
         }
         Ok(Err(_)) => {
@@ -445,6 +463,62 @@ fn deleted_entries_for_volume(
             ));
             None
         }
+    }
+}
+
+/// D-153: say what the NTFS history sources found, and what they could not.
+fn push_history_warnings(
+    ctx: &MetadataPassCtx<'_>,
+    history: &fsx::HistoryStats,
+    state: &mut MetadataPassState<'_>,
+) {
+    let sources = ctx.limits.history;
+    if !sources.any() {
+        return;
+    }
+    let mut parts = Vec::new();
+    if sources.logfile {
+        parts.push(format!(
+            "$LogFile: {} page(s), {} skipped, {} $MFT operation(s), {} record image(s), {} entr(y/ies) added",
+            history.logfile_pages,
+            history.logfile_bad_pages,
+            history.logfile_mft_ops,
+            history.logfile_images,
+            history.logfile_entries
+        ));
+    }
+    if sources.vss {
+        parts.push(format!(
+            "shadow copies: {} store(s), {} entr(y/ies) added",
+            history.vss_stores, history.vss_entries
+        ));
+    }
+    if sources.usn && history.usn_absent {
+        parts.push("$UsnJrnl: not found (the change journal is off)".to_string());
+    } else if sources.usn {
+        parts.push(format!(
+            "$UsnJrnl: {} record(s), {} deletion(s), {} with no recoverable runlist",
+            history.usn_records, history.usn_deletes, history.usn_unrecovered
+        ));
+    }
+    state.warnings.push(Warning::new(
+        "METADATA_HISTORY",
+        format!("NTFS history sources read: {}", parts.join("; ")),
+    ));
+    if history.limited {
+        state.warnings.push(Warning::new(
+            "METADATA_HISTORY_LIMIT",
+            "an NTFS history source was cut short by the metadata work or entry budget",
+        ));
+    }
+    if history.unreadable > 0 {
+        state.warnings.push(Warning::new(
+            "METADATA_HISTORY_UNREADABLE",
+            format!(
+                "{} selected NTFS history source(s) could not be found or read",
+                history.unreadable
+            ),
+        ));
     }
 }
 
