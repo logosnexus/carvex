@@ -648,6 +648,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--fragment-max-pieces <N>` | `2` | Most fragments joined into one PNG; above 2 needs --validate decode (--recover fragments) |
 | `--output <DIR>` | `required` | Directory for the carved files (must be empty unless --force) |
 | `--force` | `off` | Allow writing into a non-empty output directory |
+| `--allow-same-device` | `off` | Allow outputs on the device being recovered (they can overwrite deleted data) |
 | `--manifest` | `off` | Write SHA256SUMS for the carved files |
 | `--sync <WHEN>` | `batch` | When carved files are flushed to disk |
 | `--max-output <SIZE>` | `4G` | Most bytes written by one scan (0 = unlimited) |
@@ -661,9 +662,9 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--examiner <TEXT>` | `off` | Examiner name stored in the reports |
 | `--time-budget <DURATION>` | `0` | Stop after this long and write a partial report (0 = no limit) |
 | `--max-memory <SIZE>` | `1G` | Working memory for carve, join and write buffers. Carved files are streamed, not held in RAM; the E01 chunk table and per-thread inflate buffers are outside this pool, so it is not a cap on total memory |
-| `--max-candidates <N>` | `1000000` | Most header candidates evaluated (0 = the default limit) |
+| `--max-candidates <N>` | `1000000` | Most header candidates evaluated |
 | `--max-work-per-candidate <SIZE>` | `268435456` | Bytes analysed and validated for one candidate (0 = unlimited) |
-| `--max-validator-memory <SIZE>` | `268435456` | Working memory of one decode validator (0 = the default) |
+| `--max-validator-memory <SIZE>` | `268435456` | Working memory of one decode validator |
 | `--max-container-sections <N>` | `1048576` | Maximum sections in one container segment (0 = unlimited) |
 | `--threads <N>` | `0` | Worker threads (0 = one per CPU) |
 | `--chunk-size <SIZE>` | `4M` | Bytes read per chunk for parallel scanning |
