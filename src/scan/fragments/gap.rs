@@ -3,19 +3,78 @@
 
 use super::*;
 
-fn footer_needle(kind: FileType) -> &'static [u8] {
-    match kind {
-        FileType::Jpeg => &[0xFF, 0xD9],
-        FileType::Png => &[
-            0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
-        ],
-        FileType::Pdf => b"%%EOF",
-        // Never searched: `supports_fragment_join` is false (D-137).
-        FileType::Docx | FileType::Xlsx | FileType::Pptx | FileType::Zip => b"PK\x05\x06",
-        FileType::Sqlite => b"SQLite format 3\0",
-        // Never searched either (D-142): no fragment join for MP4 or RAR.
-        FileType::Mp4 => b"moov",
-        FileType::Rar => b"Rar!\x1a\x07",
+/// How far past the scanned range of a chunk a footer marker may reach: the
+/// overlap `TaskPlan` reads behind every chunk.
+const FOOTER_LOOKAHEAD: usize = 16;
+
+/// The limits of one chunk's footer search.
+struct FooterLimits {
+    /// Bytes of the chunk in which a footer may start.
+    allowed: u64,
+    /// Image offset at which the chunk's scan range ends.
+    chunk_end: u64,
+    /// Footers ending past this are of no use to any head.
+    scan_end: u64,
+}
+
+/// Collect the ends of the footers of `kind` that start in one chunk.
+///
+/// JPEG, PNG and PDF footers are short and are taken only when they end inside
+/// the scan range. The other footers (D-152) may be longer — an `moov` box is
+/// as long as the movie index — so they are taken when they *start* inside it.
+fn collect_footers(
+    chunk: &FooterScan<'_>,
+    kind: FileType,
+    limits: &FooterLimits,
+    hits: &mut Vec<u64>,
+    cap: usize,
+) {
+    let legacy = join_profile(kind).legacy;
+    let reach = if legacy {
+        limits.allowed
+    } else {
+        limits.allowed.saturating_add(FOOTER_LOOKAHEAD as u64)
+    };
+    let searchable = usize::try_from(reach)
+        .ok()
+        .and_then(|reach| chunk.buf.get(..reach))
+        .unwrap_or(chunk.buf);
+    // Take the markers of every needle in the order they appear, so that when
+    // the bound is reached the footers kept are the first ones in the image,
+    // whichever needle found them (RAR has three).
+    let mut needles: Vec<_> = footer_needles(kind)
+        .iter()
+        .map(|&needle| {
+            (
+                needle,
+                memchr::memmem::find_iter(searchable, needle).peekable(),
+            )
+        })
+        .collect();
+    while hits.len() < cap {
+        let next = needles
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, (_, found))| found.peek().map(|&rel| (rel, index)))
+            .min();
+        let Some((rel, index)) = next else {
+            break;
+        };
+        let Some((needle, found)) = needles.get_mut(index) else {
+            break;
+        };
+        let needle: &[u8] = needle;
+        found.next();
+        if rel as u64 >= limits.allowed {
+            break;
+        }
+        let Some(end) = footer_end(chunk, kind, needle, chunk.start + rel as u64) else {
+            continue;
+        };
+        let in_chunk = !legacy || end <= limits.chunk_end;
+        if in_chunk && end <= limits.scan_end && hits.last() != Some(&end) {
+            hits.push(end);
+        }
     }
 }
 
@@ -27,10 +86,21 @@ pub(in crate::scan) fn find_footers(
     budget: &MemoryBudget,
     scan_end: u64,
 ) -> Result<HashMap<FileType, Vec<u64>>> {
-    let mut found: HashMap<FileType, Vec<u64>> = kinds.iter().map(|&k| (k, Vec::new())).collect();
+    // D-152: the ZIP family share one end record, found the same way, so it
+    // is searched for once and its footers are given to every member.
+    let mut families: Vec<FileType> = kinds
+        .iter()
+        .filter(|kind| kind.supports_fragment_join())
+        .map(|&kind| footer_family(kind))
+        .collect();
+    families.sort_unstable_by_key(|&kind| kind as u8);
+    families.dedup();
+    let mut found: HashMap<FileType, Vec<u64>> =
+        families.iter().map(|&k| (k, Vec::new())).collect();
     let cap = opts.max_frag_candidates.saturating_mul(4).min(8192);
     // H-39: the bounded hit lists are working memory, so charge them to the
-    // shared permit pool. The estimate includes the per-entry map overhead.
+    // shared permit pool. The estimate includes the per-entry map overhead and
+    // the copies handed to the members of a footer family.
     let _footer_guard = BudgetGuard::reserve(
         budget,
         cap.saturating_mul(kinds.len()).saturating_mul(32) as u64,
@@ -44,49 +114,28 @@ pub(in crate::scan) fn find_footers(
         if task.start >= scan_end {
             break 'chunks;
         }
-        let allowed = (scan_end - task.start).min(task.scan_len);
         let mut buf = vec![0u8; task.read_len as usize];
         read_exact_at(source, &mut buf, task.start)
             .with_context(|| format!("cannot read fragment scan chunk at {}", task.start))?;
-        let searchable = buf.get(..allowed as usize).unwrap_or(&buf);
-        for &kind in kinds {
-            if !kind.supports_fragment_join() {
-                continue;
-            }
-            let needle = footer_needle(kind);
+        let chunk = FooterScan {
+            source,
+            buf: &buf,
+            start: task.start,
+        };
+        let limits = FooterLimits {
+            allowed: (scan_end - task.start).min(task.scan_len),
+            chunk_end: task.start + task.scan_len,
+            scan_end,
+        };
+        for &kind in &families {
             let Some(hits) = found.get_mut(&kind) else {
                 continue;
             };
-            if hits.len() >= cap {
-                continue;
-            }
-            for rel in memchr::memmem::find_iter(searchable, needle) {
-                if hits.len() >= cap {
-                    break;
-                }
-                let mut footer_len = needle.len();
-                // PDF %%EOF is followed by an optional line ending that is
-                // part of the original file.  Include it so a stitch can be
-                // byte-identical rather than one byte short.
-                if kind == FileType::Pdf {
-                    let after = rel + footer_len;
-                    if buf.get(after) == Some(&b'\r') && buf.get(after + 1) == Some(&b'\n') {
-                        footer_len += 2;
-                    } else if buf.get(after).is_some_and(|b| *b == b'\n' || *b == b'\r') {
-                        footer_len += 1;
-                    }
-                }
-                let end = task.start + rel as u64 + footer_len as u64;
-                if end <= scan_end && end <= task.start + task.scan_len && hits.last() != Some(&end)
-                {
-                    hits.push(end);
-                }
+            if hits.len() < cap {
+                collect_footers(&chunk, kind, &limits, hits, cap);
             }
         }
-        if kinds
-            .iter()
-            .all(|kind| found.get(kind).is_some_and(|hits| hits.len() >= cap))
-        {
+        if found.values().all(|hits| hits.len() >= cap) {
             break 'chunks;
         }
     }
@@ -95,7 +144,13 @@ pub(in crate::scan) fn find_footers(
         hits.dedup();
         hits.truncate(cap);
     }
-    Ok(found)
+    Ok(kinds
+        .iter()
+        .map(|&kind| {
+            let hits = found.get(&footer_family(kind)).cloned().unwrap_or_default();
+            (kind, hits)
+        })
+        .collect())
 }
 
 /// A complete contiguous carve that contains more than one footer for its own
@@ -108,7 +163,9 @@ pub(super) fn contiguous_range_has_multiple_footers(
     len: u64,
     stop: &Stop,
 ) -> bool {
-    let needle = footer_needle(kind);
+    let Some(&needle) = footer_needles(kind).first() else {
+        return false;
+    };
     let overlap = needle.len().saturating_sub(1);
     let mut buf = vec![0u8; 1024 * 1024];
     let mut carry = Vec::new();
@@ -217,13 +274,26 @@ pub(in crate::scan) fn range_covered(extents: &[Extent], start: u64, end: u64) -
         .any(|e| start >= e.offset && end <= e.end() && start < end)
 }
 
+/// Whether `window` begins another file of a type B-06 knows. The ZIP header
+/// is left out on purpose: a tail may well begin at the local header of an
+/// entry (D-152). See [`starts_gap_file`].
 fn starts_with_file_header(window: &[u8]) -> bool {
-    const HEADERS: [&[u8]; 3] = [
+    const HEADERS: [&[u8]; 5] = [
         &[0xFF, 0xD8, 0xFF],
         &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
         b"%PDF-",
+        b"SQLite format 3\0",
+        b"Rar!\x1a\x07",
     ];
     HEADERS.iter().any(|header| window.starts_with(header))
+        || window.get(4..8).is_some_and(|brand| brand == b"ftyp")
+}
+
+/// D-152: whether a cluster inside a gap begins another file. That is
+/// [`starts_with_file_header`] and a ZIP local header: a ZIP file that lies in
+/// the gap explains it, although a tail may begin with one.
+fn starts_gap_file(window: &[u8]) -> bool {
+    starts_with_file_header(window) || window.starts_with(b"PK\x03\x04")
 }
 
 /// Cheap prefilter for a prospective tail fragment. A B-06 tail is the
@@ -273,6 +343,23 @@ fn window_is_gap_like(window: &[u8]) -> bool {
     })
 }
 
+/// What `contiguous_range_has_gap` takes as the sign of a splice (D-152).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::scan) enum GapSignal {
+    /// A cluster that begins with filler.
+    Filler,
+    /// A cluster that begins with filler, or with another file. The analyzers
+    /// of SQLite and MP4 call a carve complete from its header alone, so a
+    /// foreign file spliced into one shows only as that file's first cluster.
+    FillerOrHeader,
+}
+
+impl GapSignal {
+    fn matches(self, sample: &[u8]) -> bool {
+        window_is_gap_like(sample) || (self == GapSignal::FillerOrHeader && starts_gap_file(sample))
+    }
+}
+
 /// Detect a filler run inside an otherwise complete contiguous carve. This is
 /// the cheap signal that a structurally complete file may actually be two
 /// fragments separated by a gap; such a candidate must be deep-validated even
@@ -282,6 +369,7 @@ pub(super) fn contiguous_range_has_gap(
     cluster_size: u64,
     start: u64,
     len: u64,
+    signal: GapSignal,
     stop: &Stop,
 ) -> bool {
     if cluster_size == 0 || len <= cluster_size.saturating_mul(2) {
@@ -316,7 +404,7 @@ pub(super) fn contiguous_range_has_gap(
             let Some(sample) = read_buf.get(rel..rel.saturating_add(sample_len)) else {
                 return false;
             };
-            if window_is_gap_like(sample) {
+            if signal.matches(sample) {
                 return true;
             }
             rel = rel.saturating_add(step);
@@ -364,7 +452,7 @@ pub(in crate::scan) fn gap_cluster_flags(
             continue;
         };
         let readable = read_exact_at(source, &mut window, offset).is_ok();
-        let is_header = readable && starts_with_file_header(&window);
+        let is_header = readable && starts_gap_file(&window);
         // H-39: `tail_window_plausible` samples exactly 32 bytes, so derive
         // the cached decision from the same prefix. If the 64-byte filler
         // sample crossed the extent end but 32 bytes are still readable, make

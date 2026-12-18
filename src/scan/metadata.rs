@@ -17,9 +17,13 @@ pub struct MetadataPassStats {
     pub parse_failed: usize,
     /// Candidates using unsupported metadata features.
     pub unsupported: usize,
+    /// Entries of which the per-entry cap kept only a prefix (D-151).
+    pub clipped: usize,
+    /// New rows whose bytes extend a prefix the normal scan had carved (D-151).
+    pub extended: usize,
     /// True when the pass stopped at its time limit.
     pub time_limited: bool,
-    /// True when the total materialisation budget stopped the pass.
+    /// True when `--max-memory` shortened at least one entry (D-151).
     pub memory_limited: bool,
     /// True when the candidate budget stopped the pass.
     pub candidate_limited: bool,
@@ -40,6 +44,10 @@ pub struct MetadataResult {
     pub file: CarvedFile,
     /// Index of an existing row to annotate, or `None` for a new row.
     pub attach_to: Option<usize>,
+    /// Index of an existing carved row that is a byte-identical prefix of this
+    /// new row (D-151). The caller cross-references the two rows; neither is
+    /// removed.
+    pub extends: Option<usize>,
 }
 
 /// Bundled inputs for [`run_metadata_pass`].
@@ -67,7 +75,48 @@ pub struct MetadataPassSpec<'a> {
     pub reads: MetadataReads<'a>,
 }
 
-fn metadata_limits(opts: &ScanOptions) -> MetadataLimits {
+/// The option that bounds how many bytes of one deleted entry are read, kept
+/// for the warning text (D-151).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CapSource {
+    /// `--max-size`
+    Size,
+    /// `--max-memory`, less the cache
+    Memory,
+    /// `--max-output`
+    Output,
+}
+
+impl CapSource {
+    pub(super) fn flag(self) -> &'static str {
+        match self {
+            Self::Size => "--max-size",
+            Self::Memory => "--max-memory",
+            Self::Output => "--max-output",
+        }
+    }
+
+    /// Memory keeps its historical code; the other two share the new one.
+    pub(super) fn warning_code(self) -> &'static str {
+        match self {
+            Self::Memory => "METADATA_MEMORY_LIMIT",
+            Self::Size | Self::Output => "METADATA_TRUNCATED_BY_LIMITS",
+        }
+    }
+}
+
+/// Most named warnings of one code a pass lists; the `METADATA` summary still
+/// counts every clipped entry.
+const NAMED_WARNING_LIMIT: usize = 32;
+
+/// Limits of one pass and the option that bounds a single entry (D-151).
+///
+/// One entry is read up to the smallest of `--max-size`, the memory left after
+/// the container cache, and `--max-output`: the same per-file bound the normal
+/// carve uses, instead of constants that silently won over `--max-size`. The
+/// pass runs after the scan and holds one entry at a time, so that bound is
+/// also its peak working set.
+pub(super) fn metadata_limits(opts: &ScanOptions, cache_bytes: u64) -> (MetadataLimits, CapSource) {
     let mut limits = DEFAULT_METADATA_LIMITS;
     // `0` is the existing CLI spelling of "unlimited" for memory/output;
     // candidate limits use the scan-wide effective default.
@@ -75,23 +124,27 @@ fn metadata_limits(opts: &ScanOptions) -> MetadataLimits {
         u64::MAX
     } else {
         opts.max_memory
+            .saturating_sub(cache_bytes.min(opts.max_memory))
     };
     let output = effective_max_output(opts);
+    let mut cap = (opts.max_size, CapSource::Size);
+    if memory < cap.0 {
+        cap = (memory, CapSource::Memory);
+    }
+    if output < cap.0 {
+        cap = (output, CapSource::Output);
+    }
     limits.min_size = opts.min_size.max(limits.min_size);
-    limits.max_memory = memory;
-    limits.max_total_bytes = memory;
+    limits.max_entry_bytes = cap.0;
     limits.max_output_bytes = output;
     limits.max_candidates = effective_max_candidates(opts);
     limits.max_entries = limits
         .max_entries
         .min(usize::try_from(limits.max_candidates).unwrap_or(usize::MAX));
-    limits.max_bytes = limits.max_bytes.min(memory).min(output);
-    limits.max_data_bytes = limits.max_data_bytes.min(memory).min(output);
     limits.max_work_bytes = limits.max_work_bytes.min(memory);
     limits.max_mft_scan_bytes = limits.max_mft_scan_bytes.min(memory);
-    limits.max_size = limits.max_size.min(memory).min(opts.max_size);
     limits.time_budget = opts.time_budget;
-    limits
+    (limits, cap.1)
 }
 
 fn metadata_cluster(offset: u64, volume: &FsInfo) -> Option<u64> {
@@ -179,65 +232,83 @@ fn metadata_checks(entry: &fsx::DeletedEntry) -> Vec<ValidationCheck> {
     checks
 }
 
+/// The bytes of one deleted entry, read into a single buffer.
+struct Materialized {
+    data: Vec<u8>,
+    fragments: Vec<Fragment>,
+    read_failed: bool,
+    /// True when a piece had to be cut to fit `max_entry_bytes` here. The
+    /// readers already clip to the same cap, so this is a safety net.
+    clipped: bool,
+}
+
+/// Read the pieces of `entry`, at most `max_entry_bytes` in all, straight into
+/// one zero-filled buffer: no per-piece copy and no growth by doubling, so the
+/// working set is the entry itself (D-151). Sparse runs and unreadable ranges
+/// stay zero, and every piece keeps its place.
 fn materialize_metadata(
     source: &dyn ImageSource,
     entry: &fsx::DeletedEntry,
     limits: &MetadataLimits,
-    budget: u64,
-) -> (Vec<u8>, Vec<Fragment>, bool, bool) {
-    let mut data = Vec::new();
+) -> Materialized {
+    let mut remaining = limits.max_entry_bytes;
+    let mut clipped = false;
+    let mut plan: Vec<(&fsx::MetadataPiece, usize)> = Vec::with_capacity(entry.pieces.len());
+    for piece in &entry.pieces {
+        let allowed = piece.length.min(remaining);
+        clipped |= allowed < piece.length;
+        remaining = remaining.saturating_sub(allowed);
+        match usize::try_from(allowed) {
+            Ok(0) => {}
+            Ok(length) => plan.push((piece, length)),
+            Err(_) => clipped = true,
+        }
+    }
+    let total = plan
+        .iter()
+        .fold(0usize, |sum, (_, len)| sum.saturating_add(*len));
+    let mut data = vec![0u8; total];
     let mut fragments = Vec::new();
     let mut read_failed = false;
-    let mut budget_limited = false;
-    let mut remaining = budget;
-    for piece in &entry.pieces {
-        let allowed = piece.length.min(limits.max_bytes).min(remaining);
-        if piece.length > allowed {
-            budget_limited = true;
-        }
-        let length = usize::try_from(allowed).unwrap_or(usize::MAX);
-        if length == 0 {
-            continue;
-        }
-        let added = match piece.kind {
-            MetadataPieceKind::Physical => {
-                let Some(offset) = piece.physical_start else {
-                    read_failed = true;
-                    continue;
-                };
-                let mut buf = vec![0u8; length];
-                if read_exact_at(source, &mut buf, offset).is_err() {
-                    read_failed = true;
-                }
-                let added = buf.len();
-                fragments.push(Fragment {
-                    offset,
-                    len: added as u64,
-                });
-                data.extend_from_slice(&buf);
-                added
-            }
-            MetadataPieceKind::Sparse => {
-                let end = data.len().saturating_add(length);
-                data.resize(end, 0);
-                length
-            }
-            MetadataPieceKind::Resident => {
-                if let Some(bytes) = &piece.resident_bytes {
-                    let added = bytes.len().min(length);
-                    if let Some(prefix) = bytes.get(..added) {
-                        data.extend_from_slice(prefix);
-                    }
-                    added
-                } else {
-                    read_failed = true;
-                    continue;
-                }
-            }
+    let mut at = 0usize;
+    for (piece, length) in plan {
+        let end = at.saturating_add(length);
+        let Some(dst) = data.get_mut(at..end) else {
+            read_failed = true;
+            break;
         };
-        remaining = remaining.saturating_sub(added as u64);
+        match piece.kind {
+            MetadataPieceKind::Physical => match piece.physical_start {
+                Some(offset) => {
+                    if read_exact_at(source, dst, offset).is_err() {
+                        read_failed = true;
+                    }
+                    fragments.push(Fragment {
+                        offset,
+                        len: length as u64,
+                    });
+                }
+                None => read_failed = true,
+            },
+            MetadataPieceKind::Sparse => {}
+            MetadataPieceKind::Resident => match &piece.resident_bytes {
+                Some(bytes) => {
+                    let used = bytes.len().min(length);
+                    if let (Some(to), Some(from)) = (dst.get_mut(..used), bytes.get(..used)) {
+                        to.copy_from_slice(from);
+                    }
+                }
+                None => read_failed = true,
+            },
+        }
+        at = end;
     }
-    (data, fragments, read_failed, budget_limited)
+    Materialized {
+        data,
+        fragments,
+        read_failed,
+        clipped,
+    }
 }
 
 struct MetadataPassCtx<'a> {
@@ -247,6 +318,8 @@ struct MetadataPassCtx<'a> {
     opts: &'a ScanOptions,
     out_dir: &'a Path,
     limits: &'a MetadataLimits,
+    /// Option that bounds one entry, named in clip warnings (D-151).
+    cap: CapSource,
     vlimits: ValidationLimits,
     deadline: Option<Instant>,
     reads: MetadataReads<'a>,
@@ -258,8 +331,9 @@ struct MetadataPassState<'a> {
     files: &'a mut Vec<MetadataResult>,
     seq: &'a mut u64,
     written: &'a mut u64,
-    materialized: &'a mut u64,
     known: &'a mut HashSet<String>,
+    /// Clipped entries recovered so far, by prefix hash and declared size.
+    clipped_known: HashSet<(String, u64)>,
 }
 
 fn take_metadata_pass(
@@ -270,6 +344,33 @@ fn take_metadata_pass(
         std::mem::take(state.stats),
         std::mem::take(state.warnings),
     )
+}
+
+/// How a warning names one deleted file: its recovered name and where the
+/// filesystem keeps its record (D-151).
+fn describe_entry(entry: &fsx::DeletedEntry) -> String {
+    let name = entry
+        .name
+        .as_deref()
+        .map_or_else(|| "(no name)".to_string(), |name| format!("'{name}'"));
+    match (entry.record_number, entry.record_offset) {
+        (Some(number), _) => format!("{name} (NTFS MFT record {number})"),
+        (None, Some(at)) => format!("{name} (directory entry at byte {at})"),
+        (None, None) => name,
+    }
+}
+
+/// Push a per-file warning unless the pass already listed
+/// [`NAMED_WARNING_LIMIT`] of the same code; `stats.clipped` keeps the total.
+fn push_named_warning(state: &mut MetadataPassState<'_>, warning: Warning) {
+    let listed = state
+        .warnings
+        .iter()
+        .filter(|listed| listed.code == warning.code)
+        .count();
+    if listed < NAMED_WARNING_LIMIT {
+        state.warnings.push(warning);
+    }
 }
 
 fn metadata_deadline_reached(ctx: &MetadataPassCtx<'_>) -> bool {
@@ -388,14 +489,23 @@ fn metadata_analysis_for_entry(
         return None;
     };
     let prefix = analysis.end.min(data.len());
-    if !analysis.complete && prefix as u64 > ctx.opts.max_truncated_size {
-        state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
+    // D-151: an entry that the per-entry cap clipped is the front of a real
+    // file, bounded already by `--max-size`, the memory left and `--max-output`,
+    // so it is kept as a partial row whatever `--max-truncated-size` says.
+    // That limit is for a file that is truncated in the image itself.
+    if !analysis.complete
+        && entry.clipped_from.is_none()
+        && prefix as u64 > ctx.opts.max_truncated_size
+    {
+        // The named warning below is this file's report. Counting it as a
+        // parse failure too would add an anonymous "could not be parsed" line
+        // for a file that parsed fine and was dropped for its size (D-151).
         state.warnings.push(Warning::for_candidate(
             "TRUNCATED_TOO_LARGE",
             format!(
-                "deleted metadata at byte {} is {prefix} byte(s), exceeding --max-truncated-size {}",
-                entry.record_offset.unwrap_or(0),
-                ctx.opts.max_truncated_size
+                "truncated deleted file {} is {prefix} byte(s), exceeding --max-truncated-size {}",
+                describe_entry(entry),
+                ctx.opts.max_truncated_size,
             ),
             kind,
             entry.record_offset.unwrap_or(0),
@@ -426,7 +536,10 @@ fn metadata_labels(
         || entry.notes.iter().any(|n| {
             matches!(
                 n.as_str(),
-                "uninitialized_tail" | "truncated_by_volume" | "runlist_short"
+                "uninitialized_tail"
+                    | "truncated_by_volume"
+                    | "truncated_by_limits"
+                    | "runlist_short"
             )
         });
     let (mut validation, mut status, mut validity) = (
@@ -452,6 +565,8 @@ fn metadata_labels(
             "allocation_state_unknown"
         } else if read_failed {
             "metadata_read_failed"
+        } else if budget_limited || entry.clipped_from.is_some() {
+            "truncated_by_limits"
         } else {
             "metadata_validation_incomplete"
         }
@@ -462,7 +577,7 @@ fn metadata_labels(
 
     let mut notes = entry.notes.clone();
     notes.extend(detail.notes.iter().cloned());
-    if budget_limited {
+    if budget_limited && !notes.iter().any(|n| n == "truncated_by_limits") {
         notes.push("truncated_by_limits".to_string());
     }
     if downgrade && !notes.iter().any(|n| n == "metadata_downgraded") {
@@ -591,6 +706,122 @@ fn metadata_carved_file(spec: &MetadataRowSpec<'_>, ctx: &MetadataPassCtx<'_>) -
     }
 }
 
+/// Warning for an entry of which the per-entry cap kept only a prefix.
+fn clip_warning(
+    ctx: &MetadataPassCtx<'_>,
+    entry: &fsx::DeletedEntry,
+    kind: FileType,
+    physical: u64,
+    kept: usize,
+) -> Option<Warning> {
+    let declared = entry.clipped_from?;
+    Some(Warning::for_candidate(
+        ctx.cap.warning_code(),
+        format!(
+            "deleted file {} declares {declared} byte(s) but {} kept only the first {kept}: \
+             the recovered file is partial; raise {} to read more",
+            describe_entry(entry),
+            ctx.cap.flag(),
+            ctx.cap.flag()
+        ),
+        kind,
+        physical,
+        declared,
+    ))
+}
+
+/// The existing carved row, if any, whose file is a byte-identical prefix of
+/// `data` read from the same offset (D-151).
+///
+/// Only plain `carve` rows qualify, and the prefix is proven by its SHA-256, so
+/// a repaired, trimmed or stitched row never matches by accident.
+fn extended_row(existing: &[CarvedFile], physical: u64, data: &[u8]) -> Option<usize> {
+    existing.iter().position(|row| {
+        row.source == "carve"
+            && row.offset == physical
+            && !row.repaired
+            && row.sha256_output.is_none()
+            && row.carved_size > 0
+            && row.carved_size < data.len() as u64
+            && usize::try_from(row.carved_size)
+                .ok()
+                .and_then(|len| data.get(..len))
+                .is_some_and(|prefix| sha256_hex(prefix) == row.sha256)
+    })
+}
+
+/// Where a metadata result belongs among the rows of the normal scan.
+struct Placement {
+    /// Size the row reports.
+    size: u64,
+    /// Existing row that holds the same bytes and only gets the new fields.
+    attach_to: Option<usize>,
+    /// Existing row that is a byte-identical prefix of the new row.
+    extends: Option<usize>,
+}
+
+/// Decide how the bytes of `entry` relate to the rows the normal scan wrote.
+///
+/// A clipped entry reports the size the filesystem declares, and a row holding
+/// the same bytes is matched on what was actually read. Annotation is decided
+/// by location, not content hash: when the normal pass already carved the same
+/// bytes, its row is kept and gets only the metadata fields (D-151).
+fn place_metadata_row(
+    existing: &[CarvedFile],
+    entry: &fsx::DeletedEntry,
+    data: &[u8],
+    physical: u64,
+    attachable: bool,
+) -> Placement {
+    let size = entry
+        .clipped_from
+        .unwrap_or_else(|| entry.total_length().max(data.len() as u64));
+    let same_len = if entry.clipped_from.is_some() {
+        data.len() as u64
+    } else {
+        size
+    };
+    let attach_to = attachable
+        .then(|| {
+            existing
+                .iter()
+                .position(|row| row.offset == physical && row.size == same_len)
+        })
+        .flatten();
+    let extends = if attach_to.is_none() && attachable {
+        extended_row(existing, physical, data)
+    } else {
+        None
+    };
+    Placement {
+        size,
+        attach_to,
+        extends,
+    }
+}
+
+/// Rows of the same pass that mention each other, as `extends_seq_N` notes.
+fn extension_note(existing: &[CarvedFile], extends: Option<usize>) -> Option<String> {
+    let row = existing.get(extends?)?;
+    Some(format!("extends_seq_{}", row.seq))
+}
+
+/// Whether a row with these bytes was already recovered. A clipped entry is
+/// only the front of a larger file, so it repeats another clipped entry that
+/// declares the same size and starts the same way, and nothing else: a long
+/// file must not vanish behind a short one that happens to begin like it
+/// (D-151).
+fn already_recovered(
+    state: &mut MetadataPassState<'_>,
+    entry: &fsx::DeletedEntry,
+    hash: &str,
+) -> bool {
+    match entry.clipped_from {
+        Some(declared) => !state.clipped_known.insert((hash.to_string(), declared)),
+        None => !state.known.insert(hash.to_string()),
+    }
+}
+
 /// Process one deleted entry. `false` means the output budget stopped the pass.
 fn process_metadata_entry(
     ctx: &MetadataPassCtx<'_>,
@@ -602,13 +833,13 @@ fn process_metadata_entry(
     if entry.unsupported {
         state.stats.unsupported = state.stats.unsupported.saturating_add(1);
     }
-    let budget = ctx
-        .limits
-        .max_total_bytes
-        .saturating_sub(*state.materialized);
-    let (data, fragments, read_failed, budget_limited) =
-        materialize_metadata(ctx.source, entry, ctx.limits, budget);
-    *state.materialized = (*state.materialized).saturating_add(data.len() as u64);
+    let Materialized {
+        data,
+        fragments,
+        read_failed,
+        clipped,
+    } = materialize_metadata(ctx.source, entry, ctx.limits);
+    let budget_limited = clipped;
     let Some((kind, analysis)) = metadata_analysis_for_entry(ctx, state, entry, &data) else {
         return Ok(true);
     };
@@ -625,24 +856,22 @@ fn process_metadata_entry(
         .map(|fragment| fragment.offset)
         .or(entry.record_offset)
         .unwrap_or(0);
-    let size = entry.total_length().max(data.len() as u64);
-    // Annotation is decided by location, not content hash: when the normal pass
-    // already carved the same bytes, keep its row and add only metadata fields.
-    let attach_to = attachable
-        .then(|| {
-            ctx.existing
-                .iter()
-                .position(|row| row.offset == physical && row.size == size)
-        })
-        .flatten();
-    let duplicate = !state.known.insert(hash.clone());
+    let Placement {
+        size,
+        attach_to,
+        extends,
+    } = place_metadata_row(ctx.existing, entry, &data, physical, attachable);
+    let duplicate = already_recovered(state, entry, &hash);
     if attach_to.is_none() && duplicate {
         state.stats.duplicates = state.stats.duplicates.saturating_add(1);
         return Ok(true);
     }
-
-    let (validation, status, validity, reason, notes) =
+    let (validation, status, validity, reason, mut notes) =
         metadata_labels(entry, &detail, &analysis, read_failed, budget_limited);
+    let extension = extension_note(ctx.existing, extends);
+    if let Some(note) = &extension {
+        notes.push(note.clone());
+    }
     // Reserve the whole write before touching the filesystem: a single write
     // must never push the run past --max-output.
     if attach_to.is_none() && ctx.limits.max_output_bytes != u64::MAX {
@@ -658,38 +887,55 @@ fn process_metadata_entry(
         }
         *state.written = needed;
     }
+    // Count and name a clipped entry only once its row is sure to be written:
+    // an entry stopped by --max-output above is reported by that warning.
+    if entry.clipped_from.is_some() {
+        state.stats.clipped = state.stats.clipped.saturating_add(1);
+        state.stats.memory_limited |= ctx.cap == CapSource::Memory;
+        if let Some(warning) = clip_warning(ctx, entry, kind, physical, data.len()) {
+            push_named_warning(state, warning);
+        }
+    }
     let (row_seq, path) = metadata_seq_path(ctx, state, &data, attach_to, kind, physical)?;
+    let mut file = metadata_carved_file(
+        &MetadataRowSpec {
+            entry,
+            volume,
+            kind,
+            analysis: &analysis,
+            detail: &detail,
+            data_len: data.len() as u64,
+            hash,
+            fragments,
+            physical,
+            size,
+            row_seq,
+            path,
+            validation,
+            status,
+            validity,
+            reason,
+            notes,
+            contiguous_assumed: entry.contiguity_assumed() && attachable,
+        },
+        ctx,
+    );
+    if let (Some(note), Some(extra)) = (extension, file.metadata_notes.as_mut()) {
+        extra.push(note);
+    }
     state.files.push(MetadataResult {
         attach_to,
-        file: metadata_carved_file(
-            &MetadataRowSpec {
-                entry,
-                volume,
-                kind,
-                analysis: &analysis,
-                detail: &detail,
-                data_len: data.len() as u64,
-                hash,
-                fragments,
-                physical,
-                size,
-                row_seq,
-                path,
-                validation,
-                status,
-                validity,
-                reason,
-                notes,
-                contiguous_assumed: entry.contiguity_assumed() && attachable,
-            },
-            ctx,
-        ),
+        file,
+        extends,
     });
     if attach_to.is_some() {
         state.stats.attached = state.stats.attached.saturating_add(1);
     } else {
         *state.seq = (*state.seq).saturating_add(1);
         state.stats.added = state.stats.added.saturating_add(1);
+        if extends.is_some() {
+            state.stats.extended = state.stats.extended.saturating_add(1);
+        }
     }
     Ok(true)
 }
@@ -745,7 +991,7 @@ pub fn run_metadata_pass(
         initial_output_bytes,
         reads,
     } = spec;
-    let limits = metadata_limits(opts);
+    let (limits, cap) = metadata_limits(opts, source.cache_bytes());
     let deadline = if limits.time_budget.is_zero() {
         None
     } else {
@@ -756,7 +1002,6 @@ pub fn run_metadata_pass(
     let mut files = Vec::new();
     let mut seq = start_seq;
     let mut written = initial_output_bytes;
-    let mut materialized = 0u64;
     if opts.verified_only {
         warnings.push(Warning::new(
             "METADATA_VERIFIED_ONLY",
@@ -772,6 +1017,7 @@ pub fn run_metadata_pass(
         opts,
         out_dir,
         limits: &limits,
+        cap,
         vlimits: ValidationLimits::new(opts.max_validator_memory),
         deadline,
         reads,
@@ -782,8 +1028,8 @@ pub fn run_metadata_pass(
         files: &mut files,
         seq: &mut seq,
         written: &mut written,
-        materialized: &mut materialized,
         known,
+        clipped_known: HashSet::new(),
     };
     for volume in volumes {
         if metadata_deadline_reached(&ctx) {
@@ -810,21 +1056,6 @@ pub fn run_metadata_pass(
                     state.stats.candidates,
                     *state.written,
                     ctx.limits.max_output_bytes,
-                ));
-                return Ok(take_metadata_pass(&mut state));
-            }
-            let candidate_budget = ctx
-                .limits
-                .max_total_bytes
-                .saturating_sub(*state.materialized);
-            if candidate_budget == 0 {
-                state.stats.memory_limited = true;
-                state.warnings.push(Warning::new(
-                    "METADATA_MEMORY_LIMIT",
-                    format!(
-                        "deleted-metadata pass reached its {} total materialisation limit",
-                        human_size(ctx.limits.max_total_bytes)
-                    ),
                 ));
                 return Ok(take_metadata_pass(&mut state));
             }

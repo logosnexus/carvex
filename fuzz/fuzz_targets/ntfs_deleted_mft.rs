@@ -6,12 +6,10 @@ fuzz_target!(|data: &[u8]| {
     let limits = MetadataLimits {
         max_depth: 4,
         max_entries: 64,
-        max_bytes: 64 * 1024,
+        max_entry_bytes: 64 * 1024,
         max_name_bytes: 128,
         max_runlist_entries: 64,
         min_size: 32,
-        max_size: 64 * 1024,
-        max_data_bytes: 64 * 1024,
         max_work_bytes: 64 * 1024,
         max_mft_scan_bytes: 64 * 1024,
         ..DEFAULT_METADATA_LIMITS

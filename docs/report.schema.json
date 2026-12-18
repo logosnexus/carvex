@@ -315,7 +315,7 @@
       "required": ["method", "cut", "tail_start", "gap_clusters", "unique"],
       "additionalProperties": false,
       "properties": {
-        "method": { "const": "png_chunk_crc" },
+        "method": { "enum": ["png_chunk_crc", "sqlite_page_walk", "mp4_nal_walk"], "description": "What proved the stitch: PNG chunk CRCs (H-30), the SQLite page walk or the MP4 NAL walk (D-152)" },
         "cut": { "type": "integer", "minimum": 0 },
         "tail_start": { "type": "integer", "minimum": 0 },
         "gap_clusters": { "type": "integer", "minimum": 1 },
@@ -383,7 +383,7 @@
         "confidence": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Structural score of an accepted B-06 stitch" },
         "alternatives": { "type": "integer", "minimum": 0, "description": "Number of joins that deep-validated for one B-06 head (H-29)" },
         "join": { "$ref": "#/$defs/join_evidence" },
-        "join_alternatives": { "type": "array", "items": { "$ref": "#/$defs/join_alternative" }, "description": "H-30: every deep-validated (cut, gap) solution when a PNG CRC join is ambiguous" },
+        "join_alternatives": { "type": "array", "items": { "$ref": "#/$defs/join_alternative" }, "description": "H-30, D-152: every deep-validated (cut, gap) solution when a PNG, SQLite or MP4 join is ambiguous" },
         "sha256_original": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the bytes read before a revalidated repair changed the output (H-21); absent when output bytes are unchanged" },
         "original_name": { "type": "string", "description": "H-28/H-29: sanitized name recovered from deleted metadata; never used for output paths" },
         "mtime": { "type": "string", "description": "H-28/H-29: modified time recovered from deleted metadata" },

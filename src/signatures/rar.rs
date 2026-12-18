@@ -93,6 +93,44 @@ fn crc(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
 
+/// D-152: the marker bytes of a plain end-of-archive block, which B-06
+/// searches for to find where a split archive ends: RAR 4 `7B 00 40 07 00`
+/// after a CRC-16, RAR 5 `03 05 <header flags> 00` after a CRC-32. Blocks
+/// with a volume number, an archive CRC or other extras have other sizes and
+/// are not searched for.
+pub(crate) const END_NEEDLES: [&[u8]; 3] = [
+    &[B4_END, 0x00, 0x40, 0x07, 0x00],
+    &[0x03, 0x05, 0x00, 0x00],
+    &[0x03, 0x05, 0x04, 0x00],
+];
+
+/// D-152: how many header CRC bytes precede an end marker: two in RAR 4,
+/// four in RAR 5.
+pub(crate) fn end_lead(needle: &[u8]) -> usize {
+    if needle.first() == Some(&B4_END) {
+        2
+    } else {
+        4
+    }
+}
+
+/// D-152: whether `block`, header CRC included, is a plain end-of-archive
+/// block (seven bytes in RAR 4, eight in RAR 5) whose header CRC is right. A
+/// match is a 16 or 32 bit checksum on top of the marker, so random data
+/// almost never passes; the stitched archive is checked again by the
+/// analyzer.
+pub(crate) fn is_end_block(block: &[u8]) -> bool {
+    match block.len() {
+        7 => block
+            .get(2..)
+            .is_some_and(|rest| le16(block, 0) == Some((crc(rest) & 0xffff) as u16)),
+        8 => block
+            .get(4..)
+            .is_some_and(|rest| le32(block, 0) == Some(crc(rest))),
+        _ => false,
+    }
+}
+
 /// One archived file.
 #[derive(Debug, Clone)]
 struct Entry {
@@ -930,5 +968,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The end-of-archive block of RAR 4 and RAR 5, header CRC included.
+    fn end_block4() -> Vec<u8> {
+        let rest = [B4_END, 0x00, 0x40, 0x07, 0x00];
+        [&crc16(&rest)[..], &rest].concat()
+    }
+
+    fn end_block5() -> Vec<u8> {
+        let rest = [0x03, 0x05, 0x00, 0x00];
+        [&crc(&rest).to_le_bytes()[..], &rest].concat()
+    }
+
+    #[test]
+    fn d152_end_blocks_are_told_by_their_header_crc() {
+        assert!(is_end_block(&end_block4()));
+        assert!(is_end_block(&end_block5()));
+        // The search needles are the bytes after the CRC; `end_lead` is the CRC.
+        assert!(end_block4().ends_with(END_NEEDLES[0]));
+        assert!(end_block5().ends_with(END_NEEDLES[1]));
+        assert_eq!(end_lead(END_NEEDLES[0]), 2);
+        assert_eq!(end_lead(END_NEEDLES[1]), 4);
+        assert_eq!(end_lead(END_NEEDLES[2]), 4);
+        for block in [end_block4(), end_block5()] {
+            for i in 0..block.len() {
+                let mut wrong = block.clone();
+                wrong[i] ^= 0x01;
+                assert!(!is_end_block(&wrong), "byte {i} of {block:02x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn d152_end_block_lengths_are_exact() {
+        assert!(!is_end_block(&[]));
+        assert!(!is_end_block(&end_block4()[..6]));
+        assert!(!is_end_block(&end_block5()[..7]));
+        let mut longer = end_block4();
+        longer.push(0);
+        assert!(!is_end_block(&longer));
+        assert!(!is_end_block(&[0u8; 7]));
+        assert!(!is_end_block(&[0u8; 8]));
     }
 }

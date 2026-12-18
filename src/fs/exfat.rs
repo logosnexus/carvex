@@ -727,7 +727,10 @@ impl Walker<'_, '_> {
 
     fn overwritten_clusters(&self, set: &FileSet) -> Option<u64> {
         let bitmap = self.bitmap.as_deref()?;
-        let needed = set.data_len.div_ceil(self.geom.cluster_size);
+        let needed = set
+            .data_len
+            .min(self.limits.max_entry_bytes)
+            .div_ceil(self.geom.cluster_size);
         let mut used = 0u64;
         for index in 0..needed.min(self.geom.cluster_count) {
             if bitmap_used(bitmap, set.first_cluster.saturating_add(index)) == Some(true) {
@@ -741,8 +744,6 @@ impl Walker<'_, '_> {
         let limits = self.limits;
         let size = set.data_len;
         if size < limits.min_size
-            || size > limits.max_size
-            || size > limits.max_bytes
             || set.valid_len == 0
             || set.valid_len > size
             || !self.geom.valid_cluster(set.first_cluster)
@@ -793,13 +794,11 @@ impl Walker<'_, '_> {
                 entry.notes.push("allocation_state_unknown".to_string());
             }
         }
-        let readable = volume_end
-            .saturating_sub(start)
-            .min(size)
-            .min(limits.max_bytes);
-        if readable < size {
-            entry.notes.push("truncated_by_volume".to_string());
-        }
+        let readable = entry.clip_readable(
+            size,
+            volume_end.saturating_sub(start),
+            limits.max_entry_bytes,
+        );
         let initialized = set.valid_len.min(readable);
         if initialized > 0 {
             entry.pieces.push(MetadataPiece {

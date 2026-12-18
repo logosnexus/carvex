@@ -2079,3 +2079,456 @@ fn d143_metadata_result_does_not_follow_a_planted_symlink() {
     );
     assert!(rerun.files.iter().any(|f| sha256(f) == sha256(&payload)));
 }
+
+// ---------------------------------------------------------------------------
+// D-151: the per-entry cap follows --max-size, an oversized entry keeps its
+// prefix, and every limit that cut a file names that file.
+// ---------------------------------------------------------------------------
+
+/// A valid PNG made `extra` bytes longer than [`png_1x1`] by trailing `tEXt`
+/// chunks of about 1 KiB. The image data comes first and every chunk is small,
+/// so a prefix cut anywhere past the first bytes is a truncated PNG whose
+/// valid part reaches nearly to the cut.
+fn png_with_text(extra: usize) -> Vec<u8> {
+    let base = png_1x1();
+    let iend = base.len() - 12;
+    let mut out = base[..iend].to_vec();
+    for _ in 0..extra.div_ceil(1000) {
+        let mut text = b"Comment\0".to_vec();
+        text.extend(std::iter::repeat_n(b'P', 992));
+        out.extend_from_slice(&common::chunk(b"tEXt", &text));
+    }
+    out.extend_from_slice(&base[iend..]);
+    out
+}
+
+/// A synthetic NTFS volume with one deleted, contiguous, non-resident file.
+fn ntfs_with_deleted_file(name: &str, payload: &[u8], lcn: u64) -> Vec<u8> {
+    ntfs_with_deleted_files(&[(name, payload, lcn)])
+}
+
+/// The same with several deleted files, in MFT records 8, 9, ... Each `lcn`
+/// must fit the one-byte run offset of the `runlist` helper.
+fn ntfs_with_deleted_files(files: &[(&str, &[u8], u64)]) -> Vec<u8> {
+    let mut image = synthetic_ntfs_image();
+    for (record, (name, payload, lcn)) in files.iter().enumerate() {
+        let start = usize::try_from(*lcn).unwrap() * CLUSTER;
+        image[start..start + payload.len()].copy_from_slice(payload);
+        let clusters = u64::try_from(payload.len().div_ceil(CLUSTER)).unwrap();
+        insert_mft_record(
+            &mut image,
+            8 + record,
+            &[
+                resident_attr(0x10, &standard_info()),
+                resident_attr(0x30, &file_name_value(name)),
+                nonresident_attr(
+                    0x80,
+                    &runlist(clusters, *lcn as i8),
+                    payload.len() as u64,
+                    0,
+                ),
+            ],
+            false,
+        );
+    }
+    image
+}
+
+#[test]
+fn d151_ntfs_entry_above_max_size_keeps_a_prefix_and_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = png_with_text(60 * 1024);
+    let image = ntfs_with_deleted_file("big-holiday.png", &payload, 100);
+    let cap = 16 * 1024usize;
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = cap as u64;
+        opts.max_truncated_size = u64::MAX;
+    });
+    let prefix = &payload[..cap];
+    let row = results
+        .iter()
+        .find(|r| r.file.sha256 == sha256(prefix))
+        .unwrap_or_else(|| panic!("no prefix row: {results:#?} {warnings:#?}"))
+        .file
+        .clone();
+    assert_eq!(row.carved_size, cap as u64);
+    assert_eq!(row.size, payload.len() as u64, "size is the declared size");
+    assert_eq!(row.original_name.as_deref(), Some("big-holiday.png"));
+    assert_eq!(row.validity, lazare::signatures::Validity::Partial);
+    assert!(row
+        .metadata_notes
+        .as_ref()
+        .is_some_and(|notes| notes.iter().any(|n| n == "truncated_by_limits")));
+    assert_eq!(fs::read(dir.path().join(&row.path)).unwrap(), prefix);
+    // The old behaviour dropped the entry into the anonymous counters.
+    assert_eq!((stats.clipped, stats.unsupported), (1, 0), "{stats:?}");
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "METADATA_TRUNCATED_BY_LIMITS")
+        .unwrap_or_else(|| panic!("no named warning: {warnings:#?}"));
+    assert!(warning.message.contains("big-holiday.png"), "{warning:?}");
+    assert!(warning.message.contains("--max-size"), "{warning:?}");
+    assert_eq!(warning.file_type, Some(FileType::Png));
+    assert_eq!(warning.offset, Some(100 * CLUSTER as u64));
+    assert_eq!(warning.size, Some(payload.len() as u64));
+    assert!(
+        warning.incomplete(),
+        "a clipped file leaves evidence unread"
+    );
+}
+
+#[test]
+fn d151_ntfs_entry_that_fits_the_cap_is_not_clipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = png_with_text(20 * 1024);
+    let image = ntfs_with_deleted_file("fits.png", &payload, 100);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = 20 * 1024 + 4096;
+    });
+    let row = &results
+        .iter()
+        .find(|r| r.file.sha256 == sha256(&payload))
+        .unwrap_or_else(|| panic!("no row: {warnings:#?}"))
+        .file;
+    assert_eq!(row.carved_size, payload.len() as u64);
+    assert!(row
+        .metadata_notes
+        .as_ref()
+        .is_some_and(|notes| !notes.iter().any(|n| n == "truncated_by_limits")));
+    assert_eq!(stats.unsupported, 0);
+    assert!(warnings
+        .iter()
+        .all(|w| w.code != "METADATA_TRUNCATED_BY_LIMITS" && w.code != "METADATA_MEMORY_LIMIT"));
+}
+
+#[test]
+fn d151_memory_budget_clips_an_entry_and_names_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = png_with_text(200 * 1024);
+    let image = ntfs_with_deleted_file("memory.png", &payload, 100);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = 1024 * 1024;
+        opts.max_truncated_size = u64::MAX;
+        opts.max_memory = 128 * 1024;
+    });
+    let row = &results
+        .iter()
+        .find(|r| r.file.carved_size > 0 && r.file.original_name.as_deref() == Some("memory.png"))
+        .unwrap_or_else(|| panic!("no clipped row: {warnings:#?}"))
+        .file;
+    assert!(row.carved_size <= 128 * 1024, "{}", row.carved_size);
+    assert!(stats.memory_limited);
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "METADATA_MEMORY_LIMIT")
+        .unwrap_or_else(|| panic!("no memory warning: {warnings:#?}"));
+    assert!(warning.message.contains("memory.png"), "{warning:?}");
+    assert!(warning.message.contains("--max-memory"), "{warning:?}");
+}
+
+#[test]
+fn d151_fat_entry_above_max_size_keeps_a_prefix_and_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = png_with_text(60 * 1024);
+    let image = fat_image(&payload, Some("holiday-photo.png"), true, false);
+    let cap = 16 * 1024usize;
+    let (results, _, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = cap as u64;
+        opts.max_truncated_size = u64::MAX;
+    });
+    let row = &results
+        .iter()
+        .find(|r| r.file.sha256 == sha256(&payload[..cap]))
+        .unwrap_or_else(|| panic!("no prefix row: {results:#?} {warnings:#?}"))
+        .file;
+    assert_eq!(row.size, payload.len() as u64);
+    assert_eq!(row.carved_size, cap as u64);
+    assert_eq!(row.validity, lazare::signatures::Validity::Partial);
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "METADATA_TRUNCATED_BY_LIMITS")
+        .unwrap_or_else(|| panic!("no named warning: {warnings:#?}"));
+    assert!(warning.message.contains("holiday-photo.png"), "{warning:?}");
+}
+
+/// With the default limits `--max-size` (64 MiB) is four times
+/// `--max-truncated-size` (16 MiB), so the readable front of a clipped video
+/// or archive is longer than the truncated-file limit. It is still kept: that
+/// limit is for files truncated in the image, not for a prefix the per-entry
+/// cap chose (D-151). Same 4:1 ratio, scaled down.
+#[test]
+fn d151_clipped_entry_is_kept_at_the_default_limit_ratio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/d142_h264.mp4");
+    let payload = fs::read(path).unwrap();
+    let image = ntfs_with_deleted_file("holiday.mp4", &payload, 100);
+    let cap = 8 * 1024usize;
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = cap as u64;
+        opts.max_truncated_size = cap as u64 / 4;
+    });
+    let row = &results
+        .iter()
+        .find(|r| r.file.original_name.as_deref() == Some("holiday.mp4"))
+        .unwrap_or_else(|| panic!("clipped video dropped: {warnings:#?}"))
+        .file;
+    assert_eq!(row.carved_size, cap as u64);
+    assert_eq!(row.size, payload.len() as u64, "size is the declared size");
+    assert_eq!(row.sha256, sha256(&payload[..cap]));
+    assert_eq!(row.validity, lazare::signatures::Validity::Partial);
+    assert_eq!(stats.clipped, 1, "{stats:?}");
+    assert!(
+        warnings.iter().all(|w| w.code != "TRUNCATED_TOO_LARGE"),
+        "{warnings:#?}"
+    );
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "METADATA_TRUNCATED_BY_LIMITS")
+        .unwrap_or_else(|| panic!("no named warning: {warnings:#?}"));
+    assert!(warning.message.contains("holiday.mp4"), "{warning:?}");
+}
+
+/// A clipped entry that `--max-output` then stops is reported by the output
+/// warning only: it is neither counted as clipped nor named as one, since no
+/// row of it was written.
+#[test]
+fn d151_entry_stopped_by_max_output_is_not_counted_as_clipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = png_with_text(60 * 1024);
+    let second = png_with_text(70 * 1024);
+    let image = ntfs_with_deleted_files(&[
+        ("first-holiday.png", &first, 40),
+        ("second-holiday.png", &second, 90),
+    ]);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_size = 16 * 1024;
+        // Room for the first 16 KiB prefix, not for the second.
+        opts.max_output = 20 * 1024;
+    });
+    let names: Vec<_> = results
+        .iter()
+        .filter_map(|r| r.file.original_name.as_deref())
+        .collect();
+    assert_eq!(names, ["first-holiday.png"], "{warnings:#?}");
+    assert!(stats.output_limited, "{stats:?}");
+    assert_eq!(stats.clipped, 1, "{stats:?}");
+    let named: Vec<_> = warnings
+        .iter()
+        .filter(|w| w.code == "METADATA_TRUNCATED_BY_LIMITS")
+        .collect();
+    assert_eq!(named.len(), 1, "{warnings:#?}");
+    assert!(named[0].message.contains("first-holiday.png"));
+}
+
+/// A deleted file that is itself truncated (its declared size ends before the
+/// file does) is not clipped, so `--max-truncated-size` still applies, and the
+/// warning names it without blaming `--max-size`.
+#[test]
+fn d151_too_large_truncated_warning_names_the_deleted_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = png_with_text(60 * 1024);
+    let payload = &whole[..32 * 1024];
+    let image = ntfs_with_deleted_file("named.png", payload, 100);
+    let (results, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        // The valid part of a truncated PNG ends after its image data, a few
+        // dozen bytes in; 16 makes even that "too large".
+        opts.max_truncated_size = 16;
+    });
+    assert!(results.iter().all(|r| r.file.original_name.is_none()));
+    // The same pass with the row kept: the file is dropped for its size, not
+    // for failing to parse, so the two runs agree on `parse_failed`.
+    let (kept, kept_stats, _) = direct_metadata_pass(&image, dir.path(), |_| {});
+    assert!(
+        kept.iter()
+            .any(|r| r.file.original_name.as_deref() == Some("named.png")),
+        "control run must keep the truncated file"
+    );
+    assert_eq!(stats.parse_failed, kept_stats.parse_failed, "{stats:?}");
+    assert_eq!(stats.clipped, 0, "{stats:?}");
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "TRUNCATED_TOO_LARGE")
+        .unwrap_or_else(|| panic!("no TRUNCATED_TOO_LARGE: {warnings:#?}"));
+    assert!(warning.message.contains("named.png"), "{warning:?}");
+    assert!(
+        warning.message.contains("--max-truncated-size"),
+        "{warning:?}"
+    );
+    assert!(!warning.message.contains("--max-size"), "{warning:?}");
+}
+
+/// A PNG split at a cluster boundary whose second half sits *before* the first:
+/// the normal scan carves only the first cluster, the metadata pass rebuilds
+/// the whole file, so the metadata row extends the carved prefix.
+#[test]
+fn d151_metadata_row_that_extends_a_carved_prefix_is_cross_referenced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image();
+    let payload = png_with_cluster_split(CLUSTER);
+    let first = 100 * CLUSTER;
+    let second = 99 * CLUSTER;
+    image[first..first + CLUSTER].copy_from_slice(&payload[..CLUSTER]);
+    image[second..second + (payload.len() - CLUSTER)].copy_from_slice(&payload[CLUSTER..]);
+    insert_mft_record(
+        &mut image,
+        9,
+        &[
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value("split.png")),
+            nonresident_attr(
+                0x80,
+                &[runlist(1, 100), runlist(1, -1)].concat(),
+                payload.len() as u64,
+                0,
+            ),
+        ],
+        false,
+    );
+    let scan = scan_with(&image, dir.path(), true, &["--types", "png"]);
+    let rows = scan.report["files"].as_array().unwrap();
+    let whole = rows
+        .iter()
+        .find(|row| row["sha256"] == sha256(&payload).as_str())
+        .unwrap_or_else(|| panic!("no whole row: {}", scan.report));
+    assert_eq!(whole["source"], "metadata");
+    let carved = rows
+        .iter()
+        .find(|row| row["source"] == "carve" && row["offset"] == whole["offset"])
+        .unwrap_or_else(|| panic!("no carved prefix row: {}", scan.report));
+    assert_ne!(carved["sha256"], whole["sha256"]);
+    let notes = |row: &Value| -> Vec<String> {
+        row["metadata_notes"]
+            .as_array()
+            .map(|notes| {
+                notes
+                    .iter()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let carved_seq = carved["seq"].as_u64().unwrap();
+    let whole_seq = whole["seq"].as_u64().unwrap();
+    assert!(
+        notes(whole).contains(&format!("extends_seq_{carved_seq}")),
+        "{whole}"
+    );
+    assert!(
+        notes(carved).contains(&format!("extended_by_seq_{whole_seq}")),
+        "{carved}"
+    );
+    // The normal scan's row and file are untouched.
+    assert_eq!(carved["path"].as_str().map(str::is_empty), Some(false));
+}
+
+/// A synthetic NTFS volume with the first cluster of a split JPEG in the last
+/// whole cluster: the carve is cut by the end of its free extent.
+fn ntfs_with_jpeg_head_at_extent_end() -> (Vec<u8>, usize) {
+    let mut image = synthetic_ntfs_image();
+    let jpeg = common::jpeg_with_cluster_split(CLUSTER);
+    // The boot sector counts 16383 sectors, so cluster 2046 is the last one.
+    let at = 2046 * CLUSTER;
+    image[at..at + CLUSTER].copy_from_slice(&jpeg[..CLUSTER]);
+    (image, at)
+}
+
+fn hint_warning(report: &Value) -> Option<&Value> {
+    report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["code"] == "PARTIAL_AT_EXTENT_END")
+}
+
+#[test]
+fn d151_partial_carve_at_extent_end_suggests_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let (image, at) = ntfs_with_jpeg_head_at_extent_end();
+    let scan = scan_with(&image, dir.path(), false, &["--types", "jpeg"]);
+    let carved = scan.report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["offset"] == at as u64 && row["validity"] == "partial");
+    assert!(carved, "no partial JPEG at the extent end: {}", scan.report);
+    let hint = hint_warning(&scan.report)
+        .unwrap_or_else(|| panic!("no PARTIAL_AT_EXTENT_END: {}", scan.report["warnings"]));
+    assert!(hint["message"].as_str().unwrap().contains("--metadata"));
+    assert_eq!(hint["type"], "jpeg");
+    assert_eq!(hint["offset"], at as u64);
+    // Informational: it must not turn a clean run into exit 3.
+    assert_eq!(scan.exit, 0, "{}", scan.report["warnings"]);
+}
+
+#[test]
+fn d151_extent_end_hint_is_absent_when_metadata_ran_or_the_file_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (image, _) = ntfs_with_jpeg_head_at_extent_end();
+    let with_metadata = scan_with(&image, dir.path(), true, &["--types", "jpeg"]);
+    assert!(hint_warning(&with_metadata.report).is_none());
+
+    let other = tempfile::tempdir().unwrap();
+    let mut whole = synthetic_ntfs_image();
+    let at = 2046 * CLUSTER;
+    whole[at..at + JPEG_1X1.len()].copy_from_slice(JPEG_1X1);
+    let scan = scan_with(&whole, other.path(), false, &["--types", "jpeg"]);
+    assert!(hint_warning(&scan.report).is_none(), "{}", scan.report);
+}
+
+/// The per-file names survive the CLI's report assembly: the scan's own
+/// warnings are collapsed by `(code, type)`, the metadata pass's are appended
+/// afterwards, so two clipped PNGs stay two named warnings (D-151).
+#[test]
+fn d151_cli_names_every_clipped_file_and_exits_three() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = png_with_text(60 * 1024);
+    let second = png_with_text(70 * 1024);
+    let image = ntfs_with_deleted_files(&[
+        ("first-holiday.png", &first, 40),
+        ("second-holiday.png", &second, 90),
+    ]);
+    let scan = scan_with(
+        &image,
+        dir.path(),
+        true,
+        &["--max-size", "16K", "--max-truncated-size", "1G"],
+    );
+    let clipped: Vec<&Value> = scan.report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "METADATA_TRUNCATED_BY_LIMITS")
+        .collect();
+    assert_eq!(clipped.len(), 2, "{:#?}", scan.report["warnings"]);
+    let expected = ["first-holiday.png", "second-holiday.png"];
+    for (warning, name) in clipped.iter().zip(expected) {
+        let message = warning["message"].as_str().unwrap();
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains("--max-size"), "{message}");
+        assert!(warning.get("count").is_none_or(Value::is_null), "{warning}");
+    }
+    assert_eq!(scan.exit, 3, "a clipped file is an incomplete result");
+    // Both files start with the same 16 KiB. Each is still its own file: the
+    // second must not be dropped as a duplicate of the first one's prefix.
+    let names: Vec<&str> = scan.report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["original_name"].as_str())
+        .collect();
+    assert!(names.contains(&"first-holiday.png"), "{names:?}");
+    assert!(names.contains(&"second-holiday.png"), "{names:?}");
+    let summary = scan.report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["code"] == "METADATA")
+        .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .contains("2 file(s) clipped"),
+        "{summary}"
+    );
+}

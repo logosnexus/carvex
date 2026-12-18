@@ -729,16 +729,19 @@ fn write_outputs(ctx: WriteCtx<'_>, stats: &mut ScanStats) -> Result<WriteOutcom
 
 /// H-38: write the carved files, fold their warnings into the scan, refresh the
 /// output stats and write the optional manifest. Keeping this out of `run_scan`
-/// preserves the function-length lint without changing warning order.
+/// preserves the function-length lint without changing warning order. The
+/// `--metadata` hint (D-151) is decided here, before anything is written,
+/// because only here are the kept rows and the volumes both in hand.
 pub(super) fn publish_scan_outputs(
     ctx: WriteCtx<'_>,
     stats: &mut ScanStats,
     warnings: &mut Vec<Warning>,
 ) -> Result<Vec<CarvedFile>> {
+    let WriteCtx(_, out_dir, kept, volumes, _, opts, _, _, _) = ctx;
+    warnings.extend(extent_end_hint(kept, opts, volumes));
     let outcome = write_outputs(ctx, stats)?;
     warnings.extend(outcome.warnings);
     update_output_stats(stats, &outcome.files);
-    let WriteCtx(_, out_dir, _, _, _, opts, _, _, _) = ctx;
     if let Some(error) = outcome.error {
         // H-57: exit 3 with the partial index rather than losing the report.
         warnings.push(Warning::new("OUTPUT_WRITE_FAILED", format!("{error:#}")));

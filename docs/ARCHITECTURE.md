@@ -54,7 +54,7 @@ according to the degree of completeness of the evidence.
 | `src/scan/{options,budget,model}.rs` | `ScanOptions` and the default limits; the time, work and memory budgets; the report data model (`ScanReport`, `CarvedFile`, `Warning`, `ToolInfo`). |
 | `src/scan/{plan,candidates}.rs` | Input validation, extent plan, lazy task list and worker pool; the parallel header search and `--save-session`/`--resume`. |
 | `src/scan/{carve,repair}.rs` | Carving one candidate (buffer growth, analysis, validation); `--repair` and the validation detail. |
-| `src/scan/fragments/` | B-06 fragment recovery: `src/scan/fragments.rs` orchestration and fuzz entry points, `gap.rs` footers and gap evidence, `joins.rs` join candidates and the PNG CRC oracle, `head.rs` head validation and `try_fragment_join`. |
+| `src/scan/fragments/` | B-06 fragment recovery: `src/scan/fragments.rs` orchestration and fuzz entry points, `gap.rs` footers and gap evidence, `joins.rs` join candidates and the PNG CRC oracle, `head.rs` head validation and `try_fragment_join`, `kinds.rs` what B-06 knows about each file type (D-152): how its end is found and what a stitch has to show. |
 | `src/scan/{filter,output,metadata,summary}.rs` | Post-filter (suppression, warnings); file writing, `--sync`, output limit and manifest; the deleted-metadata pass; console summary through `crate::ui`. Unit tests of the scan module are in `src/scan/tests/`. |
 | `src/scan/interrupt.rs` | Cooperative Ctrl-C state for one scan: the first interrupt stops after the current work and writes a partial report. |
 | `src/scan/png_chain.rs` | `--max-fragments` (D-131): chained PNG chunk-CRC assembly of three to eight pieces, called from B-06's `recover_fragments`. |

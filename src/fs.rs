@@ -77,6 +77,11 @@ pub struct DeletedEntry {
     /// True when allocation metadata could not be read, so the overwrite state
     /// is unknown rather than "not overwritten" (H-43).
     pub allocation_unknown: bool,
+    /// Size the filesystem declares for the file when `max_entry_bytes` kept
+    /// only a prefix of it (D-151). `None` when the pieces cover the whole file.
+    pub clipped_from: Option<u64>,
+    /// NTFS `$MFT` record number, when the source has one (D-151).
+    pub record_number: Option<u64>,
 }
 
 impl DeletedEntry {
@@ -93,6 +98,8 @@ impl DeletedEntry {
             record_offset: None,
             unsupported: false,
             allocation_unknown: false,
+            clipped_from: None,
+            record_number: None,
         }
     }
 
@@ -129,6 +136,28 @@ impl DeletedEntry {
             .fold(0u64, |acc, p| acc.saturating_add(p.length))
     }
 
+    /// Decide how many of a `size`-byte file's leading bytes can be read, and
+    /// record why when that is fewer than `size` (D-151).
+    ///
+    /// `in_volume` is the room between the file's first byte and the end of the
+    /// volume; `cap` is [`MetadataLimits::max_entry_bytes`]. The volume edge is
+    /// reported as `truncated_by_volume` and takes precedence, because no limit
+    /// could have recovered those bytes; otherwise the cap clipped the file:
+    /// `truncated_by_limits` plus the declared size in `clipped_from`.
+    pub(crate) fn clip_readable(&mut self, size: u64, in_volume: u64, cap: u64) -> u64 {
+        let kept = size.min(cap);
+        let readable = in_volume.min(kept);
+        if readable < size {
+            if in_volume < kept {
+                self.notes.push("truncated_by_volume".to_string());
+            } else {
+                self.notes.push("truncated_by_limits".to_string());
+                self.clipped_from = Some(size);
+            }
+        }
+        readable
+    }
+
     /// True if any piece is not directly readable from the image.
     #[must_use]
     pub fn has_nonphysical_pieces(&self) -> bool {
@@ -145,28 +174,23 @@ pub struct MetadataLimits {
     pub max_depth: usize,
     /// Maximum number of deleted entries to emit.
     pub max_entries: usize,
-    /// Maximum bytes to materialise for one entry.
-    pub max_bytes: u64,
+    /// Most bytes read for one deleted entry (D-151). A file the filesystem
+    /// declares larger keeps this many leading bytes, is labelled
+    /// `truncated_by_limits` and is named in a warning; `--max-truncated-size`
+    /// does not drop it (D-151).
+    pub max_entry_bytes: u64,
     /// Maximum sanitized name length.
     pub max_name_bytes: usize,
     /// Maximum number of NTFS runlist entries to parse.
     pub max_runlist_entries: usize,
     /// Minimum plausible file size.
     pub min_size: u64,
-    /// Maximum plausible file size.
-    pub max_size: u64,
-    /// Maximum bytes to read for one data attribute.
-    pub max_data_bytes: u64,
     /// Maximum working bytes for volume metadata.
     pub max_work_bytes: u64,
     /// Maximum `$MFT` byte range to scan.
     pub max_mft_scan_bytes: u64,
     /// Maximum number of deleted candidates examined by one pass.
     pub max_candidates: u64,
-    /// Maximum bytes materialised across the whole metadata pass.
-    pub max_total_bytes: u64,
-    /// Effective `--max-memory` cap for one materialised candidate.
-    pub max_memory: u64,
     /// Effective `--max-output` cap (`u64::MAX` means unlimited).
     pub max_output_bytes: u64,
     /// Overall metadata wall-clock budget; zero means unlimited.
@@ -177,17 +201,13 @@ pub struct MetadataLimits {
 pub const DEFAULT_METADATA_LIMITS: MetadataLimits = MetadataLimits {
     max_depth: 8,
     max_entries: 4096,
-    max_bytes: 512 * 1024 * 1024,
+    max_entry_bytes: 64 * 1024 * 1024,
     max_name_bytes: 512,
     max_runlist_entries: 4096,
     min_size: 32,
-    max_size: 512 * 1024 * 1024,
-    max_data_bytes: 64 * 1024 * 1024,
     max_work_bytes: 64 * 1024 * 1024,
     max_mft_scan_bytes: 256 * 1024 * 1024,
     max_candidates: 4096,
-    max_total_bytes: 512 * 1024 * 1024,
-    max_memory: 512 * 1024 * 1024,
     max_output_bytes: u64::MAX,
     time_budget: Duration::ZERO,
 };

@@ -368,6 +368,20 @@ pub fn fat32_interleaved(a: &[u8], b: &[u8], cluster: usize) -> Vec<u8> {
     image
 }
 
+/// A FAT32 volume with `pieces` written into its free clusters. Each piece is
+/// `(cluster index counted from the first free cluster, bytes)`; everything
+/// else stays zero, so the space between two pieces is filler (D-152).
+pub fn fat32_with_pieces(total_sectors: u32, spc: u8, pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = fat32_volume_sectors_spc(total_sectors, spc);
+    let first = fat32_first_free_offset_spc(total_sectors, spc);
+    let cluster = usize::from(spc) * 512;
+    for (index, bytes) in pieces {
+        let at = first + index * cluster;
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    image
+}
+
 /// MBR image with a 1 MiB leading gap and two FAT32 partitions: a larger one
 /// (type 0x0C) at LBA 2048 and a smaller one right after it.  Each volume
 /// carries one payload planted in its free space (A-07 fixtures).

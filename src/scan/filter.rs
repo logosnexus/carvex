@@ -105,6 +105,46 @@ fn collect_outcomes(
     (candidates, work_limited, low_scored)
 }
 
+/// D-151: a partial carve whose bytes run to the last byte of its free extent
+/// is how a fragmented or oversized deleted file ends. The deleted directory
+/// entry, when it survives, lists the clusters that continue it, so say that
+/// `--metadata` can follow them. Informational: it never changes the exit
+/// status. Only carves the analyzer consumed to the extent end count, so a
+/// file that stopped earlier for another reason is not blamed on its extent.
+pub(super) fn extent_end_hint(
+    kept: &[CarvedData],
+    opts: &ScanOptions,
+    volumes: &[FsInfo],
+) -> Option<Warning> {
+    if opts.metadata || volumes.is_empty() || opts.mode == ScanMode::Raw {
+        return None;
+    }
+    let mut cut = kept.iter().filter(|data| match data.payload {
+        PayloadSpec::Range { offset, len } => {
+            let end = offset
+                .saturating_add(len)
+                .saturating_add(data.tail_trimmed_bytes);
+            !data.analysis.complete && end >= data.candidate.extent_end
+        }
+        PayloadSpec::Join { .. } => false,
+    });
+    let first = cut.next()?;
+    let mut warning = Warning::for_candidate(
+        "PARTIAL_AT_EXTENT_END",
+        "partial file(s) run to the end of their free extent, which is how a fragmented or \
+         oversized deleted file ends; if the file system still lists them, re-run with \
+         --metadata to follow their run lists",
+        first.candidate.kind,
+        first.candidate.offset,
+        first.output_len,
+    );
+    let total = 1 + cut.count() as u64;
+    if total > 1 {
+        warning.count = Some(total);
+    }
+    Some(warning)
+}
+
 fn suppressed_flags(
     candidates: &[CarvedData],
     stats: &mut ScanStats,
@@ -232,6 +272,25 @@ fn low_score_warning(low: &[LowScored], min_score: u8) -> Warning {
     )
 }
 
+/// `--verified-only`: keep the rows labelled `verified` and count the rest.
+/// B-06 runs it again on its stitches (D-152): an MP4 stitch is `structural`
+/// and a stitch with a rival is `suspect`.
+pub(super) fn retain_verified(
+    candidates: &mut Vec<CarvedData>,
+    stats: &mut ScanStats,
+    verbose: bool,
+) {
+    let before = candidates.len();
+    candidates.retain(|data| data.validity == Validity::Verified);
+    let skipped = before - candidates.len();
+    stats.skipped_verified_only += skipped;
+    if verbose && skipped > 0 {
+        crate::ui::negative(format_args!(
+            "{skipped} candidate(s) skipped (--verified-only)"
+        ));
+    }
+}
+
 pub(super) fn postfilter(
     outcomes: Vec<CarveOutcome>,
     opts: &ScanOptions,
@@ -254,15 +313,7 @@ pub(super) fn postfilter(
         candidates = dedupe_candidates(candidates, stats, opts);
     }
     if opts.verified_only {
-        let before = candidates.len();
-        candidates.retain(|data| data.validity == Validity::Verified);
-        stats.skipped_verified_only += before - candidates.len();
-        if opts.verbose && before > candidates.len() {
-            crate::ui::negative(format_args!(
-                "{} candidate(s) skipped (--verified-only)",
-                before - candidates.len()
-            ));
-        }
+        retain_verified(&mut candidates, stats, opts.verbose);
     }
     if let Some(first) = work_limited.first() {
         warnings.push(work_limit_warning(first, work_limited.len()));

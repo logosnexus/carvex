@@ -80,6 +80,9 @@ pub(in crate::scan) struct CandidateJoinsCtx<'a> {
     pub(in crate::scan) frag_deadline: Instant,
     /// H-39: one gap-flag pass per volume extent, shared by every head in it.
     pub(in crate::scan) gap_flags: &'a RefCell<GapFlagCache>,
+    /// D-152: the length of the file as its head declares it, for the types
+    /// that do (SQLite, MP4 with its index first).
+    pub(in crate::scan) declared: Option<u64>,
 }
 
 /// Compute a CRC-32 over `ctype` and a byte range split across two sources.
@@ -446,6 +449,99 @@ fn tail_gap_joins(
     }
 }
 
+/// D-152: the joins of one cut for a head that declares the length of its file.
+/// The tail has to be the rest of that file, so it ends where the file would
+/// end plus the gap; nothing is searched for. The gap clusters must all be
+/// filler or another file's header, which keeps the candidates few.
+fn declared_cut_joins(
+    g: &GapJoinCtx<'_, '_>,
+    cut: u64,
+    file_end: u64,
+    max_gap: u64,
+    pool: &mut BinaryHeap<RankedJoin>,
+    limit: usize,
+) {
+    let ctx = g.ctx;
+    let cluster = ctx.fs.cluster_size;
+    // The same two rules as for footer joins: file data on both sides of the
+    // gap, so a cut right behind filler or a tail that starts with filler is
+    // not a split.
+    let previous = cut.saturating_sub(cluster);
+    let head_has_room = previous >= ctx.cand.offset.saturating_add(cluster);
+    if head_has_room && g.flags.filler(previous) {
+        return;
+    }
+    for gap in 1..=max_gap {
+        let Some(gap_bytes) = gap.checked_mul(cluster) else {
+            break;
+        };
+        let Some(tail_start) = cut.checked_add(gap_bytes) else {
+            break;
+        };
+        // A cluster that is neither filler nor a header ends every longer gap
+        // as well.
+        if gap_cluster_matches(g.flags, cut, tail_start) < gap {
+            break;
+        }
+        let footer_end = file_end.saturating_add(gap_bytes);
+        let tail_spans_cluster = footer_end.saturating_sub(tail_start) >= cluster;
+        if tail_spans_cluster && g.flags.filler(tail_start) {
+            continue;
+        }
+        let plausible = g
+            .flags
+            .tail_plausible(tail_start)
+            .unwrap_or_else(|| tail_window_plausible(ctx.source, tail_start));
+        if !plausible {
+            continue;
+        }
+        offer_join(
+            pool,
+            limit,
+            FragmentJoin {
+                cut,
+                tail_start,
+                footer_end,
+                gap_clusters: gap,
+                gap_matches: gap,
+                png_oracle: false,
+            },
+        );
+    }
+}
+
+/// D-152: every cut of a head that declares `length` bytes for its file, with
+/// every gap that fits behind the file inside the head's extent.
+fn declared_gap_joins(
+    g: &GapJoinCtx<'_, '_>,
+    length: u64,
+    pool: &mut BinaryHeap<RankedJoin>,
+    limit: usize,
+) {
+    let ctx = g.ctx;
+    let cluster = ctx.fs.cluster_size;
+    if cluster == 0 {
+        return;
+    }
+    let head = ctx.cand.offset;
+    let file_end = head.saturating_add(length);
+    // The tail ends `gap` clusters behind where the whole file would end and
+    // has to stay in the head's extent, which bounds the gap.
+    let room = ctx.cand.extent_end.saturating_sub(file_end) / cluster;
+    let max_gap = ctx.opts.max_gap.min(room);
+    let mut cut = head.saturating_add(cluster);
+    let mut checked = 0u64;
+    while max_gap > 0 && cut < file_end {
+        checked = checked.wrapping_add(1);
+        if checked.is_multiple_of(4096) && (ctx.stop.check() || Instant::now() >= ctx.frag_deadline)
+        {
+            break;
+        }
+        declared_cut_joins(g, cut, file_end, max_gap, pool, limit);
+        cut = cut.saturating_add(cluster);
+    }
+}
+
 fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<FragmentJoin> {
     let mut joins = Vec::new();
     if ctx.fs.cluster_size == 0 || !is_cluster_boundary(ctx.cand.offset, ctx.fs) {
@@ -522,6 +618,14 @@ fn filler_candidate_joins(ctx: &CandidateJoinsCtx<'_>, footers: &[u64]) -> Vec<F
             };
             tail_start = previous;
         }
+    }
+    if let Some(length) = ctx.declared {
+        let gap_ctx = GapJoinCtx {
+            ctx,
+            head_span,
+            flags: &flags,
+        };
+        declared_gap_joins(&gap_ctx, length, &mut pool, join_pool_limit);
     }
     joins.extend(pool.into_iter().map(|ranked| ranked.join));
     // The pool holds the best prefix in heap order; sort it back into the

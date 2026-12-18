@@ -46,11 +46,6 @@ fn head_quality_ok(analysis: &Analysis, bytes_len: usize, opts: &ScanOptions) ->
         && (analysis.end as u64) >= opts.min_size
 }
 
-fn head_deep_valid(detail: &ValidationDetail, analysis: &Analysis) -> bool {
-    detail.validation == Validation::Decoded
-        && Validity::from_legacy(detail.validation, analysis.status(false)) == Validity::Verified
-}
-
 /// H-30: a PNG head split inside a chunk fails deep validation but still has a
 /// strong candidate oracle. Probe only the bytes already read for the head; a
 /// matching gap marks this head as requiring a join attempt instead of being
@@ -89,7 +84,7 @@ struct HeadValidationCtx<'a, 'b> {
     budget: &'b MemoryBudget,
     work: &'a mut WorkCounter,
     work_limit: u64,
-    validated_heads: &'a mut HashMap<String, bool>,
+    validated_heads: &'a mut HashMap<(FileType, String), bool>,
     known_hash: Option<&'a str>,
     bytes: &'a [u8],
     analysis: &'a Analysis,
@@ -115,7 +110,7 @@ fn finish_head_validation(ctx: HeadValidationCtx<'_, '_>) -> Result<HeadProbe> {
     };
     let validated = analysis.end as u64;
     let digest = known_hash.map_or_else(|| sha256_hex(carved), str::to_string);
-    if let Some(&deep_valid) = validated_heads.get(&digest) {
+    if let Some(&deep_valid) = validated_heads.get(&(cand.kind, digest.clone())) {
         return Ok(HeadProbe {
             deep_valid,
             skipped_budget: None,
@@ -137,8 +132,8 @@ fn finish_head_validation(ctx: HeadValidationCtx<'_, '_>) -> Result<HeadProbe> {
     let Ok(detail) = detail else {
         return Ok(head_probe_work_limit(cand, work.used(), work_limit));
     };
-    let deep_valid = head_deep_valid(&detail, analysis);
-    validated_heads.insert(digest, deep_valid);
+    let deep_valid = carve_is_valid(cand.kind, detail.validation, analysis);
+    validated_heads.insert((cand.kind, digest), deep_valid);
     Ok(HeadProbe {
         deep_valid,
         skipped_budget: None,
@@ -152,7 +147,7 @@ pub(super) fn deep_validate_head(
     opts: &ScanOptions,
     budget: &MemoryBudget,
     stop: &Stop,
-    validated_heads: &mut HashMap<String, bool>,
+    validated_heads: &mut HashMap<(FileType, String), bool>,
     known_hash: Option<&str>,
 ) -> Result<HeadProbe> {
     let available = cand.extent_end.saturating_sub(cand.offset);
@@ -406,6 +401,33 @@ fn joined_carved_data(spec: JoinedCarvedSpec<'_>) -> CarvedData {
     }
 }
 
+/// Reserves the memory of a stitch buffer. The inner `Err` is the outcome of
+/// a join that cannot run: it was interrupted, or the buffer is larger than
+/// the whole budget.
+fn reserve_stitch<'a>(
+    budget: &'a MemoryBudget,
+    cand: &Candidate,
+    total: u64,
+    stop: Option<&Stop>,
+) -> Result<std::result::Result<BudgetGuard<'a>, JoinAttempt>> {
+    const WHAT: &str = "allocating a B-06 stitch buffer";
+    let guard = match stop {
+        Some(stop) => match BudgetGuard::reserve_interruptible(budget, total, WHAT, stop) {
+            Ok(guard) => guard,
+            Err(BudgetWaitError::Interrupted) => return Ok(Err(join_none())),
+            Err(BudgetWaitError::TooLarge(_)) => {
+                return Ok(Err(join_skipped_budget(cand.offset, total)));
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => match BudgetGuard::reserve(budget, total, WHAT) {
+            Ok(guard) => guard,
+            Err(_) => return Ok(Err(join_skipped_budget(cand.offset, total))),
+        },
+    };
+    Ok(Ok(guard))
+}
+
 pub(in crate::scan) fn try_fragment_join(
     source: &dyn ImageSource,
     cand: &Candidate,
@@ -423,24 +445,9 @@ pub(in crate::scan) fn try_fragment_join(
         Some(v) if v <= opts.max_size => v,
         _ => return Ok(join_none()),
     };
-    let _guard = match stop {
-        Some(stop) => match BudgetGuard::reserve_interruptible(
-            budget,
-            total,
-            "allocating a B-06 stitch buffer",
-            stop,
-        ) {
-            Ok(guard) => guard,
-            Err(BudgetWaitError::Interrupted) => return Ok(join_none()),
-            Err(BudgetWaitError::TooLarge(_)) => {
-                return Ok(join_skipped_budget(cand.offset, total));
-            }
-            Err(error) => return Err(error.into()),
-        },
-        None => match BudgetGuard::reserve(budget, total, "allocating a B-06 stitch buffer") {
-            Ok(guard) => guard,
-            Err(_) => return Ok(join_skipped_budget(cand.offset, total)),
-        },
+    let _guard = match reserve_stitch(budget, cand, total, stop)? {
+        Ok(guard) => guard,
+        Err(attempt) => return Ok(attempt),
     };
     let work_limit = effective_max_work(opts);
     let mut work = WorkCounter::new(work_limit);
@@ -501,16 +508,33 @@ pub(in crate::scan) fn try_fragment_join(
     };
     // H-29 supersedes the stage-1 PDF exception from E-1 for B-06: a stitch
     // is emitted only when the authoritative honesty label is `verified`.
+    // MP4 (D-152) can never be `verified`; its stitch is `structural` and is
+    // emitted only with the proof `accepts_stitch` asks for.
     let status = analysis.status(false);
     let validation = detail.validation;
     let validity = Validity::from_legacy(validation, status);
-    if validity != Validity::Verified {
-        return Ok(JoinAttempt {
-            data: None,
-            deep_checked: true,
-            skipped_budget: None,
-            work_limit: None,
-        });
+    let meter = work.meter();
+    let accepted = accepts_stitch(
+        cand.kind,
+        validity,
+        &bytes,
+        join,
+        head_len,
+        limits,
+        Some(&meter),
+    );
+    work.absorb(&meter);
+    match accepted {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(JoinAttempt {
+                data: None,
+                deep_checked: true,
+                skipped_budget: None,
+                work_limit: None,
+            });
+        }
+        Err(_) => return Ok(join_work_limit(cand, work.used(), work_limit, true)),
     }
     let data = joined_carved_data(JoinedCarvedSpec {
         cand,

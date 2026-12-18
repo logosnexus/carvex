@@ -20,7 +20,7 @@ mod repair;
 mod repair_image;
 /// SQLite 3 database analysis and validation (D-137).
 pub mod sqlite;
-mod zip;
+pub(crate) mod zip;
 
 pub(crate) use zip::plausible_header as zip_plausible_header;
 
@@ -195,10 +195,25 @@ impl FileType {
         )
     }
 
-    /// Whether B-06 fragment joining (head + gap + footer) supports this
-    /// type. The D-137 formats have no searchable footer of their own.
+    /// Whether B-06 fragment joining (head, gap, tail) supports this type.
+    ///
+    /// Every type does (D-152). The end of a split file is found by its
+    /// footer (JPEG, PNG, PDF, the ZIP family, RAR, MP4 with its index last)
+    /// or declared by its head (SQLite, MP4 with its index first); the match
+    /// is exhaustive so that a new type has to be decided here.
     pub fn supports_fragment_join(self) -> bool {
-        matches!(self, FileType::Jpeg | FileType::Png | FileType::Pdf)
+        match self {
+            FileType::Jpeg
+            | FileType::Png
+            | FileType::Pdf
+            | FileType::Docx
+            | FileType::Xlsx
+            | FileType::Pptx
+            | FileType::Zip
+            | FileType::Sqlite
+            | FileType::Mp4
+            | FileType::Rar => true,
+        }
     }
 }
 

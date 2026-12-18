@@ -1093,18 +1093,23 @@ fn ntfs_resident_entry(
     unsupported: bool,
     mut entry: DeletedEntry,
 ) -> Option<DeletedEntry> {
-    if bytes.len() > limits.max_data_bytes as usize {
-        return None;
-    }
     if ntfs_signature_match(bytes).is_none() && !unsupported {
         return None;
+    }
+    // D-151: a resident value is bounded by the record, but the cap applies
+    // here too, so no path drops a file without saying so.
+    let cap = usize::try_from(limits.max_entry_bytes).unwrap_or(usize::MAX);
+    let kept = bytes.get(..cap.min(bytes.len())).unwrap_or(bytes);
+    if kept.len() < bytes.len() {
+        entry.notes.push("truncated_by_limits".to_string());
+        entry.clipped_from = Some(bytes.len() as u64);
     }
     entry.pieces.push(MetadataPiece {
         kind: MetadataPieceKind::Resident,
         physical_start: None,
         volume_offset: 0,
-        length: bytes.len() as u64,
-        resident_bytes: Some(bytes.to_vec()),
+        length: kept.len() as u64,
+        resident_bytes: Some(kept.to_vec()),
     });
     Some(entry)
 }
@@ -1127,6 +1132,7 @@ fn ntfs_nonresident_pieces(
     let mut head: Vec<u8> = Vec::new();
     let mut head_unreadable = false;
     let mut bad_run = false;
+    let mut clipped = false;
     if spec.bitmap.is_none() {
         entry.allocation_unknown = true;
         entry.notes.push("allocation_state_unknown".to_string());
@@ -1140,16 +1146,19 @@ fn ntfs_nonresident_pieces(
             break;
         }
         let raw_len = run.clusters.saturating_mul(spec.ntfs.cluster_size);
-        let length = raw_len.min(data.data_size.saturating_sub(offset));
-        if length == 0 {
+        let declared = raw_len.min(data.data_size.saturating_sub(offset));
+        if declared == 0 {
             continue;
         }
-        total = total.saturating_add(length);
-        if total > spec.limits.max_data_bytes {
-            entry.notes.push("truncated_by_limits".to_string());
-            entry.unsupported = true;
+        // D-151: keep the prefix the per-entry cap allows. The file used to be
+        // dropped whole, with nothing but an anonymous counter to show for it.
+        let length = declared.min(spec.limits.max_entry_bytes.saturating_sub(total));
+        if length == 0 {
+            clipped = true;
             break;
         }
+        clipped |= length < declared;
+        total = total.saturating_add(length);
         match run.lcn {
             Some(lcn) => {
                 if lcn >= spec.geom.total_clusters {
@@ -1194,6 +1203,13 @@ fn ntfs_nonresident_pieces(
                 });
             }
         }
+        if clipped {
+            break;
+        }
+    }
+    if clipped && !bad_run {
+        entry.notes.push("truncated_by_limits".to_string());
+        entry.clipped_from = Some(data.data_size);
     }
     if bad_run {
         entry.notes.push("runlist_out_of_bounds".to_string());
@@ -1479,6 +1495,7 @@ fn scan_mft_record(scan: &MftScan<'_, '_>, index: u64) -> Result<RecordOutcome> 
         .ntfs
         .record_physical(&scan.mft_runs, index.saturating_mul(geom.record_size));
     entry.record_offset = record_phys;
+    entry.record_number = Some(index);
 
     if let Some(bytes) = &data.resident {
         return Ok(ntfs_resident_entry(limits, bytes, unsupported, entry)

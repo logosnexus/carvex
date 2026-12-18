@@ -876,8 +876,14 @@ fn build_fat32_deleted_entry(
     if signature_match(&head).is_none() {
         return Ok(None);
     }
-    let (overwritten, overwritten_runs) =
-        reused_clusters(fat, start, size, geom.cluster_size, geom.total_clusters);
+    // D-151: only the bytes the cap keeps are examined and recovered.
+    let (overwritten, overwritten_runs) = reused_clusters(
+        fat,
+        start,
+        size.min(limits.max_entry_bytes),
+        geom.cluster_size,
+        geom.total_clusters,
+    );
 
     let (name, mismatch, lfn_recovered) =
         if let Some((name, lfn_sum)) = decode_lfn(lfn_parts, limits.max_name_bytes) {
@@ -910,13 +916,11 @@ fn build_fat32_deleted_entry(
             entry_out.notes.push("fat_cluster_reallocated".to_string());
         }
     }
-    let readable = volume_end
-        .saturating_sub(file_phys)
-        .min(size)
-        .min(limits.max_bytes);
-    if readable < size {
-        entry_out.notes.push("truncated_by_volume".to_string());
-    }
+    let readable = entry_out.clip_readable(
+        size,
+        volume_end.saturating_sub(file_phys),
+        limits.max_entry_bytes,
+    );
     if readable > 0 {
         entry_out.pieces.push(MetadataPiece {
             kind: MetadataPieceKind::Physical,
@@ -1006,7 +1010,7 @@ fn scan_dir_block(
             lfn_parts.clear();
             continue;
         }
-        if size < limits.min_size || size > limits.max_size || size > limits.max_bytes {
+        if size < limits.min_size {
             lfn_parts.clear();
             continue;
         }

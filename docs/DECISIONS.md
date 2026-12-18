@@ -4698,6 +4698,7 @@ decision, and the consequences.
      not proven row contents. There is no SQLite repair: missing pages cannot be
      rebuilt, so a truncated database stays `partial` in whole pages.
   7. **No B-06 fragment join** for the new types (`FileType::supports_fragment_join`).
+     Superseded by D-152.
 - **Consequences:** verified on files written by LibreOffice, python-docx,
   openpyxl and SQLite 3.45 (rollback journal, WAL, auto-vacuum, incremental
   vacuum, 512-byte and 64 KiB pages): carved byte-identical and `verified`
@@ -5265,3 +5266,266 @@ decision, and the consequences.
 - **Consequences:** the test count and option count are
   unchanged (66 options, 691 tests).
 
+
+## D-151. `--metadata` follows `--max-size`; a partial carve at the end of its extent is flagged (2026-12-16)
+
+- **Context:** a user scanned an NTFS image for a deleted 501,597,639-byte MP4
+  with `--max-size 600M --max-truncated-size 600M --max-memory 8G`. The carve
+  wrote a 314 MiB `partial` file. The file lives in four NTFS fragments, and a
+  carve ends where its free extent ends. `--metadata` follows the run list and
+  could have recovered it, but it produced nothing, and the only trace was
+  "1 deleted metadata candidate(s) could not be parsed". Three causes stacked:
+  1. the NTFS reader limited one data attribute to a constant 64 MiB
+     (`max_data_bytes`) whatever `--max-size` said, and made the whole entry
+     `unsupported` when the file was larger instead of keeping a prefix;
+  2. the pass had four more size limits that disagreed (`max_bytes`,
+     `max_size` capped at 512 MiB, `max_memory`, and a cumulative
+     `max_total_bytes` that stopped the pass although each entry is freed
+     before the next is read);
+  3. the MP4 analyzer said "tracks index samples but the file has no mdat box"
+     for a buffer cut inside `mdat`, which describes the buffer, not the file.
+
+  Nothing told the user that a partial carve ended exactly at its extent
+  end, which is the sign of a fragmented file.
+- **Decision:**
+  1. `MetadataLimits` has one per-entry bound, `max_entry_bytes`. The pass
+     sets it to the smallest of `--max-size`, `--max-memory` minus the
+     container cache, and `--max-output`, which is the bound the normal carve
+     applies to one file. The five fields it replaces (`max_bytes`,
+     `max_size`, `max_data_bytes`, `max_total_bytes`, `max_memory`) are
+     removed, a break of the library API that the two fuzz targets absorb.
+  2. An entry above the bound is clipped, not dropped. The readers keep the
+     first `max_entry_bytes` bytes, add the note `truncated_by_limits` and
+     record the declared size in `DeletedEntry::clipped_from`. The row is
+     `partial` with `validity_reason: truncated_by_limits`; `size` is the
+     declared size and `carved_size` the bytes written. FAT32 and exFAT clip
+     the same way instead of skipping an entry above `--max-size` unread.
+  3. Each clipped file gets a named warning with its name, the MFT record or
+     directory-entry offset, the declared size and the flag to raise:
+     `METADATA_TRUNCATED_BY_LIMITS` (new) for `--max-size` and `--max-output`,
+     `METADATA_MEMORY_LIMIT` (kept) for `--max-memory`, whose meaning changes
+     from "the pass stopped at a total" to "an entry was shortened". Both are
+     exit-3 codes. A pass lists at most 32 per code; the `METADATA` summary
+     counts all of them. A clipped entry is not subject to
+     `--max-truncated-size` (amended after review, see below). A deleted file
+     that is truncated in the image itself and is larger than that limit
+     produces the existing `TRUNCATED_TOO_LARGE`, now naming the file, and is
+     no longer also counted as a parse failure.
+  4. The cumulative total is removed. The pass holds one entry at a time, so
+     its peak is one buffer of at most `max_entry_bytes` plus the validator's
+     own working memory. There is no streaming analyzer: an entry is
+     materialised whole, so raising `--max-size` raises the peak by the same
+     amount, bounded by `--max-memory`.
+  5. A metadata row that extends a carved row at the same offset (the carved
+     bytes are an exact prefix of the metadata row) stays a separate row, and
+     both are annotated: `extends_seq_N` on the new row and `extended_by_seq_M`
+     on the carved one. The carve records what was found at the sector, the
+     metadata row what the file system says the file is; neither is rewritten.
+  6. A clipped entry is identified by its prefix hash and declared size, and
+     never by the prefix alone. Two deleted files that start alike are two
+     files, and the long one must not vanish behind the short one.
+  7. The scan reports `PARTIAL_AT_EXTENT_END` when a `partial` carve was read
+     to the end of its free extent and `--metadata` did not run. It is an
+     informational warning outside the exit-3 set, so default exit codes do not
+     move; `src/ui/hint.rs` handles fatal errors only and is not used. It is
+     silent in `--mode raw` and without a volume, and it fires only when the
+     analyzer consumed the carve to the extent end, so it does not cover, for
+     example, a PNG whose decode stopped before `IEND`.
+  8. The MP4 analyzer no longer reports a missing `mdat` when the walk ended
+     inside an `mdat` or `moof` box. A file with no `moov` whose `mdat` is cut
+     is still rejected.
+- **Consequences:**
+  - Exit codes: FAT32 and exFAT entries above `--max-size` were skipped with
+    no warning (exit 0). Under the default `--max-size 64M` each now costs a
+    read of up to 64 MiB and exits 3, as NTFS entries above the old 64 MiB
+    constant already did.
+  - The report only gains: two codes (`METADATA_TRUNCATED_BY_LIMITS`,
+    `PARTIAL_AT_EXTENT_END`) and three `metadata_notes` values
+    (`truncated_by_limits`, `extends_seq_N`, `extended_by_seq_M`).
+    `warnings[].code` is free text and `metadata_notes` is a list of strings
+    in `docs/report.schema.json`, so the schema is unchanged. The golden gate
+    compares output hash sets and accepts exit 0 or 3, so the hint cannot
+    move it; the D0 images need root and were not rebuilt for this change.
+  - The real case: with the user's command plus `--metadata` the recovered
+    file is 501,597,639 bytes, the first 498,073,600 identical to the original
+    and the last 3,524,039 zero, which is what `icat` returns for inode 49
+    because the file's initialised size ends there. It is labelled `partial`
+    (`uninitialized_tail`). The carved row carries `extended_by_seq_2`, and the
+    metadata row `extends_seq_1`. Without `--metadata` the hint appears and the
+    exit code is 0. With default limits `--metadata` names the file and exits 3.
+  - B-06 fragment recovery cannot recover this file: it has four fragments and
+    the gaps are other files' data, not filler (D-152 extends B-06 to the
+    other formats, with the same limit).
+  - Tests: nine integration tests in `tests/metadata.rs` (seven fail on the
+    build before this change; two are controls that pass on both) and unit
+    tests in `src/scan/tests/metadata_limits.rs` and `src/signatures/mp4.rs`.
+- **Amendment after review (2026-12-17):** the first version let
+  `--max-truncated-size` drop a clipped entry. With the defaults
+  (`--max-size 64M`, `--max-truncated-size 16M`) the readable front of a
+  clipped video or archive is longer than 16 MiB, so the file this decision
+  was made for was still dropped after a 64 MiB read, while the CHANGELOG
+  said it was kept. A clipped entry is now kept whatever
+  `--max-truncated-size` says: it is bounded by `--max-size`, the memory left
+  and `--max-output` already, and it is the file system's own file, not a
+  guess at where a file ends. `--max-truncated-size` still applies to a
+  deleted file truncated in the image and to every carve. A clipped entry
+  that `--max-output` stops is reported by `OUTPUT_LIMIT` only and is not
+  counted or named as clipped. Tests: `d151_clipped_entry_is_kept_at_the_default_limit_ratio`
+  and `d151_entry_stopped_by_max_output_is_not_counted_as_clipped` fail on the
+  first version; `d151_too_large_truncated_warning_names_the_deleted_file`
+  now uses a file truncated in the image.
+
+## D-152. B-06 fragment recovery for every supported type (2026-12-16)
+
+- **Context:** `FileType::supports_fragment_join` was true for JPEG, PNG and PDF
+  only (D-127, H-29). D-137 recorded "No B-06 fragment join" for DOCX, XLSX
+  and SQLite when it added them, and PPTX, ZIP, MP4 and RAR (D-142) had none
+  either. A split file of those types was carved as a truncated prefix. The owner
+  asked for the remaining types. They have no footer in common, and for some
+  (SQLite, MP4, and ZIP or RAR with entries that are not stored or deflated)
+  the validator cannot prove a stitch the way a decode proves a JPEG, so the
+  work is as much about what B-06 must refuse as about what it can join.
+- **Decision:**
+  1. All ten types support the join. `supports_fragment_join` is an exhaustive
+     `match`, so a new type has to be decided there. A `JoinProfile` per type
+     (`src/scan/fragments/kinds.rs`) says how the end of a split file is
+     found, which carve is a valid head, what a stitch has to show before it is
+     written, and whether a second stitch that also passes is checked for.
+     JPEG, PNG and PDF keep their profile and their behaviour.
+  2. **ZIP, DOCX, XLSX, PPTX:** the end is the end-of-central-directory
+     record (`PK\x05\x06`, a classic single-disk record, comment included).
+     The stitch must be `verified`: the CRC-32 of every entry matches.
+  3. **RAR:** the end is a plain end-of-archive block (RAR 4 after a CRC-16,
+     RAR 5 after a CRC-32) whose header CRC is right. The stitch must be
+     `verified`, which for RAR means every entry is stored and its CRC-32
+     matches.
+  4. **SQLite:** the head declares the length, `page_size * page_count`, so
+     the geometry has one parameter. Every cluster of the gap must be filler or
+     start another file. The stitch must pass the page walk and, in addition,
+     both pages that touch the junction must be b-tree pages or freelist
+     trunks (`junction_checked`, `Proof::JunctionPages`). The walk reads
+     b-tree pages, overflow links and the freelist, but not overflow payloads,
+     freelist leaves, pointer-map pages or unused space in a page. A
+     sweep over every cut of the two D-137 databases, with one cluster of the
+     tail missing, showed 23 stitches, all of the auto-vacuum database, that
+     passed the walk, were labelled `verified` and were wrong: the gap or a
+     skipped cluster fell inside overflow pages. With the junction rule the
+     same sweep produced none.
+  5. **MP4:** the end is the `moov` box when the index is last (the box must
+     begin with `mvhd`), and when the index is first and the head holds
+     both `moov` and `mdat`, the end of the last top-level box it can read.
+     MP4 has no checksum and Lazare does not decode video, so a stitch is
+     never `verified`. It is written as `structural` and only when
+     (`Proof::NalAfterJunction`) the validator walked every H.264/H.265 sample
+     as an exact sequence of NAL units, every cluster of the gap is explained
+     (filler or another file's header), and the last walked video sample starts
+     at or after the junction, so that bytes behind the junction were checked.
+  6. A second stitch of a SQLite or MP4 head that also passes, with other
+     bytes, cannot be told from the first: the best ranked is written as
+     `suspect` with every alternative in `join_alternatives` and the check
+     `sqlite_join_ambiguous` or `mp4_join_ambiguous`, as H-30 does for PNG.
+     The row says what proved a stitch in `join.method`: `sqlite_page_walk` or
+     `mp4_nal_walk`.
+  7. The valid-head rule depends on the type. A JPEG, PNG or PDF carve is a
+     head unless it decodes. A carve of another type that is `structural` is as
+     valid as its format goes, is never replaced by a stitch, and is probed
+     only when a cluster inside it starts with filler or, for SQLite and MP4
+     whose analyzers call a carve complete from its header alone, with another
+     file's header.
+  8. The footer search runs only for types that have a head to join, accepts
+     a footer longer than a few bytes in the chunk where it starts, and reads
+     the rest of the record from the image. Tail plausibility now also knows
+     the SQLite, RAR and MP4 signatures, so a tail that starts with one of
+     them is refused (the ZIP local header is left out: a tail may begin with
+     one).
+  9. `--verified-only` is applied again after B-06, so a stitch that is not
+     `verified` (every MP4 stitch, every `suspect` one) is withheld and counted
+     in `skipped_verified_only`.
+  10. `join.method` in `docs/report.schema.json` is an enum of
+      `png_chunk_crc`, `sqlite_page_walk` and `mp4_nal_walk`; the report only
+      gains values.
+- **Consequences:**
+  - What a stitch proves, by type. ZIP family and RAR: every entry's CRC-32.
+    SQLite: every page is accounted for once and the pages next to the
+    junction parsed; bytes the walk never reads (overflow payloads, freelist
+    leaves, pointer-map pages, unused page space) are not proven, in a stitch
+    as in any carve. MP4: the structure and the NAL units of every video sample;
+    audio samples and other data are not checked.
+  - Measured on the test fixtures, cutting each file at every cluster boundary
+    that has data on both sides and leaving three clusters of zeros between
+    the pieces: stitched exactly in 7 of 7 cuts of a deflated ZIP, 12 of 12
+    and 75 of 75 of two DOCX files, 27 of 27 of an XLSX, 55 of 55 of a PPTX,
+    8 of 8 and 7 of 7 of a RAR 4 and a RAR 5 archive, 145 of 149 of a SQLite
+    database made of b-tree pages (the four misses are in its first 2 KiB),
+    28 of 33 and 17 of 24 of two MP4 files, 10 of 131 and 3 of 93 of the two
+    D-137 databases, which are mostly overflow pages and so rarely have b-tree
+    pages on both sides of a junction. Nothing is stitched for a ZIP with a
+    bzip2 entry or a RAR with compressed entries, which the validator cannot
+    check. No stitch was ever wrong, and with one cluster of the tail missing
+    none was written, in the 1,253 scans of the full sweep
+    (`d152_every_cut_of_every_fixture_is_precise`): every cut of every
+    fixture, with the tail whole and with its first cluster missing.
+  - Limits, stated so they are not found by surprise. B-06 joins two fragments
+    that lie in one extent and are separated by at most `--max-gap` clusters of
+    filler or another file's first cluster; it tries at most 32 joins per head,
+    so two files interleaved in several pieces are mostly out of reach. A
+    cluster of a file that looks like filler (zeros, at most eight distinct
+    bytes, a short repeated pattern) is taken for filler. An MP4 with its index
+    first is assumed to end with the last box that its head reads, so a
+    trailing box is lost from a stitch. An interior entry that the carver found
+    as its own row (for example a ZIP local header inside the tail) is not
+    suppressed after a stitch, because nested suppression runs before B-06.
+  - Behaviour changes: B-06 now acts on the seven new types when
+    `--fragment-recovery` is given; it was a no-op for them. `--verified-only`
+    now also withholds stitches. Tail plausibility changes the ranking of JPEG,
+    PNG and PDF joins whose tail starts with a SQLite, RAR or MP4 signature.
+  - B-06 cannot recover the file of D-151: it has four fragments and the gaps
+    are other files' data.
+  - Tests: `tests/fragment_kinds.rs` (20 integration tests, one ignored full
+    sweep), unit tests in `src/scan/tests/fragment_kinds.rs`,
+    `src/scan/fragments/ambiguity_tests.rs` and the signature modules, and a
+    new fixture, `tests/fixtures/d152_btree.sqlite` (`make_d152.py`). The
+    D-137 fixtures were left as they are.
+  - Library API: `FileType::supports_fragment_join` returns true for every
+    type.
+  - Fuzzing: `fuzz_fragment_join` calls `try_fragment_join` for every type
+    (that function does not consult `supports_fragment_join`), so the stitch
+    check `accepts_stitch`, with `sqlite::junction_checked` and
+    `mp4::last_video_sample_start`, is within its reach, but only for inputs
+    that get past the analyzer and the deep validation. The footer helpers
+    (`zip::eocd_len`, `rar::is_end_block`, `footer_end`) are reached by the
+    footer scan, which no fuzz target drives. A fuzz run was not available
+    when this was written (`cargo-fuzz` is not installed here), so hostile
+    bytes reach the new helpers only through unit tests:
+    `d152_eocd_len_never_panics`, `d152_junction_check_never_panics`,
+    `d152_join_helpers_never_panic` and the older `*_garbage_never_panics`.
+- **Alternatives considered:**
+  - Write MP4 stitches as `verified`: rejected, nothing decodes the video.
+  - Trust the SQLite page walk alone, as for a carve: rejected after the sweep
+    above, because a carve assumes contiguity and a stitch tests it.
+  - Cross-check the pointer-map pages of an auto-vacuum database: it fixes the
+    class and parent of each page, which the walk already derives, and says
+    nothing of an overflow payload, so it would not have removed a single
+    wrong stitch of the sweep.
+  - Suppress rows nested in a stitch: left for a later change; it would also
+    apply to the JPEG, PNG and PDF stitches of D-127.
+- **Amendment after review (2026-12-17):**
+  - The SQLite junction check keeps a second page map (pages whose content was
+    parsed). The first version kept it for every validation and charged both
+    maps to `--max-validator-memory`, which halved the largest database that
+    plain validation accepts. Plain validation now keeps one map, as before
+    D-152; only the junction check keeps and pays for two.
+  - When the first new stitch of an ambiguity-checked head was not among the
+    recorded solutions (its bytes had been emitted for another head when it
+    was found, so a worse explained stitch became the result), the row's
+    `join` described another stitch than its bytes. The row now carries the
+    evidence of its own stitch, and that stitch is listed in
+    `join_alternatives`, so the row is `suspect`.
+  - DOCX, XLSX, PPTX and ZIP share one footer search (`footer_family`); the
+    end-of-central-directory scan ran once per type. The length a SQLite or
+    MP4 head declares is read once per head instead of twice.
+  - Footers found by several needles in one chunk (RAR) are taken in image
+    order, so when the bound is reached the first footers are the ones kept.
+  - `fuzz_fragment_join` also runs `fuzz_fragment_footers`: the footer
+    search with every footer reader, and the declared lengths. Before, no
+    fuzz target reached those readers.

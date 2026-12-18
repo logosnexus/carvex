@@ -32,11 +32,14 @@ behind it where one exists.
 ## Carving
 
 - **Fragmentation.** By default a fragmented file is truncated, rejected or
-  structurally wrong. `--fragment-recovery` handles two fragments separated by
-  filler or another file's header (and up to eight PNG pieces with
-  `--max-fragments`); it is not a runlist or metadata-based reassembler, does
-  not join random gaps, and is excluded from the published benchmark.
-  JPEG multi-fragment assembly is not implemented.
+  structurally wrong. `--fragment-recovery` handles two fragments, in one
+  free extent, separated by filler or another file's header (and up to eight
+  PNG pieces with `--max-fragments`); it is not a runlist or metadata-based
+  reassembler, does not join random gaps, tries at most 32 joins per head, and
+  is excluded from the published benchmark. JPEG multi-fragment assembly is
+  not implemented. Several pieces separated by other files' data, such as the
+  four fragments of a large video on a busy volume, are out of reach; use
+  `--metadata` on NTFS, FAT and exFAT, where the file system names every piece.
 - **Payload decoding.** Structural validation does not render content. JPEG
   is checked for marker structure; PDF `--validate decode` checks the object
   graph, xref and page tree but does not render pages; SQLite decode checks
@@ -50,8 +53,20 @@ behind it where one exists.
 - **Office and database formats.** ZIP64 and multi-disk ZIP archives,
   encrypted OOXML packages, `.xlsb` as a type of its own (it is carved as
   ZIP), SQLite headers older than 3.7.0, SQLite repair and `-wal` files are
-  not supported, and fragment recovery does not apply to DOCX, XLSX, PPTX,
-  ZIP, SQLite, MP4 or RAR.
+  not supported.
+- **Fragment recovery by type (D-152).** It applies to every type, with a
+  different proof. A ZIP, DOCX, XLSX, PPTX or RAR stitch is `verified` by the
+  CRC-32 of every entry, so an archive with a bzip2 entry or compressed RAR
+  data is not stitched. A SQLite stitch is `verified` by the page walk and by
+  b-tree (or freelist trunk) pages on both sides of the junction; the walk does not read overflow
+  payloads, freelist leaves, pointer-map pages or unused page space, so a
+  database made of overflow pages is rarely stitched and bytes in those places
+  are not proven. An MP4 stitch is `structural`, never `verified`, because
+  nothing decodes the video: it is written only when the NAL units of video
+  samples behind the junction check out, and `--verified-only` withholds it. An
+  MP4 with its index first is taken to end with the last box its head reads. A
+  second stitch that also passes makes the first `suspect`. An interior entry
+  of a stitched archive that the carver also found stays as its own row.
 - **Archives (D-142).** Lazare does not decompress RAR data or ZIP methods
   other than stored and deflate. Only stored RAR files and stored/deflated
   ZIP entries are checked by CRC; others leave the archive `structural`.
@@ -85,6 +100,18 @@ behind it where one exists.
   reported, but never used as output paths. Orphan-MFT and orphan-directory
   scans are not implemented, and an exFAT file that had a FAT chain is carved
   as contiguous and marked as an assumption.
+- **Large deleted files.** `--metadata` reads one deleted file whole into
+  memory, up to the smallest of `--max-size`, the memory left under
+  `--max-memory` and `--max-output`; there is no streaming analyzer. A larger
+  file keeps its first bytes as a `partial` row, a warning names it and the run
+  exits 3. Raising `--max-size` raises the peak memory by the same amount. An
+  NTFS file whose initialised size is below its size is returned with zeroes
+  after that point, as the file system reads it, and is marked
+  `uninitialized_tail`: those bytes were never written to the disk.
+- **The extent-end hint is a heuristic.** `PARTIAL_AT_EXTENT_END` fires only
+  when the analyzer read the carve to the end of its free extent. A carve that
+  stopped earlier for another reason, such as a PNG whose decode ended before
+  `IEND`, is not flagged.
 
 ## Resources
 

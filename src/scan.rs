@@ -99,7 +99,7 @@ use carve::*;
 use filter::*;
 use fragments::*;
 #[cfg(any(test, feature = "fuzzing"))]
-pub use fragments::{fuzz_fragment_join, fuzz_png_crc_oracle};
+pub use fragments::{fuzz_fragment_footers, fuzz_fragment_join, fuzz_png_crc_oracle};
 pub use interrupt::{install_interrupt_handler, Interrupt};
 pub use metadata::*;
 pub use model::*;
@@ -690,6 +690,11 @@ pub fn run_scan(
             recover_fragments(&fragment_ctx, kept, &mut warnings, &mut internal_errors)?;
         kept = fragments.files;
         fragment_nondeterministic = fragments.nondeterministic_stop;
+        // D-152: stitches are not all `verified`; `--verified-only` holds them
+        // to the standard it holds carves to.
+        if opts.verified_only {
+            retain_verified(&mut kept, &mut stats, opts.verbose);
+        }
     }
     let unreadable_snapshot = snapshot_unreadable_regions(unreadable_regions);
     apply_unreadable_regions(
@@ -825,6 +830,12 @@ mod single_pass_tests;
 #[path = "scan/tests/budget.rs"]
 mod budget_tests;
 
+/// D-152: the per-type profile of B-06 fragment joining.
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+#[path = "scan/tests/fragment_kinds.rs"]
+mod fragment_kinds_tests;
+
 /// H-50: the zero-page header walk.
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
@@ -837,6 +848,13 @@ mod header_walk_tests;
 #[allow(clippy::unwrap_used)]
 #[path = "scan/tests/output_dir_mode.rs"]
 mod output_dir_mode_tests;
+
+/// D-151: the deleted-metadata pass reads an entry up to the same per-file
+/// bound as the normal carve.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "scan/tests/metadata_limits.rs"]
+mod metadata_limits_tests;
 
 /// D-127: B-06 looks past a PDF carve for another footer.
 #[cfg(test)]

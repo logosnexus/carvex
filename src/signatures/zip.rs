@@ -40,7 +40,8 @@ const ZIP64_LOCATOR_SIG: u32 = 0x0706_4b50;
 
 const LOCAL_LEN: usize = 30;
 const CENTRAL_LEN: usize = 46;
-const EOCD_LEN: usize = 22;
+/// Length of an end-of-central-directory record without its comment.
+pub(crate) const EOCD_LEN: usize = 22;
 const DESCRIPTOR_LEN: usize = 16;
 const DESCRIPTOR_NOSIG_LEN: usize = 12;
 
@@ -1454,6 +1455,30 @@ pub(crate) fn build_repair(
     Ok(Ok(out))
 }
 
+/// The signature that opens an end-of-central-directory record, as the
+/// bytes B-06 searches for (D-152).
+pub(crate) const EOCD_NEEDLE: &[u8] = b"PK\x05\x06";
+
+/// D-152: the length of the end-of-central-directory record, comment
+/// included, that starts at `record`, when it is a plausible classic
+/// single-disk record. B-06 uses it to find where a split archive ends; the
+/// stitched archive is then checked by the analyzer and the CRC-32 of every
+/// entry, so a false hit only costs one join attempt.
+pub(crate) fn eocd_len(record: &[u8]) -> Option<usize> {
+    if le32(record, 0)? != EOCD_SIG {
+        return None;
+    }
+    let (disk, directory_disk) = (le16(record, 4)?, le16(record, 6)?);
+    let (here, total) = (le16(record, 8)?, le16(record, 10)?);
+    // ZIP64 archives keep 0xFFFF / 0xFFFFFFFF markers in these fields and are
+    // not carved at all.
+    let zip64 = total == u16::MAX || le32(record, 12)? == u32::MAX || le32(record, 16)? == u32::MAX;
+    if disk != 0 || directory_disk != 0 || here != total || total == 0 || zip64 {
+        return None;
+    }
+    Some(EOCD_LEN + usize::from(le16(record, 20)?))
+}
+
 /// Cheap header filter: a plausible local header whose first entry name can
 /// belong to the given type. Interior `word/` entries cannot start an XLSX
 /// and vice versa, which halves the duplicate candidates. A plain ZIP accepts
@@ -1877,5 +1902,59 @@ mod tests {
         assert_eq!(attribute(tag, b"PartName"), Some(&b"/a.xml"[..]));
         assert_eq!(attribute(tag, b"ContentType"), Some(&b"t"[..]));
         assert_eq!(attribute(tag, b"Missing"), None);
+    }
+
+    /// An end-of-central-directory record with `comment`, the way B-06 meets
+    /// one at the end of a split archive.
+    fn eocd_record(disk: u16, here: u16, total: u16, comment: &[u8]) -> Vec<u8> {
+        let mut out = EOCD_NEEDLE.to_vec();
+        out.extend_from_slice(&disk.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&here.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(comment.len() as u16).to_le_bytes());
+        out.extend_from_slice(comment);
+        out
+    }
+
+    #[test]
+    fn d152_eocd_len_is_the_record_and_its_comment() {
+        assert_eq!(eocd_len(&eocd_record(0, 3, 3, b"")), Some(EOCD_LEN));
+        assert_eq!(
+            eocd_len(&eocd_record(0, 3, 3, b"a comment")),
+            Some(EOCD_LEN + 9)
+        );
+        // B-06 reads the fixed part only; the comment length says the rest.
+        let record = eocd_record(0, 1, 1, b"abc");
+        assert_eq!(eocd_len(&record[..EOCD_LEN]), Some(EOCD_LEN + 3));
+    }
+
+    #[test]
+    fn d152_eocd_len_refuses_what_is_not_a_classic_single_disk_record() {
+        assert_eq!(eocd_len(&eocd_record(1, 3, 3, b"")), None);
+        assert_eq!(eocd_len(&eocd_record(0, 2, 3, b"")), None);
+        assert_eq!(eocd_len(&eocd_record(0, 0, 0, b"")), None);
+        assert_eq!(eocd_len(&eocd_record(0, u16::MAX, u16::MAX, b"")), None);
+        let mut zip64 = eocd_record(0, 1, 1, b"");
+        zip64[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(eocd_len(&zip64), None);
+        assert_eq!(eocd_len(&[0u8; 30]), None);
+        assert_eq!(eocd_len(&eocd_record(0, 1, 1, b"")[..21]), None);
+        assert_eq!(eocd_len(&[]), None);
+    }
+
+    #[test]
+    fn d152_eocd_len_never_panics() {
+        let record = eocd_record(0, 1, 1, b"comment");
+        for cut in 0..record.len() {
+            let _ = eocd_len(&record[..cut]);
+        }
+        for i in 0..record.len() {
+            let mut noisy = record.clone();
+            noisy[i] = noisy[i].wrapping_mul(31).wrapping_add(7);
+            let _ = eocd_len(&noisy);
+        }
     }
 }

@@ -354,6 +354,7 @@ impl Warning {
                 | "METADATA_TIME_LIMIT"
                 | "METADATA_PARSE_FAILED"
                 | "METADATA_MEMORY_LIMIT"
+                | "METADATA_TRUNCATED_BY_LIMITS"
                 | "METADATA_CANDIDATE_LIMIT"
                 | "METADATA_MFT_SKIPPED"
                 | "METADATA_MFT_LIMIT"
@@ -428,10 +429,13 @@ impl VolumeSummary {
     }
 }
 
-/// H-30: provenance for a PNG CRC-guided two-fragment join.
+/// H-30, D-152: provenance for a two-fragment join whose geometry was proven
+/// by more than a footer: the PNG chunk CRCs, the SQLite page walk or the MP4
+/// NAL walk.
 #[derive(Debug, Clone, Serialize)]
 pub struct JoinEvidence {
-    /// Oracle used to find the gap. Currently always `png_chunk_crc`.
+    /// What proved the stitch: `png_chunk_crc`, `sqlite_page_walk` or
+    /// `mp4_nal_walk`.
     pub method: String,
     /// Physical cluster boundary where the head fragment ends.
     pub cut: u64,
@@ -443,7 +447,7 @@ pub struct JoinEvidence {
     pub unique: bool,
 }
 
-/// H-30: one deep-validated `(cut, gap)` solution for an ambiguous head.
+/// H-30, D-152: one deep-validated `(cut, gap)` solution for an ambiguous head.
 #[derive(Debug, Clone, Serialize)]
 pub struct JoinAlternative {
     /// Physical cluster boundary where the head fragment ends.
@@ -541,10 +545,10 @@ pub struct CarvedFile {
     /// Number of joins that deep-validated for one B-06 head (H-29).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternatives: Option<u64>,
-    /// H-30: CRC-oracle provenance for a PNG bifragment join.
+    /// H-30, D-152: what proved the geometry of a PNG, SQLite or MP4 stitch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub join: Option<JoinEvidence>,
-    /// H-30: every deep-validated `(cut, gap)` solution for this head.
+    /// H-30, D-152: every deep-validated `(cut, gap)` solution for this head.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub join_alternatives: Option<Vec<JoinAlternative>>,
     /// SHA-256 of the bytes read before a repair changed the output.

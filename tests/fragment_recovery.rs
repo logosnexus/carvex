@@ -86,7 +86,8 @@ fn s12_interleaved_fragments_are_recovered_exactly() {
                 b[20] = b'X';
                 b
             }
-            // D-137/D-142 types have no B-06 fragment join and no case above.
+            // The other types have their own B-06 coverage in `fragment_kinds.rs`
+            // (D-152); the S12 fixtures here are the two-cluster JPEG/PNG/PDF files.
             FileType::Docx
             | FileType::Xlsx
             | FileType::Sqlite

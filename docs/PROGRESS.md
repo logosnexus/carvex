@@ -1820,7 +1820,7 @@ Windows**.
 | B-03 | PARTIAL | green | Default since D-133 (D-128): FAT12/FAT16 and exFAT volumes with their deleted entries and names, the backup boot sector when sector 0 is wiped, and NTFS `$ATTRIBUTE_LIST` extension records (24 of 24 raw-carving matrix rows on each of three images and 28 of 32 filesystem-aware rows identical to the shipped binary; the four NTFS `--metadata` rows differ by the false `unsupported_mft_feature` notes only). Verified against our own writers plus `mkfs.fat`/`mdel` volumes, `fsck.exfat` and `dump.exfat`, not against volumes written by other implementations; no orphan-MFT or orphan-FAT-directory scan. |
 | B-04 | PARTIAL | green | `src/image/` supplies read-only split raw, classic E01 (compressed/uncompressed), fixed/dynamic VHD, flat/sparse VMDK and stdin sources; `open_image()`/`--input-format` select them. Five `evidence_formats` fixture tests verify byte-for-byte reads and stdin report identity (D-29). The raw default, frozen benchmark, figures, lockbox results and dist binaries are unchanged. Recognized EWF2/Ex01, L01/Lx01, LVF, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly; encrypted E01 has no decryption and is not guaranteed to be detected before parsing. |
 | B-05 | PARTIAL | green | `--align none\|auto\|cluster\|sector`; default `none` keeps the old behavior; test `alignment_restricts_candidate_starts_without_changing_results_on_aligned_data`; golden TP unchanged. No per-file `aligned` flag recorded, no measurement of candidate reduction (D5). |
-| B-06 | PARTIAL | green | Opt-in `--fragment-recovery` adds bounded two-fragment gap carving at cluster boundaries. Work units are authoritative, ordinary images are not deep-probed, joins are ranked by filler/header evidence, and only `verified` stitches are emitted with `source="bgc"`, `fragments[]`, `checks`, `confidence` and `alternatives`. D1 profile: recall 4/6 = 66.7% [30.0%, 90.3%], splice 0/4, junk FP 0/24; X15 recalls 3/3 real files with no bait stitch. Default raw/benchmark path untouched | n-fragment assembly exists only for PNG and only with `--max-fragments` (D-131); JPEG/PDF n-fragment and metadata/runlist-assisted reassembly remain unimplemented; the small D1 sample has wide CIs, is development evidence only, and published figures exclude B-06. |
+| B-06 | PARTIAL | green | Opt-in `--fragment-recovery` adds bounded two-fragment gap carving at cluster boundaries. Work units are authoritative, ordinary images are not deep-probed, joins are ranked by filler/header evidence, and only `verified` stitches are emitted with `source="bgc"`, `fragments[]`, `checks`, `confidence` and `alternatives`. D1 profile: recall 4/6 = 66.7% [30.0%, 90.3%], splice 0/4, junk FP 0/24; X15 recalls 3/3 real files with no bait stitch. Default raw/benchmark path untouched | n-fragment assembly exists only for PNG and only with `--max-fragments` (D-131); JPEG/PDF n-fragment and metadata/runlist-assisted reassembly remain unimplemented; the small D1 sample has wide CIs, is development evidence only, and published figures exclude B-06. D-152 (2026-12-16) extends the stage to every supported type; an MP4 stitch is `structural`, never `verified`. |
 | B-07 | PARTIAL | green | JPEG/PNG prefix salvage; `status=truncated` + `validated_bytes`; H-21 now rebuilds PDF xref/trailer, appends real JPEG/PNG footers, and labels `repaired` only after revalidation. No `--salvage` flag; generic marker/chunk truncation is a disclosed `[SHOULD]` skip (D-47). |
 | B-08 | PARTIAL | green | `--manifest`, `--hash-image`, `--case-id`/`--examiner`, full exit codes. No carve-phase progress/`--resume`/`--dry-run`/`verify`/`check`/`extract`/`--json-lines`/completions/man. |
 | B-09 | OPEN | - | Per-file `notes[]` present; no fixture + test per variant (APNG, xref stream, `/Encrypt`…); no format support table. |
@@ -4675,4 +4675,120 @@ Evidence: cargo test --all-features: 681 passed, 0 failed, 10 ignored;
 Backup: a bundle of every branch, saved outside the repository before any
         deletion.
 Decision: D-150.
+```
+
+
+### Deleted files above the size limit — D-151 (2026-12-16)
+
+```text
+Task: owner report: a deleted 501,597,639-byte MP4 in four NTFS fragments came
+        out of `scan --types mp4 --max-size 600M --max-truncated-size 600M
+        --max-memory 8G` as a 314 MiB `partial` file, and `--metadata`, which
+        follows the NTFS run list, recovered nothing without saying why.
+Change: one per-entry bound, `MetadataLimits::max_entry_bytes` (the smallest
+        of --max-size, --max-memory minus the container cache and
+        --max-output), replaces five limits that disagreed, among them a
+        hard-coded 64 MiB per NTFS attribute and a cumulative total; an entry
+        above it is clipped to a `partial` row (`truncated_by_limits`) for
+        NTFS, FAT32 and exFAT, with a named METADATA_TRUNCATED_BY_LIMITS or
+        METADATA_MEMORY_LIMIT warning (exit 3); a metadata row that extends a
+        carved prefix and the carved row are cross-referenced
+        (`extends_seq_N`, `extended_by_seq_M`); the informational
+        PARTIAL_AT_EXTENT_END hint points a partial carve at `--metadata`;
+        TRUNCATED_TOO_LARGE names the deleted file; the MP4 analyzer no longer
+        says "no mdat box" for a buffer cut inside mdat. Library API:
+        MetadataLimits loses five fields and gains max_entry_bytes.
+Tests: nine integration tests in tests/metadata.rs (seven fail on the build
+        before D-151, run on a copy of HEAD; two are controls that pass on
+        both), four unit tests in src/scan/tests/metadata_limits.rs and two in
+        src/signatures/mp4.rs.
+Evidence: on the owner's NTFS image the same command plus --metadata
+        recovers 501,597,639 bytes, byte-identical to `icat` of MFT record
+        49; the last 3,524,039 bytes are zero because the
+        file's initialised size ends before them, so the row is `partial`
+        (`uninitialized_tail`). With default limits the run names the file and
+        exits 3 instead of reporting an anonymous parse failure.
+Decision: D-151.
+```
+
+
+### B-06 fragment recovery for every supported type — D-152 (2026-12-16)
+
+```text
+Task: owner request: FileType::supports_fragment_join covers JPEG, PNG and PDF
+        only; make it cover the remaining types, to production standard.
+Change: src/scan/fragments/kinds.rs (new) holds a JoinProfile per type: how the
+        end of a split file is found, which carve is a valid head, what a
+        stitch has to show, and whether a rival stitch is looked for. ZIP,
+        DOCX, XLSX, PPTX: end-of-central-directory record, `verified` by entry
+        CRC-32. RAR: end-of-archive block, `verified` by entry CRC-32.
+        SQLite: declared length, page walk plus b-tree or freelist-trunk pages
+        on both sides of the junction. MP4: moov or declared length, written
+        `structural` only when NAL units of a video sample behind the
+        junction check out. A rival stitch makes the first `suspect`, with
+        join_alternatives (`sqlite_join_ambiguous`, `mp4_join_ambiguous`);
+        join.method gains sqlite_page_walk and mp4_nal_walk in
+        docs/report.schema.json. The footer scan runs for head kinds only,
+        the gap rule knows SQLite and MP4 headers, and --verified-only is
+        applied again after B-06. New helpers in the zip, rar, sqlite and mp4
+        analyzers.
+Tests: 20 integration tests in tests/fragment_kinds.rs (one ignored full
+        sweep of 1,253 scans), 13 in src/scan/tests/fragment_kinds.rs, 6 in
+        src/scan/fragments/ambiguity_tests.rs and 17 in the analyzers; new
+        fixture tests/fixtures/d152_btree.sqlite (make_d152.py). The
+        --verified-only leak and the SQLite junction rule were found by
+        failing tests and a sweep, then fixed.
+Evidence: cargo test --all-features: 751 passed, 0 failed, 11 ignored (was 681
+        passed, 10 ignored); the ignored sweep, every cut of every fixture
+        with the tail whole and with its first cluster missing, 1,253 scans:
+        no wrong stitch and no stitch with a cluster missing. Exact stitches:
+        ZIP 7/7, DOCX 12/12 and 75/75, XLSX 27/27, PPTX 55/55, RAR 8/8 and
+        7/7, SQLite of b-tree pages 145/149, MP4 28/33 and 17/24, the two
+        overflow-heavy D-137 databases 10/131 and 3/93; bzip2 ZIP and packed
+        RAR 0 (not checkable, by design). On the owner's NTFS image a scan of every type
+        with --fragment-recovery returns the same 48 rows as without it and
+        as the build before D-152. Both builds stop at the wall-clock
+        --frag-time-limit (FRAGMENT_TIME_LIMIT, about 11 s), so this shows
+        that no wrong stitch was added on that image, not that B-06 finished
+        or that the new types are cheap; the owner's MP4 is not stitched
+        (four fragments, gaps are other files' data).
+        scripts/gate.sh (toolchain 1.100.1): GATE GREEN. fmt, clippy -D
+        warnings, the H-22 size and argument lints, tests, doc -D warnings,
+        cargo deny, MSRV 1.88 check, release build, G9 (66 options, 762
+        tests), H-31 status labels, the perf gates, coverage (at least 70 %
+        of lines), the review repro (35 scenarios, 0 failures, 0 XPASS; X15
+        and X24 pass), X08b/X26 and the benchmark smoke all pass. The H-22
+        lint failed on the first run: try_fragment_join had 128 lines, 120
+        are allowed, so its budget reservation became reserve_stitch.
+        SKIPPED: actionlint (not installed), fuzz smoke (cargo-fuzz not
+        installed), bench image generation, golden, R7 and R8 (the bench disk
+        images need root), X08 (no RSS harness), X17 (qemu-img missing),
+        O-RAW-T1 and O-E01-T1 (no image). The 19 fuzz targets compile against
+        the new MetadataLimits and B-06 code (`cargo +nightly-2026-12-14 check
+        --manifest-path fuzz/Cargo.toml --bins --locked`) but were not run:
+        cargo-fuzz is not installed. The G8 gate prints REGRESSION for
+        rand64m (1.45x the committed baseline; advisory without --strict); the
+        build before D-152 measures the same 0.043 s on this machine, so it
+        is not caused by D-152. The advisory numeric-cast count went from 269
+        to 272 (not gated).
+Decision: D-152.
+```
+
+### Review fixes for D-151 and D-152 (2026-12-17)
+
+```text
+Task: owner request after an independent review of c4f7b31: fix all seven
+        findings.
+Change: (1) a deleted entry clipped by the per-entry cap is kept whatever
+        --max-truncated-size says (src/scan/metadata.rs); with the defaults it
+        was dropped after a 64 MiB read. (2) fuzz_fragment_footers runs the
+        footer search, every footer reader and the declared lengths under the
+        fuzz_fragment_join target. (3) SQLite plain validation keeps one page
+        map again; the junction check alone keeps two. (4) An ambiguous join
+        reports the evidence of the stitch whose bytes it writes. (5)
+        CHANGELOG states the join.method schema change. (6) One EOCD scan for
+        the ZIP family; declared lengths read once per head. (7) A clipped
+        entry stopped by --max-output is not counted as clipped; RAR footers
+        are taken in image order.
+Decision: D-151 and D-152 amendments.
 ```

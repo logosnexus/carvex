@@ -377,6 +377,7 @@ struct ScanArgs {
     max_regions: u64,
     /// Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps)
     /// Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32.
+    /// Every type is joined; MP4 joins are structural, the others verified.
     /// PNG chunk-CRC gaps require both --fragment-recovery and --validate decode;
     /// with --fragment-recovery alone those gaps are not joined. A unique CRC match
     /// is still checked by deep decode validation; ambiguous joins are suspect.
@@ -1562,6 +1563,13 @@ fn merge_metadata_report(
 ) {
     let mut added_bytes = 0u64;
     for result in results {
+        // D-151: a new row that extends a carved prefix is cross-referenced
+        // from the carved row; neither row nor file is changed otherwise.
+        if let Some(row) = result.extends.and_then(|index| report.files.get_mut(index)) {
+            row.metadata_notes
+                .get_or_insert_with(Vec::new)
+                .push(format!("extended_by_seq_{}", result.file.seq));
+        }
         match result
             .attach_to
             .and_then(|index| report.files.get_mut(index))
@@ -1594,12 +1602,20 @@ fn merge_metadata_report(
             stats.mft_scanned, stats.mft_skipped, stats.mft_unscanned
         )
     };
+    let limited = if stats.clipped == 0 && stats.extended == 0 {
+        String::new()
+    } else {
+        format!(
+            "; {} file(s) clipped by a size or memory limit, {} extend a carved prefix",
+            stats.clipped, stats.extended
+        )
+    };
     report.warnings.push(Warning::new(
         "METADATA",
         format!(
             "deleted-metadata pass examined {} candidate(s), added {} file(s), \
-             annotated {} existing row(s) and suppressed {} duplicate(s){}",
-            stats.candidates, stats.added, stats.attached, stats.duplicates, mft
+             annotated {} existing row(s) and suppressed {} duplicate(s){}{}",
+            stats.candidates, stats.added, stats.attached, stats.duplicates, limited, mft
         ),
     ));
 }

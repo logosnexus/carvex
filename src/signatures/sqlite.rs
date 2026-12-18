@@ -23,7 +23,8 @@ use super::{
 
 /// The 16-byte magic string, including its NUL terminator.
 pub const MAGIC: &[u8; 16] = b"SQLite format 3\0";
-const HEADER_LEN: usize = 100;
+/// Length of the database header, in bytes.
+pub(crate) const HEADER_LEN: usize = 100;
 /// Byte offset of the lock-byte ("pending byte") page.
 const PENDING_BYTE: u64 = 0x4000_0000;
 /// Cap on one assembled schema record (local part plus overflow).
@@ -154,6 +155,17 @@ pub(crate) fn parse_header(data: &[u8]) -> Result<Header, String> {
     Ok(header)
 }
 
+/// D-152: the database size in bytes that the header at the start of `data`
+/// declares (page size times page count), when the header is valid and its
+/// page count is trustworthy. B-06 uses it as the length of a split database.
+pub(crate) fn declared_len(data: &[u8]) -> Option<u64> {
+    if data.len() < HEADER_LEN {
+        return None;
+    }
+    let header = parse_header(data).ok()?;
+    u64::from(header.page_size).checked_mul(u64::from(header.page_count))
+}
+
 /// Cheap pre-filter on the bytes after the magic string.
 pub(crate) fn plausible_header(buf: &[u8], rel: usize) -> bool {
     let (Some(raw_page), Some(fractions)) = (be16(buf, rel + 16), buf.get(rel + 21..rel + 24))
@@ -281,6 +293,11 @@ struct Walker<'a> {
     data: &'a [u8],
     header: Header,
     used: Vec<u64>,
+    /// D-152: pages whose own content was parsed: b-tree pages and freelist
+    /// trunks. Overflow pages are followed by their link only, and nothing
+    /// reads a freelist leaf or a pointer-map page. Empty, and never written,
+    /// unless the walk is a junction check: plain validation does not pay for it.
+    checked: Vec<u64>,
     work: Option<&'a WorkMeter>,
     roots: Vec<u32>,
     btree_pages: u64,
@@ -308,6 +325,31 @@ impl<'a> Walker<'a> {
         }
         *word |= bit;
         Ok(())
+    }
+
+    /// Record that the content of `page` was parsed.
+    fn mark_checked(&mut self, page: u32) {
+        let index = (page as usize).saturating_sub(1);
+        if let Some(word) = self.checked.get_mut(index / 64) {
+            *word |= 1u64 << (index % 64);
+        }
+    }
+
+    fn is_checked(&self, page: u32) -> bool {
+        let index = (page as usize).saturating_sub(1);
+        self.checked
+            .get(index / 64)
+            .is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+    }
+
+    /// The first page that nothing used, if any.
+    fn first_unused(&self) -> Option<u32> {
+        (1..=self.header.page_count).find(|p| {
+            let index = (*p - 1) as usize;
+            self.used
+                .get(index / 64)
+                .is_none_or(|w| w & (1u64 << (index % 64)) == 0)
+        })
     }
 
     fn page(&self, page: u32) -> Result<&'a [u8], String> {
@@ -472,6 +514,7 @@ impl<'a> Walker<'a> {
                 last_key = Some(key);
             }
         }
+        self.mark_checked(page);
         Ok(Ok(()))
     }
 
@@ -574,6 +617,7 @@ impl<'a> Walker<'a> {
                     return Ok(Err(e));
                 }
             }
+            self.mark_checked(trunk);
             total += 1 + u64::from(leaves);
             trunk = next;
         }
@@ -692,6 +736,96 @@ fn schema_root(record: &[u8]) -> Option<u32> {
     u32::try_from(root).ok().filter(|r| *r > 0)
 }
 
+/// A page walk that accounted for every page of the database.
+struct Walked<'a> {
+    walker: Walker<'a>,
+    /// B-trees walked: the schema and every root it names.
+    trees: usize,
+    free: u64,
+    special: u64,
+}
+
+/// The page accounting walk that validation and the junction check share.
+/// `Ok(Err(reason))` when a page is missing, used twice or malformed.
+/// `maps` is [`PageMaps::Used`] for validation and [`PageMaps::UsedAndChecked`]
+/// for the junction check, which also records the pages whose content was parsed.
+fn walk<'a>(
+    data: &'a [u8],
+    header: Header,
+    maps: PageMaps,
+    work: Option<&'a WorkMeter>,
+) -> Step<Walked<'a>> {
+    let words = (header.page_count as usize).div_ceil(64);
+    let checked = match maps {
+        PageMaps::Used => Vec::new(),
+        PageMaps::UsedAndChecked => vec![0u64; words],
+    };
+    let mut walker = Walker {
+        data,
+        header,
+        used: vec![0u64; words],
+        checked,
+        work,
+        roots: Vec::new(),
+        btree_pages: 0,
+        overflow_pages: 0,
+    };
+    let special = match walker.special_pages() {
+        Ok(n) => n,
+        Err(e) => return Ok(Err(e)),
+    };
+    if let Err(e) = walker.tree(1, true)? {
+        return Ok(Err(format!("schema b-tree: {e}")));
+    }
+    let roots = std::mem::take(&mut walker.roots);
+    for root in &roots {
+        if let Err(e) = walker.tree(*root, false)? {
+            return Ok(Err(format!("b-tree rooted at page {root}: {e}")));
+        }
+    }
+    let free = match walker.freelist()? {
+        Ok(n) => n,
+        Err(e) => return Ok(Err(e)),
+    };
+    if free != u64::from(header.freelist_count) {
+        return Ok(Err(format!(
+            "freelist holds {free} page(s), header says {}",
+            header.freelist_count
+        )));
+    }
+    if let Some(page) = walker.first_unused() {
+        return Ok(Err(format!("page {page} is never used")));
+    }
+    Ok(Ok(Walked {
+        walker,
+        trees: roots.len() + 1,
+        free,
+        special,
+    }))
+}
+
+/// Which page maps a walk keeps; each is one bit a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageMaps {
+    /// The map of used pages that validation needs.
+    Used,
+    /// D-152: also the map of pages whose content was parsed, for the
+    /// junction check of a stitched database.
+    UsedAndChecked,
+}
+
+/// Whether the page maps of a database of `header.page_count` pages fit the
+/// validator's memory budget. Plain validation keeps one map, so it accepts
+/// the same databases as before D-152; the junction check keeps two.
+fn page_maps_fit(header: &Header, maps: PageMaps, limits: ValidationLimits) -> bool {
+    let words = (header.page_count as usize).div_ceil(64) as u64;
+    let per_word = match maps {
+        PageMaps::Used => 8,
+        PageMaps::UsedAndChecked => 16,
+    };
+    words.saturating_mul(per_word) <= limits.max_validator_memory
+}
+
 /// Decode validation: every page of the database is accounted for exactly
 /// once by the b-trees, overflow chains, freelist and special pages.
 pub(crate) fn validate_meter(
@@ -711,8 +845,7 @@ pub(crate) fn validate_meter(
             header.page_count
         )));
     }
-    let words = (header.page_count as usize).div_ceil(64);
-    if (words as u64).saturating_mul(8) > limits.max_validator_memory {
+    if !page_maps_fit(&header, PageMaps::Used, limits) {
         return Ok(ValidationDetail {
             validation: Validation::Unverified,
             notes: vec!["page map exceeds validator budget".into()],
@@ -720,54 +853,18 @@ pub(crate) fn validate_meter(
             validated_bytes: 0,
         });
     }
-    let mut walker = Walker {
-        data,
-        header,
-        used: vec![0u64; words],
-        work,
-        roots: Vec::new(),
-        btree_pages: 0,
-        overflow_pages: 0,
+    let walked = match walk(data, header, PageMaps::Used, work)? {
+        Ok(walked) => walked,
+        Err(reason) => return Ok(failed(reason)),
     };
-    let special = match walker.special_pages() {
-        Ok(n) => n,
-        Err(e) => return Ok(failed(e)),
-    };
-    if let Err(e) = walker.tree(1, true)? {
-        return Ok(failed(format!("schema b-tree: {e}")));
-    }
-    let roots = std::mem::take(&mut walker.roots);
-    for root in &roots {
-        if let Err(e) = walker.tree(*root, false)? {
-            return Ok(failed(format!("b-tree rooted at page {root}: {e}")));
-        }
-    }
-    let free = match walker.freelist()? {
-        Ok(n) => n,
-        Err(e) => return Ok(failed(e)),
-    };
-    if free != u64::from(header.freelist_count) {
-        return Ok(failed(format!(
-            "freelist holds {free} page(s), header says {}",
-            header.freelist_count
-        )));
-    }
-    let unused = (1..=header.page_count).find(|p| {
-        let index = (*p - 1) as usize;
-        walker
-            .used
-            .get(index / 64)
-            .is_none_or(|w| w & (1u64 << (index % 64)) == 0)
-    });
-    if let Some(page) = unused {
-        return Ok(failed(format!("page {page} is never used")));
-    }
     let note = format!(
-        "{} b-tree(s): {} b-tree, {} overflow, {free} freelist and {special} special page(s); \
+        "{} b-tree(s): {} b-tree, {} overflow, {} freelist and {} special page(s); \
          all {} page(s) accounted for",
-        roots.len() + 1,
-        walker.btree_pages,
-        walker.overflow_pages,
+        walked.trees,
+        walked.walker.btree_pages,
+        walked.walker.overflow_pages,
+        walked.free,
+        walked.special,
         header.page_count
     );
     // The WAL note is already in the analysis notes.
@@ -777,6 +874,43 @@ pub(crate) fn validate_meter(
         checks: vec![ValidationCheck::new("sqlite_pages", Some(true), note)],
         validated_bytes: data.len() as u64,
     })
+}
+
+/// D-152: whether both pages next to the junction of a stitched database are
+/// pages whose own content the page walk parsed: b-tree pages, whose cells
+/// have to make sense, and freelist trunks. `head_len` is where the first
+/// fragment ends. Overflow pages are followed by their link only, and nothing
+/// reads a freelist leaf, so a stitch that meets one at the junction could
+/// have lost or replaced its bytes and still pass the walk.
+pub(crate) fn junction_checked(
+    data: &[u8],
+    head_len: u64,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+) -> Result<bool, WorkExhausted> {
+    let Ok(header) = parse_header(data) else {
+        return Ok(false);
+    };
+    if header.size() != Some(data.len())
+        || !page_maps_fit(&header, PageMaps::UsedAndChecked, limits)
+    {
+        return Ok(false);
+    }
+    let size = u64::from(header.page_size);
+    let (Some(last_head_byte), true) = (head_len.checked_sub(1), head_len < data.len() as u64)
+    else {
+        return Ok(false);
+    };
+    let (Ok(before), Ok(after)) = (
+        u32::try_from(last_head_byte / size + 1),
+        u32::try_from(head_len / size + 1),
+    ) else {
+        return Ok(false);
+    };
+    let Ok(walked) = walk(data, header, PageMaps::UsedAndChecked, work)? else {
+        return Ok(false);
+    };
+    Ok(walked.walker.is_checked(before) && walked.walker.is_checked(after))
 }
 
 fn failed(reason: String) -> ValidationDetail {
@@ -945,6 +1079,106 @@ mod tests {
                 let _ = validate_meter(&noisy, &a, ValidationLimits::default(), None);
             }
             noisy[i] = base[i];
+        }
+    }
+
+    /// `tiny_db` followed by a freelist trunk (page 3) and one freelist leaf
+    /// (page 4): two b-tree pages, one page whose list of leaves the walk reads
+    /// and one whose bytes nothing reads.
+    fn db_with_freelist() -> Vec<u8> {
+        let ps = 512usize;
+        let mut db = tiny_db();
+        db.resize(4 * ps, 0);
+        db[28..32].copy_from_slice(&4u32.to_be_bytes());
+        db[32..36].copy_from_slice(&3u32.to_be_bytes());
+        db[36..40].copy_from_slice(&2u32.to_be_bytes());
+        // Page 3 is the trunk: no next trunk, one leaf, page 4.
+        db[2 * ps + 4..2 * ps + 8].copy_from_slice(&1u32.to_be_bytes());
+        db[2 * ps + 8..2 * ps + 12].copy_from_slice(&4u32.to_be_bytes());
+        db
+    }
+
+    fn junction(db: &[u8], head_len: u64) -> bool {
+        junction_checked(db, head_len, ValidationLimits::default(), None).unwrap()
+    }
+
+    #[test]
+    fn d152_declared_len_is_page_size_times_page_count() {
+        assert_eq!(declared_len(&tiny_db()), Some(1024));
+        assert_eq!(declared_len(&db_with_freelist()), Some(2048));
+        let mut bad = tiny_db();
+        bad[16..18].copy_from_slice(&1000u16.to_be_bytes());
+        assert_eq!(declared_len(&bad), None);
+        assert_eq!(declared_len(&tiny_db()[..99]), None);
+        assert_eq!(declared_len(&[]), None);
+    }
+
+    #[test]
+    fn d152_junction_between_pages_that_were_parsed_is_checked() {
+        let db = db_with_freelist();
+        assert_eq!(decode(&db).validation, Validation::Decoded);
+        // Inside page 1, between pages 1 and 2, inside page 2, and between the
+        // b-tree page 2 and the freelist trunk 3, whose leaf list is read.
+        for head_len in [300, 512, 700, 1024] {
+            assert!(junction(&db, head_len), "junction at {head_len}");
+        }
+    }
+
+    #[test]
+    fn d152_junction_against_a_page_nothing_reads_is_not_checked() {
+        let db = db_with_freelist();
+        // The freelist leaf (page 4) is beside the junction, or around it.
+        for head_len in [1536, 1600, 2047] {
+            assert!(!junction(&db, head_len), "junction at {head_len}");
+        }
+        // No junction at the ends of the file, or past them.
+        for head_len in [0, 2048, 2049, u64::MAX] {
+            assert!(!junction(&db, head_len), "junction at {head_len}");
+        }
+    }
+
+    #[test]
+    fn d152_junction_of_a_database_that_does_not_pass_the_walk_is_not_checked() {
+        let mut db = db_with_freelist();
+        // The leaf is listed twice, so a page is used twice and one never.
+        db[1024 + 4..1024 + 8].copy_from_slice(&2u32.to_be_bytes());
+        db[1024 + 12..1024 + 16].copy_from_slice(&4u32.to_be_bytes());
+        assert_ne!(decode(&db).validation, Validation::Decoded);
+        assert!(!junction(&db, 512));
+        // A database cut short is not the length its header declares.
+        assert!(!junction(&db_with_freelist()[..1536], 512));
+        // The page map does not fit the memory the validator may use.
+        let one_byte = ValidationLimits::new(1);
+        assert!(!junction_checked(&db_with_freelist(), 512, one_byte, None).unwrap());
+    }
+
+    /// Plain validation keeps one page map, as before D-152; only the junction
+    /// check pays for the second.
+    #[test]
+    fn d152_plain_validation_needs_only_the_used_page_map() {
+        let db = db_with_freelist();
+        let Need::Analyzed(a) = analyze(&db, true) else {
+            panic!("not analyzed");
+        };
+        // Four pages: one 8-byte word per map.
+        let one_map = ValidationLimits::new(8);
+        let detail = validate_meter(&db, &a, one_map, None).unwrap();
+        assert_eq!(detail.validation, Validation::Decoded, "{:?}", detail.notes);
+        assert!(!junction_checked(&db, 1024, one_map, None).unwrap());
+        assert!(junction_checked(&db, 1024, ValidationLimits::new(16), None).unwrap());
+    }
+
+    #[test]
+    fn d152_junction_check_never_panics() {
+        let db = db_with_freelist();
+        for cut in 0..db.len() {
+            let _ = junction_checked(&db[..cut], 512, ValidationLimits::default(), None);
+            let _ = declared_len(&db[..cut]);
+        }
+        let mut noisy = db;
+        for i in 0..noisy.len() {
+            noisy[i] = noisy[i].wrapping_mul(31).wrapping_add(7);
+            let _ = junction_checked(&noisy, 700, ValidationLimits::default(), None);
         }
     }
 }

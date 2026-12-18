@@ -160,9 +160,25 @@ for the common two-fragment case inside a FAT, exFAT or NTFS volume:
   a repeated pattern with a period of at most 32 bytes) and a gap that starts
   with **another file's header**. Random, high-entropy gaps are deliberately
   not joined.
-- A stitch is written only when its `validity` is `verified`. This favours
-  precision over recall: a random gap can leave a file unrecovered, but no
-  stitch is accepted without a deep proof.
+- A stitch is written only with a proof that depends on the type (D-152). This
+  favours precision over recall: a random gap can leave a file unrecovered, but
+  no stitch is accepted without it:
+  - JPEG, PNG and PDF end at their footer and must decode: `verified`.
+  - ZIP, DOCX, XLSX and PPTX end at the end-of-central-directory record, RAR at
+    its end-of-archive block, and the CRC-32 of every entry must match:
+    `verified`. Entries that cannot be checked (bzip2, compressed RAR data)
+    leave the archive `structural`, so it is not stitched.
+  - SQLite declares its length (`page_size * page_count`). The page walk must
+    pass, and the pages on both sides of the junction must be b-tree pages or
+    freelist trunks, because the walk never reads overflow payloads or
+    freelist leaves: `verified`. A database made mostly of overflow pages is
+    rarely stitched.
+  - MP4 ends at its `moov` box, or, with the index first, where the last box
+    its head reads ends. Nothing decodes the video, so the stitch is
+    `structural`, and only when the NAL units of the video samples behind the
+    junction check out and every gap cluster is explained.
+  - When a second stitch of a SQLite or MP4 head also passes, with other bytes,
+    the first is written as `suspect` and the alternatives are listed.
 - With `--validate decode`, a PNG split inside a chunk can also be joined when
   the chunk CRC-32 matches a candidate tail. `--max-fragments N` (2 to 8)
   chains up to eight PNG pieces this way. An ambiguous join is written once as
@@ -184,6 +200,15 @@ NTFS. The recovered names, sizes and times annotate the carved files and can
 add files that the carver did not find. They are reported, never used as
 output paths, and never on their own make a file `verified`. Orphan-MFT and
 orphan-directory scans are not implemented.
+
+A deleted file is rebuilt from its NTFS run list or FAT or exFAT cluster chain
+into one buffer, which the format analyzers then check like a carve. The
+buffer is limited by `--max-size`, `--max-memory` and `--max-output`; a larger
+file is kept as a prefix and named in a warning rather than dropped. A row that
+extends the carve at the same offset does not replace it: both rows stay, each
+pointing at the other in `metadata_notes`. When a normal scan ends a `partial`
+file exactly at the end of its free extent, it suggests `--metadata`, because
+that is how a fragmented file looks to a carver.
 
 ## 10. Writing outputs
 

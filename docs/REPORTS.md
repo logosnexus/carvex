@@ -65,8 +65,8 @@ Two fields describe every file, and they answer different questions.
 | `validity` | Meaning |
 |---|---|
 | `verified` | Deep checks passed (`--validate decode`, or a fragment join proven by the deep validator). |
-| `structural` | The structure is intact; the payload was not decoded. |
-| `suspect` | An integrity check failed, for example a PNG chunk CRC. The file is still written; `checks[]` names the failing check and its offset. |
+| `structural` | The structure is intact; the payload was not decoded. An MP4 fragment join is always `structural`. |
+| `suspect` | An integrity check failed, for example a PNG chunk CRC, or two different fragment joins of one SQLite, MP4 or PNG head both passed (`join_alternatives[]` lists them). The file is still written; `checks[]` names the failing check and its offset. |
 | `partial` | Only a prefix could be salvaged. |
 | `repaired` | The file was rebuilt with `--repair` and the rebuild passed deep validation. |
 
@@ -96,7 +96,7 @@ The JSON report (schema 2, the default) is described by the published
 | `unreadable_regions[]` | `{offset, len, reason}` for every source range that could not be read. |
 | `internal_errors[]` | A contained panic in one candidate's analysis, with its offset and type. |
 | `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |
-| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. |
+| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. A fragment join has `source: bgc`, two `fragments[]` and, when a method proved its geometry, a `join` block whose `method` is `png_chunk_crc`, `sqlite_page_walk` or `mp4_nal_walk`. |
 
 `--report-schema 1` writes the older schema-1 shape and omits every schema-2
 field. Published fields are never renamed or retyped; new information is only
@@ -188,6 +188,9 @@ Common warning codes:
 | `FS_BOOT_BACKUP_USED` | Sector 0 was unusable and the backup boot sector was used. |
 | `IMAGE_MODIFIED` | The source changed while it was being scanned. |
 | `FRAGMENT_CANDIDATE_LIMIT`, `FRAGMENT_TIME_LIMIT` | Fragment recovery stopped at its budget. |
+| `TRUNCATED_TOO_LARGE` | A truncated file was longer than `--max-truncated-size` and was not written. With `--metadata` the message names the deleted file. A deleted file that `--max-size`, `--max-memory` or `--max-output` shortened never gets it: it is kept as a partial row. |
+| `METADATA_TRUNCATED_BY_LIMITS`, `METADATA_MEMORY_LIMIT` | `--metadata` kept only the first bytes of a deleted file because `--max-size` (or `--max-output`) or `--max-memory` was lower than its declared size. One warning per file, up to 32 per code, naming the file and the flag to raise; the row is `partial` with `validity_reason: truncated_by_limits`. |
+| `PARTIAL_AT_EXTENT_END` | A `partial` carve ran to the end of its free extent, which is how a file split into fragments ends. Run again with `--metadata` to follow the file system's run list. Informational: it does not change the exit code. |
 | `CANDIDATE_PANIC` | One candidate's analysis panicked and was contained; the others continued. |
 | `SESSION_RESUMED`, `SESSION_NOT_SAVED` | A saved discovery session was used, or could not be saved. |
 | `INTERRUPTED` | Ctrl-C stopped the run (exit 4 or 130). |

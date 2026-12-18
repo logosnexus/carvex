@@ -566,6 +566,19 @@ fields; CSV columns are unchanged. Bounded warnings are
 `FRAGMENT_RECOVERY_SKIPPED`, `FRAGMENT_FOOTER_SCAN_FAILED`,
 `FRAGMENT_CANDIDATE_LIMIT` and `FRAGMENT_TIME_LIMIT`.
 
+**Update, 2026-12-16 (D-152).** B-06 now joins every supported type, not only
+JPEG, PNG and PDF, and the statements above that name those three describe the
+earlier build; they are not edited. A stitch of a ZIP, DOCX, XLSX, PPTX, RAR or
+SQLite file is `verified` as before; an MP4 stitch is `structural` and is
+written only when the NAL units of the video samples behind the junction check
+out. `join.method` gains `sqlite_page_walk` and `mp4_nal_walk`, and a second
+stitch of a SQLite or MP4 head that also passes makes the first `suspect`,
+with `join_alternatives[]` and the check `sqlite_join_ambiguous` or
+`mp4_join_ambiguous`. `--verified-only` is applied again after B-06. A sweep
+of every cut of the test fixtures (1,253 scans) found no wrong stitch and
+none when a cluster of the tail was missing. The S12 and D1 figures below
+are not repeated for the new types: they are not part of the frozen benchmark.
+
 The S12 acceptance case is an interleaved `[A1][B1][A2][B2]` FAT32 layout.
 Generated fixtures for JPEG, PNG and PDF recover the source files byte-exactly,
 including the PDF trailing line ending. The separate D1-style development
@@ -656,6 +669,20 @@ appended to the existing `METADATA` summary text (`; NTFS $MFT records: X
 scanned, Y skipped, Z unscanned`) rather than new JSON keys, so the report
 schema and exact-key default-report contract are unchanged. FAT recovery is
 unaffected.
+
+**Update, 2026-12-16 (D-151).** The size bounds above changed after a deleted
+501,597,639-byte MP4 in four NTFS fragments could not be recovered. One
+entry is now read up to the smallest of `--max-size`, the memory left under
+`--max-memory` and `--max-output`; a larger one keeps its prefix as a
+`partial` row (`validity_reason` `truncated_by_limits`, `size` the declared
+size, `carved_size` the bytes written) instead of being dropped, and a named
+`METADATA_TRUNCATED_BY_LIMITS` warning (exit 3) or `METADATA_MEMORY_LIMIT`
+says which file and which flag. `METADATA_MEMORY_LIMIT` therefore means one
+entry was shortened and no longer stops the pass. A metadata row that extends a
+carved prefix carries `extends_seq_N` and the carved row `extended_by_seq_M`
+in `metadata_notes`. The normal scan adds the informational
+`PARTIAL_AT_EXTENT_END` when a partial carve ends at its free extent. The
+figures in this section describe the earlier build and are not edited.
 
 The acceptance run in `bench/results/h28_h29_metadata.txt` used 100 synthetic
 FAT32 trials from the frozen corpus (deleted JPEG/PNG/PDF) — 100/100 exact,

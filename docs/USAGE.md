@@ -176,7 +176,11 @@ lazare scan disk.img -o photos --types jpeg,png
 `--min-size` (default 256 bytes) drops tiny carves and `--max-size` (default
 64 MiB) bounds how far past a header Lazare looks for the end of a file. Raise
 `--max-size` when looking for videos or large archives; a longer file is
-reported truncated at the limit.
+reported truncated at the limit. A truncated file longer than
+`--max-truncated-size` (default 16 MiB) is not written, so raise both for large
+files. `--metadata` reads a deleted file up to the same `--max-size`, within
+`--max-memory` and `--max-output`; a deleted file longer than that is kept as
+a partial row of its first bytes, whatever `--max-truncated-size` says.
 
 ### Validation, filtering and repair
 
@@ -233,14 +237,23 @@ default.
 - **`--metadata`** recovers deleted directory entries: names, sizes and times
   from FAT12/16/32, exFAT and NTFS (`$MFT`, including `$ATTRIBUTE_LIST`). It
   annotates carved files and can add files the carver missed. Recovered names
-  are reported, never used as output paths.
+  are reported, never used as output paths. NTFS run lists give the exact
+  fragments, so this is the way to recover a large file that is split into
+  several pieces: a carve ends at the end of its free extent and the report
+  says `PARTIAL_AT_EXTENT_END`. A file above `--max-size` keeps its first
+  bytes as a `partial` row and a warning names it (exit 3). A row that extends
+  a carved prefix is cross-referenced with `extends_seq_N` and
+  `extended_by_seq_M` in `metadata_notes`.
 - **`--fragment-recovery`** joins a file split into two fragments when the gap
   between them is filler (zeroes, a few distinct bytes or a short repeating
-  pattern) or starts with another file's header. A join is written only if the
-  deep validator proves the result. `--max-gap`, `--max-frag-candidates` and
-  `--frag-time-limit` bound it. With `--validate decode`, PNG pieces are also
-  joined by chunk CRC-32, and `--max-fragments N` (up to 8) chains more than
-  two PNG pieces.
+  pattern) or starts with another file's header. It works for every type; a
+  join is written only if the validator proves the result, as `verified` for
+  JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite, and as `structural`
+  for MP4, which nothing decodes (`--verified-only` withholds those). Its row
+  has `source: bgc` and, for PNG, SQLite and MP4, a `join` block that says what
+  proved it. `--max-gap`, `--max-frag-candidates` and `--frag-time-limit` bound
+  it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
+  `--max-fragments N` (up to 8) chains more than two PNG pieces.
 - **`--free-stream`** adds a pass over one volume's free space read as a single
   stream of concatenated free extents, to catch files fragmented in ascending
   order. It needs exactly one selected volume and never reads allocated
@@ -433,7 +446,7 @@ CLI, run `python3 bench/render_docs.py --write --lazare target/release/lazare`.
 | `--verified-only` | `off` | Only write files whose authoritative validity is verified |
 | `--dedupe-hashes` | `off` | Drop later files with an identical SHA-256; identical B-06 joins are always collapsed (L5) |
 | `--keep-nested` | `off` | Keep images/PDFs embedded inside a complete carved container |
-| `--fragment-recovery` | `off` | Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps) Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32. PNG chunk-CRC gaps require both --fragment-recovery and --validate decode; with --fragment-recovery alone those gaps are not joined. A unique CRC match is still checked by deep decode validation; ambiguous joins are suspect |
+| `--fragment-recovery` | `off` | Opt in to bounded B-06 gap carving (filler/header gaps; PNG chunk-CRC gaps) Filler is zero/low-cardinality (<=8 distinct bytes) or a repeated period <=32. Every type is joined; MP4 joins are structural, the others verified. PNG chunk-CRC gaps require both --fragment-recovery and --validate decode; with --fragment-recovery alone those gaps are not joined. A unique CRC match is still checked by deep decode validation; ambiguous joins are suspect |
 | `--max-gap <MAX_GAP>` | `16` | Maximum gap between joined fragments, in clusters (B-06) |
 | `--max-frag-candidates <MAX_FRAG_CANDIDATES>` | `1024` | Maximum candidate joins evaluated by B-06 |
 | `--frag-time-limit <FRAG_TIME_LIMIT>` | `5000` | Wall-clock budget for B-06, in milliseconds |

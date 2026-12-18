@@ -224,6 +224,9 @@ struct TopWalk {
     boxes: Vec<BoxAt>,
     end: usize,
     stop: TopStop,
+    /// Kind of the box the read limit cut, when its header was readable
+    /// (D-151). A cut `mdat` is not a missing `mdat`.
+    cut: Option<[u8; 4]>,
 }
 
 enum TopOutcome {
@@ -245,6 +248,7 @@ fn walk_top(
     };
     let mut boxes = Vec::new();
     let mut pos = ftyp_end;
+    let mut cut = None;
     let stop = loop {
         charge(work, 16)?;
         if boxes.len() >= MAX_TOP_BOXES {
@@ -263,7 +267,10 @@ fn walk_top(
             // longer read decides (H-47).
             Header::Short { .. } if !at_limit => return Ok(TopOutcome::More),
             Header::Short { kind: None, .. } => break TopStop::Clean,
-            Header::Short { .. } => break TopStop::Cut,
+            Header::Short { kind } => {
+                cut = kind;
+                break TopStop::Cut;
+            }
         }
     };
     let end = if stop == TopStop::Cut {
@@ -276,6 +283,7 @@ fn walk_top(
         boxes,
         end,
         stop,
+        cut,
     }))
 }
 
@@ -460,7 +468,10 @@ fn analyze_inner(
             if !movie.has_mvhd {
                 problems.push("moov has no movie header (mvhd)".to_string());
             }
-            if !media && movie.tracks.iter().any(|t| t.stco.is_some()) {
+            // D-151: an `mdat` the carve cut off exists; only a file whose
+            // walk found no media box at all lacks one.
+            let media_cut = matches!(walk.cut, Some(kind) if kind == *b"mdat" || kind == *b"moof");
+            if !media && !media_cut && movie.tracks.iter().any(|t| t.stco.is_some()) {
                 problems.push("tracks index samples but the file has no mdat box".to_string());
             }
         }
@@ -644,25 +655,37 @@ fn check_nals(data: &[u8], start: u64, end: u64, len_size: u8) -> Result<u64, St
     Ok(units)
 }
 
-/// Check one track's samples. Returns the number of NAL-checked samples.
+/// What walking one track's samples found.
+struct TrackCheck {
+    /// Samples walked as H.264/H.265 NAL units.
+    nal_checked: u64,
+    /// Where the last of them starts (D-152).
+    last_nal_start: Option<u64>,
+}
+
+/// Check one track's samples.
 fn check_track(
     data: &[u8],
     track: &Track,
     mdats: &[(u64, u64)],
     work: Option<&WorkMeter>,
-) -> Result<Result<u64, String>, WorkExhausted> {
+) -> Result<Result<TrackCheck, String>, WorkExhausted> {
     let tables = match Tables::new(data, track) {
         Ok(tables) => tables,
         Err(reason) if track.stco.is_none() && track.stsz.is_none() => {
             // A track with no sample tables at all (some chapter or
             // reference tracks) holds nothing to check.
             let _ = reason;
-            return Ok(Ok(0));
+            return Ok(Ok(TrackCheck {
+                nal_checked: 0,
+                last_nal_start: None,
+            }));
         }
         Err(reason) => return Ok(Err(reason)),
     };
     let mut sample = 0u32;
     let mut nal_checked = 0u64;
+    let mut last_nal_start = None;
     for entry in 0..tables.stsc_count {
         let Some((first, per_chunk)) = tables.stsc_entry(entry) else {
             return Ok(Err("sample-to-chunk entry is cut".into()));
@@ -699,6 +722,7 @@ fn check_track(
                         Err(reason) => return Ok(Err(reason)),
                     }
                     nal_checked += 1;
+                    last_nal_start = last_nal_start.max(Some(offset));
                 }
                 offset = end;
                 sample += 1;
@@ -711,7 +735,10 @@ fn check_track(
             tables.count
         )));
     }
-    Ok(Ok(nal_checked))
+    Ok(Ok(TrackCheck {
+        nal_checked,
+        last_nal_start,
+    }))
 }
 
 fn partial(note: String) -> ValidationDetail {
@@ -758,7 +785,7 @@ pub(crate) fn validate_meter(
     for track in &movie.tracks {
         match check_track(data, track, &mdats, work)? {
             Ok(checked) => {
-                nal_samples += checked;
+                nal_samples += checked.nal_checked;
                 if track.nal_len.is_none() && track.stco.is_some() {
                     unchecked.push(track_summary(track));
                 }
@@ -808,6 +835,99 @@ pub(crate) fn validate_meter(
         checks,
         validated_bytes: 0,
     })
+}
+
+/// D-152: the kind and total size of the box whose header starts `window`.
+/// `None` when the header is cut, malformed or of unknown size (size 0 runs to
+/// the end of the file).
+pub(crate) fn box_head(window: &[u8]) -> Option<([u8; 4], u64)> {
+    let size = u64::from(be32(window, 0)?);
+    let kind = fourcc(window, 4)?;
+    match size {
+        0 | 2..=7 => None,
+        1 => be64(window, 8)
+            .filter(|&large| large >= 16)
+            .map(|large| (kind, large)),
+        size => Some((kind, size)),
+    }
+}
+
+/// D-152: the size of the `moov` box whose size field starts `window`, when
+/// its first child is the movie header: the mark of a real movie box rather
+/// than four data bytes that happen to spell `moov`. B-06 uses it to find
+/// where a split file with its index at the end stops.
+pub(crate) fn moov_len(window: &[u8]) -> Option<u64> {
+    let size = be32(window, 0).filter(|&size| size >= 16)?;
+    let child = be32(window, 8).filter(|&child| child >= 8)?;
+    let is_movie = fourcc(window, 4)? == *b"moov" && fourcc(window, 12)? == *b"mvhd";
+    (is_movie && size - 8 >= child).then_some(u64::from(size))
+}
+
+/// Top-level boxes B-06 follows from a head's `ftyp` (D-152).
+const MAX_DECLARED_HOPS: usize = 64;
+
+/// D-152: the length of an MP4 file whose first top-level boxes are readable,
+/// when they include both the movie box and the media data box: where the
+/// last readable top-level box ends. `window(at)` returns the 16 bytes at
+/// `at` bytes from the file start, if they can be read.
+///
+/// The boxes of a file split in two are only readable up to the split, so the
+/// chain ends at the media data box of a file with its index in front, and at
+/// no media data box for one with its index behind it (which B-06 finds by
+/// its footer instead). The result assumes the file ends with the last box it
+/// reads: a trailing box after the media data is lost from a stitched file.
+pub(crate) fn declared_len(mut window: impl FnMut(u64) -> Option<[u8; 16]>) -> Option<u64> {
+    let (kind, size) = box_head(&window(0)?)?;
+    if kind != *b"ftyp" || size > MAX_FTYP as u64 {
+        return None;
+    }
+    let (mut at, mut movie, mut media) = (size, false, false);
+    for _ in 0..MAX_DECLARED_HOPS {
+        let Some((kind, size)) = window(at)
+            .and_then(|bytes| box_head(&bytes))
+            .filter(|(kind, _)| TOP_LEVEL.contains(&kind))
+        else {
+            break;
+        };
+        at = at.checked_add(size)?;
+        movie |= kind == *b"moov";
+        media |= kind == *b"mdat";
+    }
+    (movie && media).then_some(at)
+}
+
+/// D-152: where the last H.264/H.265 sample of the complete MP4 file `data`
+/// starts, when every sample of every track checks out (the walk of
+/// [`validate_meter`]). `None` when the file is not complete, is fragmented,
+/// has a bad sample or has no video samples to walk.
+///
+/// A stitched file is proven only where a checked sample lies after the
+/// junction: such a sample is an exact sequence of NAL units, which a tail
+/// taken from the wrong place cannot be.
+pub(crate) fn last_video_sample_start(
+    data: &[u8],
+    work: Option<&WorkMeter>,
+) -> Result<Option<u64>, WorkExhausted> {
+    let walk = match walk_top(data, true, work)? {
+        TopOutcome::Walk(walk) if walk.stop == TopStop::Clean => walk,
+        _ => return Ok(None),
+    };
+    let Some(moov) = walk.boxes.iter().find(|b| &b.kind == b"moov") else {
+        return Ok(None);
+    };
+    let movie = parse_moov(data, moov, work)?;
+    if movie.fragmented || walk.boxes.iter().any(|b| &b.kind == b"moof") {
+        return Ok(None);
+    }
+    let mdats = mdat_ranges(&walk.boxes);
+    let mut last = None;
+    for track in &movie.tracks {
+        match check_track(data, track, &mdats, work)? {
+            Ok(checked) => last = last.max(checked.last_nal_start),
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(last)
 }
 
 /// Cheap header filter at the candidate start (the `ftyp` size field).
@@ -990,6 +1110,33 @@ mod tests {
         assert_eq!(a.end, cut);
     }
 
+    /// D-151: a cut `mdat` is a box that exists. A faststart file whose media
+    /// data runs past the carve must not be reported as having no `mdat`.
+    #[test]
+    fn d151_cut_mdat_is_not_reported_as_missing() {
+        let data = movie(b"isom", &samples(), true);
+        let cut = &data[..data.len() - 10];
+        let a = analysis(analyze(cut, true, None));
+        assert!(!a.complete);
+        let shown = format!("{:?} {:?}", a.notes, a.integrity_checks);
+        assert!(!shown.contains("no mdat"), "{shown}");
+        assert!(
+            a.notes.iter().any(|n| n.contains("runs past the end")),
+            "{:?}",
+            a.notes
+        );
+    }
+
+    /// D-151: a cut `mdat` without any `moov` stays rejected, as before; only
+    /// the false "no mdat" problem is gone.
+    #[test]
+    fn d151_cut_mdat_without_moov_is_still_rejected() {
+        let data = movie(b"isom", &samples(), false);
+        let moov = memchr::memmem::find(&data, b"moov").unwrap() - 4;
+        let cut = &data[..moov - 10];
+        assert!(matches!(analyze(cut, true, None), Need::Reject(_)));
+    }
+
     #[test]
     fn d142_garbage_never_panics() {
         let data = movie(b"isom", &samples(), true);
@@ -1002,6 +1149,146 @@ mod tests {
             if let Need::Analyzed(a) = analyze(&noisy, true, None) {
                 let _ = validate_meter(&noisy, &a, ValidationLimits::default(), None);
             }
+        }
+    }
+
+    /// The sixteen bytes at `at` of `data`, the way B-06 reads a head.
+    fn head_window(data: &[u8]) -> impl FnMut(u64) -> Option<[u8; 16]> + '_ {
+        move |at| {
+            let at = usize::try_from(at).ok()?;
+            data.get(at..at + 16)?.try_into().ok()
+        }
+    }
+
+    #[test]
+    fn d152_box_head_reads_a_size_and_refuses_the_rest() {
+        assert_eq!(box_head(&boxed(b"free", &[0; 4])), Some((*b"free", 12)));
+        let mut large = 1u32.to_be_bytes().to_vec();
+        large.extend_from_slice(b"mdat");
+        large.extend_from_slice(&(1u64 << 33).to_be_bytes());
+        assert_eq!(box_head(&large), Some((*b"mdat", 1 << 33)));
+        // A box that runs to the end of the file has no size to read, a size
+        // below the header's own is wrong, and a 64-bit size has to be one.
+        assert_eq!(box_head(&[0, 0, 0, 0, b'm', b'd', b'a', b't']), None);
+        assert_eq!(box_head(&[0, 0, 0, 7, b'm', b'd', b'a', b't']), None);
+        let mut small = large.clone();
+        small[8..16].copy_from_slice(&15u64.to_be_bytes());
+        assert_eq!(box_head(&small), None);
+        assert_eq!(box_head(&large[..12]), None);
+        assert_eq!(box_head(&[]), None);
+    }
+
+    /// The `moov` box of a movie with its index last, and where it starts.
+    fn moov_of(data: &[u8]) -> (usize, usize) {
+        let start = data.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        (start, data.len() - start)
+    }
+
+    #[test]
+    fn d152_moov_len_needs_a_movie_header_inside_the_box() {
+        let data = movie(b"isom", &samples(), false);
+        let (start, len) = moov_of(&data);
+        assert_eq!(moov_len(&data[start..start + 16]), Some(len as u64));
+        // Four data bytes that spell `moov` are not a movie box.
+        let mut other = data.clone();
+        other[start + 12..start + 16].copy_from_slice(b"free");
+        assert_eq!(moov_len(&other[start..start + 16]), None);
+        let mut other = data.clone();
+        other[start + 4..start + 8].copy_from_slice(b"moox");
+        assert_eq!(moov_len(&other[start..start + 16]), None);
+        // The movie header cannot be larger than the box that holds it.
+        let mut other = data;
+        other[start + 8..start + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(moov_len(&other[start..start + 16]), None);
+        assert_eq!(moov_len(&[0u8; 8]), None);
+        assert_eq!(moov_len(&[]), None);
+    }
+
+    #[test]
+    fn d152_declared_len_ends_where_the_last_readable_box_ends() {
+        for moov_first in [true, false] {
+            let data = movie(b"isom", &samples(), moov_first);
+            let all = declared_len(head_window(&data));
+            assert_eq!(all, Some(data.len() as u64), "moov first: {moov_first}");
+        }
+        // A file split in the media data: its head reads up to the media data
+        // box and the box after it is not there.
+        let data = movie(b"isom", &samples(), true);
+        let mdat = data.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        let head = &data[..mdat + 20];
+        assert_eq!(declared_len(head_window(head)), Some(data.len() as u64));
+    }
+
+    #[test]
+    fn d152_declared_len_wants_a_movie_and_media_data_in_the_head() {
+        let data = movie(b"isom", &samples(), false);
+        let mdat = data.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        // Index last, split in the media data: no movie box in the head.
+        assert_eq!(declared_len(head_window(&data[..mdat + 20])), None);
+        // Not an MP4 file: the head must start with `ftyp`.
+        let mut other = data;
+        other[4..8].copy_from_slice(b"free");
+        assert_eq!(declared_len(head_window(&other)), None);
+        // A box of another kind ends the chain before the media data.
+        let mut other = movie(b"isom", &samples(), true);
+        let mdat = other.windows(4).position(|w| w == b"mdat").unwrap();
+        other[mdat..mdat + 4].copy_from_slice(b"junk");
+        assert_eq!(declared_len(head_window(&other)), None);
+        assert_eq!(declared_len(|_| None), None);
+    }
+
+    #[test]
+    fn d152_last_video_sample_start_is_where_the_last_checked_sample_begins() {
+        let samples = samples();
+        let last = samples.last().unwrap().len();
+        // The media data is the last box of a movie with its index first, and
+        // the box before the index of one with its index last.
+        let first = movie(b"isom", &samples, true);
+        let expected = (first.len() - last) as u64;
+        assert_eq!(
+            last_video_sample_start(&first, None).unwrap(),
+            Some(expected)
+        );
+        let second = movie(b"isom", &samples, false);
+        let (moov, _) = moov_of(&second);
+        let expected = (moov - last) as u64;
+        assert_eq!(
+            last_video_sample_start(&second, None).unwrap(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn d152_last_video_sample_start_wants_a_complete_file_with_clean_samples() {
+        let data = movie(b"isom", &samples(), true);
+        // Cut short, with garbage after, or with a sample whose NAL units do
+        // not add up: nothing to anchor a stitch on.
+        assert_eq!(
+            last_video_sample_start(&data[..data.len() - 6], None).unwrap(),
+            None
+        );
+        let mut broken = data.clone();
+        let sample = data.len() - samples().last().unwrap().len();
+        broken[sample + 3] = 0x7f;
+        assert_eq!(last_video_sample_start(&broken, None).unwrap(), None);
+        assert_eq!(last_video_sample_start(&[], None).unwrap(), None);
+        assert_eq!(last_video_sample_start(&[0xAB; 200], None).unwrap(), None);
+    }
+
+    #[test]
+    fn d152_join_helpers_never_panic() {
+        let data = movie(b"isom", &samples(), false);
+        for cut in 0..data.len() {
+            let _ = declared_len(head_window(&data[..cut]));
+            let _ = last_video_sample_start(&data[..cut], None);
+            let _ = box_head(&data[cut..]);
+            let _ = moov_len(&data[cut..]);
+        }
+        let mut noisy = data;
+        for i in 0..noisy.len() {
+            noisy[i] = noisy[i].wrapping_mul(29).wrapping_add(3);
+            let _ = declared_len(head_window(&noisy));
+            let _ = last_video_sample_start(&noisy, None);
         }
     }
 }

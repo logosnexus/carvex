@@ -6,6 +6,88 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`--fragment-recovery` joins every supported type** (D-152): DOCX, XLSX,
+  PPTX, ZIP, RAR, SQLite and MP4 now join JPEG, PNG and PDF. The ZIP family and
+  RAR end at their end record and are `verified` by the CRC-32 of every entry;
+  SQLite uses the length in its header and needs a b-tree or freelist trunk
+  page on both sides of the junction; MP4 is written as `structural` (never `verified`) and only
+  when the NAL units of video samples behind the junction check out. A second
+  stitch that also passes makes the first `suspect`, with `join_alternatives`.
+  Measured on the test fixtures, every cut of a ZIP, DOCX, XLSX or PPTX with
+  stored or deflated entries and of a RAR with stored entries is stitched
+  exactly, as are 97 % of the cuts of a SQLite database made of b-tree pages
+  and 71 to 85 % of those of an MP4. No stitch was wrong, and none was written
+  when a cluster of the tail was missing.
+- **`join.method`** in the report gains `sqlite_page_walk` and `mp4_nal_walk`
+  (the schema lists the three methods).
+- **`--metadata` recovers deleted files up to `--max-size`** (D-151). A deleted
+  NTFS, FAT or exFAT file is read through its run list or cluster chain up to
+  the smallest of `--max-size`, the memory left under `--max-memory` and
+  `--max-output`. A file larger than that keeps its first bytes as a `partial`
+  row (`validity_reason: truncated_by_limits`, `size` = the declared size,
+  `carved_size` = the bytes written) instead of being dropped, whatever
+  `--max-truncated-size` says: that limit is for a file truncated in the
+  image itself, and with the defaults (`--max-size 64M`,
+  `--max-truncated-size 16M`) it would otherwise drop every clipped video or
+  archive.
+- **`METADATA_TRUNCATED_BY_LIMITS` warning.** It names each clipped deleted
+  file (name and MFT record or directory-entry offset), the size it declares
+  and the flag to raise. At most 32 are listed per code; the `METADATA`
+  summary counts every one. It is in the exit-3 set because evidence was cut.
+- **`PARTIAL_AT_EXTENT_END` warning.** When a partial carve ran to the end of
+  its free extent, which is how a file split into fragments ends, the report
+  suggests `--metadata`. It is informational and does not change the exit code.
+  It is not emitted with `--metadata`, with `--mode raw` or without a
+  detected volume.
+- **Cross-reference notes.** A `--metadata` row that extends a carved prefix at
+  the same offset carries `extends_seq_N` in `metadata_notes`; the carved row
+  gains `extended_by_seq_M`. Neither row is rewritten.
+
+### Changed
+
+- **`METADATA_MEMORY_LIMIT` now means one entry was shortened by
+  `--max-memory`.** It no longer stops the pass: the cumulative byte total
+  that did so measured nothing, because each entry is freed before the next
+  is read.
+- **`TRUNCATED_TOO_LARGE` from the metadata pass names the deleted file.** It
+  is raised only for a deleted file that is truncated in the image, never for
+  one that the limits above clipped. The file is no longer also counted in
+  `METADATA_PARSE_FAILED`.
+- **`join.method` is no longer a single value in `docs/report.schema.json`.**
+  It was the constant `png_chunk_crc`; it is now one of `png_chunk_crc`,
+  `sqlite_page_walk` and `mp4_nal_walk`. A report with a SQLite or MP4 stitch
+  does not validate against the earlier schema, so a consumer that checks
+  reports with that schema needs the new one.
+- **FAT32 and exFAT entries larger than `--max-size`** were skipped unread and
+  without a warning (exit 0). They are now read up to the bound and reported
+  as clipped, so with the default limits such a file costs a read of up to
+  64 MiB and the run exits 3.
+- **Deleted files that start alike are not duplicates when clipped.** A
+  clipped entry is identified by its prefix hash and declared size, so a long
+  file no longer disappears behind a short one with the same first bytes.
+- **`--verified-only` also withholds B-06 stitches** that are not `verified`
+  (every MP4 stitch and every `suspect` one) and counts them in
+  `skipped_verified_only` (D-152).
+- **Library API:** `FileType::supports_fragment_join` is true for every type
+  (D-152).
+- **Library API:** `lazare::fs::MetadataLimits` loses `max_bytes`, `max_size`,
+  `max_data_bytes`, `max_total_bytes` and `max_memory` and gains
+  `max_entry_bytes`.
+
+### Fixed
+
+- **A deleted NTFS file above 64 MiB was dropped whatever `--max-size` said.**
+  A hard-coded 64 MiB limit on one data attribute made the whole entry
+  unsupported, and the only trace was "1 deleted metadata candidate(s) could
+  not be parsed". A fragmented 478 MiB MP4 could not be recovered with
+  `--metadata` for that reason.
+- **MP4: "tracks index samples but the file has no mdat box"** was reported
+  for a buffer cut inside `mdat` or `moof`, where the box exists but runs past
+  the end. The note is no longer wrong; a file without `moov` whose `mdat` is
+  cut is still rejected.
+
 ## [0.1.0] — 2026-12-16
 
 First public version, *Lazare, veni foras*.
