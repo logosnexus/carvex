@@ -164,7 +164,7 @@ pub(super) fn reassemble_by_index(
     if ctx.volumes.is_empty() {
         warnings.push(Warning::new(
             "INDEX_REASSEMBLY_SKIPPED",
-            "D-156 needs a detected volume with free-space extents; no reassembly attempted",
+            "index-guided reassembly needs a detected volume with free-space extents; no reassembly attempted",
         ));
         return Ok(kept);
     }
@@ -229,7 +229,7 @@ pub(super) fn reassemble_by_index(
     warnings.push(Warning::new(
         "INDEX_REASSEMBLY",
         format!(
-            "D-156 followed {} heads: {} placed in more than one piece, {} emitted ({} suspect), {} rejected by deep validation, {} not reassembled{}{}",
+            "index-guided reassembly followed {} heads: {} placed in more than one piece, {} emitted ({} suspect), {} rejected by deep validation, {} not reassembled{}{}",
             tally.heads,
             tally.placed,
             tally.accepted,
@@ -313,7 +313,7 @@ fn follow_head(
         return Ok(None);
     }
     tally.placed += 1;
-    const WHAT: &str = "allocating a D-156 reassembly buffer";
+    const WHAT: &str = "allocating an index-guided reassembly buffer";
     let Ok(_guard) = BudgetGuard::reserve(ctx.budget, len, WHAT) else {
         tally.miss("over --max-memory");
         return Ok(None);
@@ -397,7 +397,7 @@ fn judge(ctx: &ReassembleCtx<'_>, job: &Assembled<'_>) -> Option<CarvedData> {
         return None;
     }
     let mut notes = vec![format!(
-        "D-156 placed {} fragments by {}; {} index checkpoints passed",
+        "index-guided reassembly placed {} fragments by {}; {} index checkpoints passed",
         job.fragments.len(),
         job.method,
         job.placed.checked
@@ -514,7 +514,7 @@ pub fn fuzz_index_reassembly(data: &[u8]) {
     let (_, internal_errors) = reassemble_in_memory(data, cluster_size, &heads);
     assert!(
         internal_errors.is_empty(),
-        "D-156 panicked: {:?}",
+        "index-guided reassembly panicked: {:?}",
         internal_errors.first().map(|e| &e.message)
     );
 }

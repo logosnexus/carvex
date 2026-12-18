@@ -162,7 +162,7 @@ pub(super) fn deep_validate_head(
     let mut guard = match BudgetGuard::reserve_interruptible(
         budget,
         buf_len,
-        "deep-validating a B-06 head",
+        "deep-validating a fragment head",
         stop,
     ) {
         Ok(guard) => guard,
@@ -187,7 +187,7 @@ pub(super) fn deep_validate_head(
             return Ok(head_probe_miss());
         };
         read_exact_at(source, dst, cand.offset)
-            .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
+            .with_context(|| format!("cannot read the fragment head at {}", cand.offset))?;
         let read_len = buf_len;
         if !work.add(read_len) {
             return Ok(head_probe_work_limit(
@@ -232,7 +232,7 @@ pub(super) fn deep_validate_head(
                 guard = match BudgetGuard::reserve_interruptible(
                     budget,
                     next,
-                    "growing a B-06 head buffer",
+                    "growing a fragment head buffer",
                     stop,
                 ) {
                     Ok(guard) => guard,
@@ -347,7 +347,7 @@ fn joined_carved_data(spec: JoinedCarvedSpec<'_>) -> CarvedData {
         used_tail,
     } = spec;
     analysis.notes.push(format!(
-        "B-06 deep-validated 2 fragments with a {} cluster gap",
+        "fragment recovery deep-validated 2 fragments with a {} cluster gap",
         join.gap_clusters
     ));
     let confidence = analysis.score;
@@ -410,7 +410,7 @@ fn reserve_stitch<'a>(
     total: u64,
     stop: Option<&Stop>,
 ) -> Result<std::result::Result<BudgetGuard<'a>, JoinAttempt>> {
-    const WHAT: &str = "allocating a B-06 stitch buffer";
+    const WHAT: &str = "allocating a fragment stitch buffer";
     let guard = match stop {
         Some(stop) => match BudgetGuard::reserve_interruptible(budget, total, WHAT, stop) {
             Ok(guard) => guard,
@@ -466,12 +466,12 @@ pub(in crate::scan) fn try_fragment_join(
         return Ok(join_none());
     };
     read_exact_at(source, head_buf, cand.offset)
-        .with_context(|| format!("cannot read B-06 head at {}", cand.offset))?;
+        .with_context(|| format!("cannot read the fragment head at {}", cand.offset))?;
     let Some(tail_buf) = bytes.get_mut(head_len as usize..total as usize) else {
         return Ok(join_none());
     };
     read_exact_at(source, tail_buf, join.tail_start)
-        .with_context(|| format!("cannot read B-06 tail at {}", join.tail_start))?;
+        .with_context(|| format!("cannot read the fragment tail at {}", join.tail_start))?;
 
     let meter = work.meter();
     let need =

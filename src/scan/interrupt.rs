@@ -197,10 +197,7 @@ mod tests {
     fn only_the_third_signal_asks_for_the_escape() {
         assert!(!escape_requested(0));
         assert!(!escape_requested(1));
-        assert!(
-            !escape_requested(2),
-            "the second signal must never exit (D-109)"
-        );
+        assert!(!escape_requested(2), "the second signal must never exit");
         assert!(escape_requested(3));
         assert!(escape_requested(u8::MAX));
     }

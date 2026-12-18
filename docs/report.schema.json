@@ -46,7 +46,7 @@
         "version": { "type": "string" },
         "commit": { "type": "string" },
         "rustc": { "type": "string", "description": "Rust compiler version used to build the binary" },
-        "inflate_backend": { "type": "string", "description": "zlib back-end selected by flate2 at build time (H-62)" }
+        "inflate_backend": { "type": "string", "description": "zlib back-end selected by flate2 at build time" }
       }
     },
     "image": { "type": "string" },
@@ -92,16 +92,16 @@
     "volumes": {
       "type": "array",
       "items": { "$ref": "#/$defs/volume" },
-      "description": "Every detected volume (FAT12/16/32, exFAT, NTFS) with a scanned flag (A-07)."
+      "description": "Every detected volume (FAT12/16/32, exFAT, NTFS) with a scanned flag."
     },
     "regions": {
       "type": "array",
       "items": { "$ref": "#/$defs/region" },
-      "description": "Top-level image regions with a scanned flag (A-07)."
+      "description": "Top-level image regions with a scanned flag."
     },
     "unreadable_regions": {
       "type": "array",
-      "description": "Source byte ranges that could not be read (H-22).",
+      "description": "Source byte ranges that could not be read.",
       "items": { "$ref": "#/$defs/unreadable_region" }
     },
     "warnings": {
@@ -113,16 +113,16 @@
         "properties": {
           "code": { "type": "string" },
           "message": { "type": "string" },
-          "type": { "type": "string", "description": "File type for a candidate-specific warning (H-25)." },
-          "offset": { "type": "integer", "minimum": 0, "description": "Source byte offset for a candidate-specific warning (H-25)." },
-          "size": { "type": "integer", "minimum": 0, "description": "Candidate size for a candidate-specific warning (H-25)." },
-          "count": { "type": "integer", "minimum": 2, "description": "Number of identical (code, type) warnings collapsed into this entry; omitted for a single warning (H-42)." }
+          "type": { "type": "string", "description": "File type for a candidate-specific warning." },
+          "offset": { "type": "integer", "minimum": 0, "description": "Source byte offset for a candidate-specific warning." },
+          "size": { "type": "integer", "minimum": 0, "description": "Candidate size for a candidate-specific warning." },
+          "count": { "type": "integer", "minimum": 2, "description": "Number of identical (code, type) warnings collapsed into this entry; omitted for a single warning." }
         }
       }
     },
     "internal_errors": { "type": "array", "items": { "$ref": "#/$defs/internal_error" } },
     "nondeterministic_stop": { "type": "boolean", "description": "True when a wall-clock budget stopped the scan" },
-    "interrupted": { "type": "boolean", "description": "True when SIGINT/Ctrl-C requested a cooperative stop (H-28)" },
+    "interrupted": { "type": "boolean", "description": "True when SIGINT/Ctrl-C requested a cooperative stop" },
     "files": { "type": "array", "items": { "$ref": "#/$defs/file" } }
   },
   "$defs": {
@@ -189,7 +189,7 @@
         "max_truncated_size": { "type": "integer", "minimum": 0 },
         "max_memory": { "type": "integer", "minimum": 0 },
         "max_decode_bytes": { "type": "integer", "minimum": 0, "description": "Legacy name for max_validator_memory (0 = default bound)" },
-        "max_validator_memory": { "type": "integer", "minimum": 0, "description": "Maximum working memory for one decode validator (H-05/H-06; 0 = default bound)" },
+        "max_validator_memory": { "type": "integer", "minimum": 0, "description": "Maximum working memory for one decode validator (0 = default bound)" },
         "chunk_size": { "type": "integer", "minimum": 0 },
         "threads": { "type": "integer", "minimum": 0 },
         "min_score": { "type": "integer", "minimum": 0, "maximum": 100 },
@@ -207,16 +207,16 @@
         "max_work_per_candidate": { "type": "integer", "minimum": 0, "description": "Analyzer + validator byte budget per candidate (0 = unlimited)" },
         "max_output": { "type": "integer", "minimum": 0, "description": "Cap on bytes written by the scan (0 = unlimited)" },
         "time_budget_ms": { "type": "integer", "minimum": 0, "description": "Overall scan time budget in milliseconds (0 = unlimited)" },
-        "max_regions": { "type": "integer", "minimum": 0, "description": "Detailed regions[] cap before same-state rows are summarised (0 = unlimited; H-27)" },
-        "fragment_recovery": { "type": "boolean", "description": "B-06 was enabled (omitted otherwise)" },
-        "index_reassembly": { "type": "boolean", "description": "D-156 reassembly guided by a file's own index was enabled (omitted otherwise)" },
-        "max_gap": { "type": "integer", "minimum": 1, "description": "B-06 maximum gap in clusters" },
-        "max_frag_candidates": { "type": "integer", "minimum": 1, "description": "B-06 candidate-join bound" },
-        "frag_time_limit_ms": { "type": "integer", "minimum": 1, "description": "B-06 wall-clock budget in milliseconds" },
-        "max_fragments": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Most fragments of one PNG chain (D-131; omitted unless above 2)" },
-        "image_reassembly": { "type": "boolean", "description": "D-155 experimental JPEG/PNG reassembly by boundary continuity was enabled (omitted otherwise)" },
-        "free_stream": { "type": "boolean", "description": "H-27 free-space stream pass was enabled (omitted otherwise)" },
-        "metadata": { "type": "boolean", "description": "H-28/H-29 deleted-metadata pass was enabled (omitted otherwise)" }
+        "max_regions": { "type": "integer", "minimum": 0, "description": "Detailed regions[] cap before same-state rows are summarised (0 = unlimited)" },
+        "fragment_recovery": { "type": "boolean", "description": "Fragment recovery was enabled (omitted otherwise)" },
+        "index_reassembly": { "type": "boolean", "description": "Reassembly guided by a file's own index was enabled (omitted otherwise)" },
+        "max_gap": { "type": "integer", "minimum": 1, "description": "Fragment recovery: maximum gap in clusters" },
+        "max_frag_candidates": { "type": "integer", "minimum": 1, "description": "Fragment recovery: most candidate joins tried" },
+        "frag_time_limit_ms": { "type": "integer", "minimum": 1, "description": "Fragment recovery: time limit in milliseconds" },
+        "max_fragments": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Most fragments of one PNG chain (omitted unless above 2)" },
+        "image_reassembly": { "type": "boolean", "description": "Experimental JPEG/PNG reassembly by boundary continuity was enabled (omitted otherwise)" },
+        "free_stream": { "type": "boolean", "description": "Free-space stream pass was enabled (omitted otherwise)" },
+        "metadata": { "type": "boolean", "description": "Deleted-metadata pass was enabled (omitted otherwise)" }
       }
     },
     "volume": {
@@ -247,9 +247,9 @@
         "len": { "type": "integer", "minimum": 0 },
         "scanned": { "type": "boolean" },
         "partition_index": { "type": ["integer", "null"], "minimum": 1 },
-        "may_contain_allocated": { "type": "boolean", "description": "True when a failed filesystem parse leaves allocated and unallocated bytes mixed in this raw region (H-26)" },
-        "extent_id": { "type": ["integer", "null"], "minimum": 0, "description": "Scanner extent whose bytes this region represents; null for unread or summarised rows (H-27)" },
-        "summarized": { "type": "boolean", "description": "True when --max-regions merged multiple detailed extents into this row (H-27)" }
+        "may_contain_allocated": { "type": "boolean", "description": "True when a failed filesystem parse leaves allocated and unallocated bytes mixed in this raw region" },
+        "extent_id": { "type": ["integer", "null"], "minimum": 0, "description": "Scanner extent whose bytes this region represents; null for unread or summarised rows" },
+        "summarized": { "type": "boolean", "description": "True when --max-regions merged multiple detailed extents into this row" }
       }
     },
     "unreadable_region": {
@@ -259,8 +259,8 @@
       "properties": {
         "offset": { "type": "integer", "minimum": 0 },
         "len": { "type": "integer", "minimum": 0 },
-        "reason": { "type": "string", "description": "Stable failure key without the request offset (H-36)" },
-        "detail": { "type": "string", "description": "First full error text for the merged range (H-36)" }
+        "reason": { "type": "string", "description": "Stable failure key without the request offset" },
+        "detail": { "type": "string", "description": "First full error text for the merged range" }
       }
     },
     "internal_error": {
@@ -307,7 +307,7 @@
         "truncated": { "type": "integer", "minimum": 0 },
         "repaired": { "type": "integer", "minimum": 0 },
         "bytes_written": { "type": "integer", "minimum": 0 },
-        "cleanup_failed": { "type": "integer", "minimum": 1, "description": "Temporary output files that could not be removed; omitted when zero (H-45)." },
+        "cleanup_failed": { "type": "integer", "minimum": 1, "description": "Temporary output files that could not be removed; omitted when zero." },
         "extents": { "type": "integer", "minimum": 0 },
         "bytes_in_extents": { "type": "integer", "minimum": 0 }
       }
@@ -317,7 +317,7 @@
       "required": ["method", "cut", "tail_start", "gap_clusters", "unique"],
       "additionalProperties": false,
       "properties": {
-        "method": { "enum": ["png_chunk_crc", "sqlite_page_walk", "mp4_nal_walk", "jpeg_boundary_match", "png_boundary_match", "index_mp4_sample_table", "index_zip_central_directory", "index_sqlite_btree"], "description": "What proved or chose the stitch: PNG chunk CRCs (H-30), the SQLite page walk or the MP4 NAL walk (D-152); jpeg_boundary_match and png_boundary_match are D-155 reassemblies chosen by boundary continuity (a JPEG one is always suspect); the index_* methods name the index that placed every piece (D-156)" },
+        "method": { "enum": ["png_chunk_crc", "sqlite_page_walk", "mp4_nal_walk", "jpeg_boundary_match", "png_boundary_match", "index_mp4_sample_table", "index_zip_central_directory", "index_sqlite_btree"], "description": "What proved or chose the stitch: PNG chunk CRCs, the SQLite page walk or the MP4 NAL walk; jpeg_boundary_match and png_boundary_match are image reassemblies chosen by boundary continuity (a JPEG one is always suspect); the index_* methods name the index that placed every piece" },
         "cut": { "type": "integer", "minimum": 0 },
         "tail_start": { "type": "integer", "minimum": 0 },
         "gap_clusters": { "type": "integer", "minimum": 1 },
@@ -381,18 +381,18 @@
         "source": { "type": "string" },
         "fragments": { "type": "array", "items": { "$ref": "#/$defs/extent" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/validation_check" }, "description": "Structured checks actually performed for this file" },
-        "fragment_checks": { "type": "integer", "minimum": 0, "description": "Deep-validation checks made for a B-06 stitch" },
-        "confidence": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Structural score of an accepted B-06 stitch" },
-        "alternatives": { "type": "integer", "minimum": 0, "description": "Number of joins that deep-validated for one B-06 head (H-29)" },
+        "fragment_checks": { "type": "integer", "minimum": 0, "description": "Deep-validation checks made for a fragment-recovery stitch" },
+        "confidence": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Structural score of an accepted fragment-recovery stitch" },
+        "alternatives": { "type": "integer", "minimum": 0, "description": "Number of joins that deep-validated for one fragment-recovery head" },
         "join": { "$ref": "#/$defs/join_evidence" },
-        "join_alternatives": { "type": "array", "items": { "$ref": "#/$defs/join_alternative" }, "description": "H-30, D-152: every deep-validated (cut, gap) solution when a PNG, SQLite or MP4 join is ambiguous" },
-        "sha256_original": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the bytes read before a revalidated repair changed the output (H-21); absent when output bytes are unchanged" },
-        "original_name": { "type": "string", "description": "H-28/H-29: sanitized name recovered from deleted metadata; never used for output paths" },
-        "mtime": { "type": "string", "description": "H-28/H-29: modified time recovered from deleted metadata" },
-        "contiguous_assumed": { "type": "boolean", "description": "H-28: FAT clusters were assumed contiguous" },
-        "overwritten_clusters": { "type": "integer", "minimum": 0, "description": "H-28/H-29: clusters/runs marked allocated after deletion" },
-        "metadata_notes": { "type": "array", "items": { "type": "string" }, "description": "H-28/H-29: stable notes from the deleted-metadata parser" },
-        "sparse_bytes": { "type": "integer", "minimum": 0, "description": "H-29: zero-filled bytes contributed by sparse NTFS runs" }
+        "join_alternatives": { "type": "array", "items": { "$ref": "#/$defs/join_alternative" }, "description": "Every deep-validated (cut, gap) solution when a PNG, SQLite or MP4 join is ambiguous" },
+        "sha256_original": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the bytes read before a revalidated repair changed the output; absent when output bytes are unchanged" },
+        "original_name": { "type": "string", "description": "Sanitized name recovered from deleted metadata; never used for output paths" },
+        "mtime": { "type": "string", "description": "Modified time recovered from deleted metadata" },
+        "contiguous_assumed": { "type": "boolean", "description": "FAT clusters were assumed contiguous" },
+        "overwritten_clusters": { "type": "integer", "minimum": 0, "description": "Clusters/runs marked allocated after deletion" },
+        "metadata_notes": { "type": "array", "items": { "type": "string" }, "description": "Stable notes from the deleted-metadata parser" },
+        "sparse_bytes": { "type": "integer", "minimum": 0, "description": "Zero-filled bytes contributed by sparse NTFS runs" }
       }
     }
   }

@@ -610,7 +610,7 @@ translated back to free extents; the report adds `options.free_stream: true`
 and a bounded `FREE_STREAM` warning. No default output field, CSV column,
 output filename or benchmark metric changes when the flag is absent.
 
-The second pass shares the run's limits and write path (D-160): it may write
+The second pass shares the run's limits and write path: it may write
 only what is left of `--max-output` (an `OUTPUT_LIMIT` warning and exit 3 when
 results were left out), keeps its scratch files in a hidden directory inside
 `-o` and moves accepted files into place with the same atomic, symlink-safe

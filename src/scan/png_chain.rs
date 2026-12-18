@@ -494,7 +494,7 @@ fn try_fragment_chain(
     let _guard = match BudgetGuard::reserve_interruptible(
         budget,
         total,
-        "allocating a B-06 chain buffer",
+        "allocating a PNG chain buffer",
         stop,
     ) {
         Ok(guard) => guard,
@@ -516,7 +516,7 @@ fn try_fragment_chain(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
-        .context("cannot reserve the B-06 chain buffer")?;
+        .context("cannot reserve the PNG chain buffer")?;
     for piece in pieces {
         let start = bytes.len();
         bytes.resize(
@@ -527,7 +527,7 @@ fn try_fragment_chain(
             return Ok(join_none());
         };
         read_exact_at(source, buf, piece.offset)
-            .with_context(|| format!("cannot read B-06 chain fragment at {}", piece.offset))?;
+            .with_context(|| format!("cannot read the PNG chain fragment at {}", piece.offset))?;
     }
     let meter = work.meter();
     let need =
@@ -589,7 +589,7 @@ fn chain_carved_data(
     validity: Validity,
 ) -> CarvedData {
     analysis.notes.push(format!(
-        "B-06 deep-validated {} fragments joined by a PNG chunk-CRC chain",
+        "fragment recovery deep-validated {} fragments joined by a PNG chunk-CRC chain",
         pieces.len()
     ));
     let confidence = analysis.score;
@@ -719,7 +719,7 @@ pub(super) fn attempt_png_chain(
         warnings.push(Warning::new(
             "CANDIDATE_SKIPPED_BUDGET",
             format!(
-                "B-06 chain at byte {offset} needs {} which exceeds --max-memory {}",
+                "fragment recovery: PNG chain at byte {offset} needs {} which exceeds --max-memory {}",
                 super::human_size(needed),
                 super::human_size(budget.limit())
             ),

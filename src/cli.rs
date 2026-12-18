@@ -1707,7 +1707,7 @@ mod exit_code_tests {
         assert_eq!(
             scan_exit_code(true, true, &quiet),
             4,
-            "SIGINT beats the generic incomplete exit (H-28)"
+            "SIGINT beats the generic incomplete exit"
         );
         let forced = scan::Interrupt::new();
         forced.request();
@@ -1916,14 +1916,14 @@ mod display_flag_tests {
             "logfile",
             "--include-gaps",
             "--case-id",
-            "C-7",
+            "CASE-7",
         ]) else {
             panic!("the old names did not parse");
         };
         assert!(scan.fragment_recovery && scan.metadata);
         assert_eq!((scan.max_gap, scan.frag_time_limit), (8, 300));
         assert!(args::history_sources(&scan.metadata_history).logfile);
-        assert_eq!(scan.case_id.as_deref(), Some("C-7"));
+        assert_eq!(scan.case_id.as_deref(), Some("CASE-7"));
         assert_eq!(notices.len(), 7, "{notices:?}");
     }
 

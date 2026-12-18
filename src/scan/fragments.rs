@@ -472,7 +472,7 @@ fn probe_fragment_heads<'a>(
                 Ok(Err(e)) => {
                     if opts.verbose {
                         crate::ui::negative(format_args!(
-                            "B-06 head at {} failed: {e}",
+                            "fragment recovery: head at {} failed: {e}",
                             cand.offset
                         ));
                     }
@@ -495,7 +495,7 @@ fn probe_fragment_heads<'a>(
             warnings.push(Warning::new(
                 "CANDIDATE_SKIPPED_BUDGET",
                 format!(
-                    "B-06 head at byte {} needs {} which exceeds --max-memory {}",
+                    "fragment recovery: head at byte {} needs {} which exceeds --max-memory {}",
                     offset,
                     human_size(needed),
                     human_size(budget.limit())
@@ -721,7 +721,10 @@ fn run_join_attempt(
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             if opts.verbose {
-                crate::ui::negative(format_args!("B-06 join at {} failed: {e}", cand.offset));
+                crate::ui::negative(format_args!(
+                    "fragment recovery: join at {} failed: {e}",
+                    cand.offset
+                ));
             }
             if e.to_string().contains("--max-memory") {
                 return Err(e);
@@ -747,7 +750,7 @@ fn run_join_attempt(
         warnings.push(Warning::new(
             "CANDIDATE_SKIPPED_BUDGET",
             format!(
-                "B-06 candidate at byte {} needs {} which exceeds --max-memory {}",
+                "fragment recovery: candidate at byte {} needs {} which exceeds --max-memory {}",
                 offset,
                 human_size(needed),
                 human_size(budget.limit())
@@ -998,7 +1001,7 @@ fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warnin
         warnings.push(Warning::new(
             "WORK_LIMIT",
             format!(
-                "{} B-06 probe(s)/join(s) exceeded --max-work-per-candidate {} bytes; first at byte {} ({}) examined {} bytes",
+                "{} fragment-recovery probe(s)/join(s) exceeded --max-work-per-candidate {} bytes; first at byte {} ({}) examined {} bytes",
                 state.work_limits.len(),
                 limit,
                 offset,
@@ -1010,13 +1013,13 @@ fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warnin
     if state.candidate_limit {
         warnings.push(Warning::new(
             "FRAGMENT_CANDIDATE_LIMIT",
-            "B-06 stopped after reaching the authoritative --fragment-max-candidates work-unit budget",
+            "fragment recovery stopped after reaching the --fragment-max-candidates work budget",
         ));
     }
     if state.time_limit {
         warnings.push(Warning::new(
             "FRAGMENT_TIME_LIMIT",
-            "B-06 stopped after reaching the wall-clock --fragment-time-limit safety net",
+            "fragment recovery stopped after reaching the --fragment-time-limit time limit",
         ));
     }
 }
@@ -1068,7 +1071,7 @@ pub(super) fn recover_fragments(
     if volumes.is_empty() {
         warnings.push(Warning::new(
             "FRAGMENT_RECOVERY_SKIPPED",
-            "B-06 needs a detected volume with cluster boundaries; no stitching attempted",
+            "fragment recovery needs a detected volume with cluster boundaries; no fragments were joined",
         ));
         return Ok(FragmentResult {
             files: kept,

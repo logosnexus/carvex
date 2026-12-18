@@ -35,7 +35,7 @@ binary is required. All Linux release builds use runtime CPU feature detection
 and are not compiled with `-C target-cpu=native`.
 
 Both Linux packages carry the static x86_64 musl binary. The repository does
-not commit prebuilt binaries (D-146); the release assets are the only
+not commit prebuilt binaries; the release assets are the only
 binaries the project publishes.
 
 ## 2. Install with the release installer (Linux and macOS)

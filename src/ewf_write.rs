@@ -691,7 +691,7 @@ mod tests {
             len,
             compression,
             metadata: EwfMetadata {
-                case_number: "C-1".into(),
+                case_number: "CASE-1".into(),
                 examiner: "Nguyễn Văn A".into(),
                 ..EwfMetadata::default()
             },
