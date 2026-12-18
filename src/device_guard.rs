@@ -350,26 +350,31 @@ mod tests {
 
     #[test]
     fn d161_overlap_needs_the_same_disk_and_a_shared_byte() {
-        let part1 = span("8:0", 1_048_576, 2_048_576);
-        let part2 = span("8:0", 2_048_576, 9_000_000);
-        let whole = Span::whole("8:0".to_string());
-        let other = Span::whole("8:16".to_string());
-        assert!(!spans_overlap(&[part1.clone()], &[part2.clone()]));
-        assert!(spans_overlap(&[whole.clone()], &[part2]));
-        assert!(spans_overlap(&[part1.clone()], &[part1.clone()]));
-        assert!(!spans_overlap(&[whole], &[other]));
-        assert!(!spans_overlap(&[], &[part1]));
+        let part1 = [span("8:0", 1_048_576, 2_048_576)];
+        let part2 = [span("8:0", 2_048_576, 9_000_000)];
+        let whole = [Span::whole("8:0".to_string())];
+        let other = [Span::whole("8:16".to_string())];
+        assert!(!spans_overlap(&part1, &part2));
+        assert!(spans_overlap(&whole, &part2));
+        assert!(spans_overlap(&part1, &part1));
+        assert!(!spans_overlap(&whole, &other));
+        assert!(!spans_overlap(&[], &part1));
     }
 
     #[test]
     fn d161_dev_t_split_matches_glibc() {
-        // makedev(8, 1) and makedev(259, 70000).
-        assert_eq!((sysfs::major(0x801), sysfs::minor(0x801)), (8, 1));
-        let big = (259u64 & 0xfff) << 8
-            | (259u64 & !0xfff) << 32
-            | (70_000u64 & 0xff)
-            | (70_000u64 & !0xff) << 12;
-        assert_eq!((sysfs::major(big), sysfs::minor(big)), (259, 70_000));
+        // glibc's makedev, written out.
+        let makedev = |major: u64, minor: u64| {
+            ((major & 0xffff_f000) << 32)
+                | ((major & 0x0fff) << 8)
+                | ((minor & 0xffff_ff00) << 12)
+                | (minor & 0x00ff)
+        };
+        assert_eq!(makedev(8, 1), 0x801);
+        for (major, minor) in [(8, 1), (259, 70_000), (4_100, 300)] {
+            let dev = makedev(major, minor);
+            assert_eq!((sysfs::major(dev), sysfs::minor(dev)), (major, minor));
+        }
     }
 
     #[cfg(unix)]
