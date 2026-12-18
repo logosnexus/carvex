@@ -12,10 +12,11 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = []
-# cargo-deny >= 0.21 only accepts all|workspace|transitive|none here; it has
-# no "warn" level.  Unmaintained advisories are informational, not
-# vulnerabilities, and are not allowed to fail the gate.
-unmaintained = "none"
+# cargo-deny >= 0.21 accepts all|workspace|transitive|none here.  An
+# unmaintained crate in a forensic tool's dependency tree is a supply-chain
+# risk, so an unmaintained advisory against any dependency fails the gate.
+# A reviewed exception goes in `ignore` with its reason.
+unmaintained = "all"
 
 [licenses]
 version = 2

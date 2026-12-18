@@ -5026,3 +5026,10 @@ d169_zero_meaning_default_is_deprecated.
 src/image.rs open_guarded checks is_dir before opening. Test
 tests/ui_output.rs d170_a_directory_input_is_named_in_the_error (info, scan).
 ```
+
+### Fail the gate on unmaintained dependencies — D-171 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+deny.toml unmaintained = "all"; docs/DEPENDENCIES.md policy text and a
+jpeg-decoder note. RustSec db scan of Cargo.lock: 0 unmaintained hits.
+```

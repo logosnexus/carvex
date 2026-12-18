@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   code and still do not.
 - LIMITATIONS.md states which E01 checks were run with libewf: `ewfacquire` single and multi-segment sets read back with the source SHA-256, and `ewfverify` accepts the E01 that `lazare image` writes. EnCase and FTK Imager are still untested.
 - A scan of an image that holds no filesystem and no partition table now exits 0 with the note `NO_FILESYSTEM_FOUND` instead of exit 3 with `FS_DETECTION_FAILED`; the whole image is scanned either way. A damaged supported volume, or a recognised filesystem Lazare does not parse (ext2/3/4, XFS, Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS, BitLocker), still warns `FS_DETECTION_FAILED` with exit 3, and the message names what was found.
+- `cargo-deny` now fails on an unmaintained advisory against any dependency, direct or transitive (it only reported them before). No current dependency has one. DEPENDENCIES.md notes that `jpeg-decoder` is in maintenance mode upstream and how it is contained.
 
 ### Deprecated
 

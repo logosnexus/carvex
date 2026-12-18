@@ -6357,3 +6357,14 @@ advertises it; a later release can reject it.
 Opening a directory reached the OS error without any path, so the message
 did not say which argument was wrong. The image opener now checks for a
 directory first (never for `-`) and names it, for `info`, `scan` and `image`.
+
+## D-171. Fail the gate on unmaintained dependencies (2026-12-18)
+
+`deny.toml` had `unmaintained = "none"`, so a dependency that RustSec marks
+unmaintained would never stop a release. For a tool that parses hostile input
+that is a supply-chain gap. The setting is now `all`; a reviewed exception
+would go in `ignore` with its reason, and the list stays empty. Checked
+against a current copy of the RustSec database: no dependency in Cargo.lock
+has an unmaintained advisory. `jpeg-decoder` has no advisory, but its README
+says it is in maintenance mode; DEPENDENCIES.md records that, how it is
+confined, and that an advisory would mean replacing it.
