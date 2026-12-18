@@ -257,6 +257,11 @@ a partial report, emits a coded warning and exits 3.
 Sizes take `K`, `M`, `G` or `T` (`64M`, `1.5G`); durations take `ms`, `s`,
 `m` or `h`, and a bare number is seconds.
 
+For `--max-candidates` and `--max-validator-memory`, `0` has always meant the
+default limit, not unlimited. It still works but prints a `DEPRECATED_OPTION`
+warning, and a later release will reject it; leave the option out for the
+default.
+
 ### Recovery methods (`--recover`)
 
 Header/footer carving always runs. Every method beyond it is one value of
@@ -527,7 +532,10 @@ lazare scan disk.img -o recovered --json -q > findings.ndjson
 In a pipe or a file there is no banner, colour or status line. `--color
 auto|always|never`, `--no-color` (and the `NO_COLOR` variable), `--no-banner`,
 `-q`, `-v`/`-vv`, `--debug` and `--log-file PATH` change only what is shown,
-never what is carved, the reports or the exit status. The banner is drawn with
+never what is carved, the reports or the exit status. `lazare info` and
+`lazare image` take `-q`, `-v` and `--log-file` too. A log file is refused when
+it names the source, a file the run writes, or a path on the device being read
+(unless `--allow-same-device`). The banner is drawn with
 block characters on terminals known to render them and as ASCII elsewhere.
 The full layout is in [Terminal output](UI.md).
 

@@ -3,7 +3,7 @@
 //! read (D-132). The copy itself lives in [`crate::imaging`]; this module
 //! parses the options, opens the source and reports.
 
-use super::args::{ContainerArgs, SourceArgs};
+use super::args::{ContainerArgs, RunDisplay, SourceArgs};
 use crate::ewf_write::{EwfCompression, EwfMetadata};
 use crate::imaging::{self, ImageMap, ImageOutcome, ImageSpec, OutputFormat};
 use crate::io::{open_image_with_read_retries, ContainerLimits, OnReadError, OpenOptions};
@@ -83,7 +83,7 @@ pub(super) struct ImageArgs {
     /// Replace an existing image or map
     #[arg(help_heading = "Output", display_order = 610, long)]
     force: bool,
-    /// Allow the image or map on the device being copied
+    /// Allow the image, map or log file on the device being copied
     #[arg(help_heading = "Output", display_order = 615, long)]
     allow_same_device: bool,
     /// Leave holes for all-zero blocks (the SHA-256 is still of the full image)
@@ -132,6 +132,24 @@ pub(super) struct ImageArgs {
     /// Bytes read per request, 4K to 256M
     #[arg(help_heading = "Limits", display_order = 890, long, value_name = "SIZE", value_parser = parse_chunk_size, default_value = "1M")]
     chunk_size: usize,
+    #[command(flatten)]
+    pub(super) display: RunDisplay,
+}
+
+impl ImageArgs {
+    /// The source as typed (`-` for stdin).
+    pub(super) fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// The image and map this run writes, with the option that names each.
+    pub(super) fn written_files(&self) -> Vec<(&'static str, &Path)> {
+        let mut files = vec![("--output", self.output.as_path())];
+        if let Some(map) = &self.map {
+            files.push(("--map", map.as_path()));
+        }
+        files
+    }
 }
 
 /// D-161: the source and the files this run writes, for the same-device check
@@ -142,6 +160,9 @@ pub(super) fn device_guard_paths(args: &ImageArgs) -> (&Path, Vec<(&'static str,
         outputs.push(("--output", args.output.as_path()));
         if let Some(map) = &args.map {
             outputs.push(("--map", map.as_path()));
+        }
+        if let Some(log) = &args.display.log_file {
+            outputs.push(("--log-file", log.as_path()));
         }
     }
     (args.source.as_path(), outputs)
@@ -241,6 +262,10 @@ pub(super) fn image(args: ImageArgs) -> Result<i32> {
     if let Some(map) = &args.map {
         imaging::refuse_same_file(&backing, map, "source")?;
         imaging::refuse_same_file(std::slice::from_ref(&args.output), map, "image")?;
+    }
+    if let Some(log) = &args.display.log_file {
+        imaging::refuse_same_file(&backing, log, "source")
+            .context("--log-file would overwrite the source")?;
     }
     ui::info(format_args!(
         "Imaging {} ({}, {}) to {}{}",

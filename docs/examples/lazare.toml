@@ -117,11 +117,17 @@
 # offset = "1M"                       # one volume at this byte offset; unset
 
 [info.output]
+# allow-same-device = false           # allow the log file on the device described
 # json = false                        # JSON on stdout
 
 [info.limits]
 # max-memory = "1G"                   # container metadata memory
 # max-container-sections = 1048576
+
+[info.display]
+# quiet = false                       # only results, warnings and errors
+# verbose = 0
+# log-file = "info.log"               # append a plain copy of the run; unset
 
 # ─── lazare image SOURCE ───────────────────────────────────────────────────────
 
@@ -157,3 +163,8 @@
 # max-memory = "1G"
 # max-container-sections = 1048576
 # chunk-size = "1M"                   # bytes read per request, 4K to 256M
+
+[image.display]
+# quiet = false                       # only results, warnings and errors
+# verbose = 0
+# log-file = "image.log"              # append a plain copy of the run; unset

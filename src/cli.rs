@@ -41,12 +41,21 @@ pub fn run() -> Result<i32> {
             refuse_scan_outputs_over(args, std::slice::from_ref(&args.image))?;
         }
     }
+    refuse_log_file_over_inputs(&cli)?;
     refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
     for notice in &notices {
         ui::warn(format_args!(
             "warning[DEPRECATED_OPTION]: {notice}; the old name will be removed in a later release"
         ));
+    }
+    if let Command::Scan(args) = &cli.command {
+        for flag in args.zero_meaning_default() {
+            ui::warn(format_args!(
+                "warning[DEPRECATED_OPTION]: {flag} 0 means the default limit, not unlimited; \
+                 omit the option for the default, as a later release will reject 0"
+            ));
+        }
     }
     match cli.command {
         Command::Info(args) => info(args),
@@ -201,9 +210,9 @@ fn from_config(
     )
 }
 
-/// Display settings for this run: the global options plus, for `scan`, the
-/// verbosity, JSON and log-file options (D-138). The signature list never
-/// shows the banner.
+/// Display settings for this run: the global options plus the verbosity and
+/// log-file options of `scan` (D-138), `info` and `image` (D-169), and the
+/// JSON option of `scan`. The signature list never shows the banner.
 fn ui_config(cli: &Cli) -> ui::Config {
     let mut config = ui::Config {
         color: cli.display.color,
@@ -213,10 +222,26 @@ fn ui_config(cli: &Cli) -> ui::Config {
         verbosity: ui::Verbosity::from_flags(false, 0, cli.display.debug),
         ..ui::Config::default()
     };
-    if let Command::Scan(args) = &cli.command {
-        config.json = args.json;
-        config.log_file = args.log_file.clone();
-        config.verbosity = ui::Verbosity::from_flags(args.quiet, args.verbose, cli.display.debug);
+    let display = match &cli.command {
+        Command::Scan(args) => {
+            config.json = args.json;
+            Some((args.quiet, args.verbose, &args.log_file))
+        }
+        Command::Info(args) => Some((
+            args.display.quiet,
+            args.display.verbose,
+            &args.display.log_file,
+        )),
+        Command::Image(args) => Some((
+            args.display.quiet,
+            args.display.verbose,
+            &args.display.log_file,
+        )),
+        Command::Signatures => None,
+    };
+    if let Some((quiet, verbose, log_file)) = display {
+        config.log_file.clone_from(log_file);
+        config.verbosity = ui::Verbosity::from_flags(quiet, verbose, cli.display.debug);
     }
     config
 }
@@ -385,6 +410,28 @@ fn scan_file_paths(args: &ScanArgs) -> Vec<(&'static str, &Path)> {
     .collect()
 }
 
+/// D-169: the `info` and `image` log file is opened before the image, so it
+/// is checked first against the named source and the files the run writes.
+fn refuse_log_file_over_inputs(cli: &Cli) -> Result<()> {
+    let (source, log, written) = match &cli.command {
+        Command::Info(args) => (args.image.as_path(), &args.display.log_file, Vec::new()),
+        Command::Image(args) => (args.source(), &args.display.log_file, args.written_files()),
+        Command::Scan(_) | Command::Signatures => return Ok(()),
+    };
+    let Some(log) = log else {
+        return Ok(());
+    };
+    if source != Path::new("-") {
+        imaging::refuse_same_file(&[source.to_path_buf()], log, "image")
+            .context("--log-file would overwrite the input image")?;
+    }
+    for (flag, path) in written {
+        imaging::refuse_same_file(&[path.to_path_buf()], log, &format!("{flag} file"))
+            .with_context(|| format!("{flag} and --log-file name the same file"))?;
+    }
+    Ok(())
+}
+
 /// D-161: refuse a carve directory, report, session or log file on the device
 /// being recovered, before the log file is opened or anything is written.
 fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
@@ -402,7 +449,11 @@ fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
             (args.image.as_path(), outputs)
         }
         Command::Image(args) => image_cmd::device_guard_paths(args),
-        Command::Info(_) | Command::Signatures => return Ok(()),
+        Command::Info(args) => match (&args.display.log_file, args.allow_same_device) {
+            (Some(log), false) => (args.image.as_path(), vec![("--log-file", log.as_path())]),
+            _ => return Ok(()),
+        },
+        Command::Signatures => return Ok(()),
     };
     crate::device_guard::refuse_outputs_on_source(&[source], &outputs)
 }

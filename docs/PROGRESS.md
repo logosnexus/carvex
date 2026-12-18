@@ -5007,3 +5007,15 @@ auto_mode_on_an_unsupported_filesystem_exits_three; evidence_formats stdin and
 ui_output quiet test updated. Docs: USAGE exit codes, REPORTS, LIMITATIONS,
 report.schema.json.
 ```
+
+### One display contract for every command, and 0 limits warned — D-169 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+src/cli/args.rs RunDisplay, InfoArgs.allow_same_device + display;
+src/cli/image_cmd.rs display + written_files/source; src/cli.rs ui_config for
+info/image, refuse_log_file_over_inputs, device guard for info/image log,
+zero_meaning_default warning. Example config gains [info.display] and
+[image.display]. Tests: ui_output d169_info_and_image_write_a_log_file,
+d169_log_file_over_the_source_or_output_is_refused,
+d169_zero_meaning_default_is_deprecated.
+```

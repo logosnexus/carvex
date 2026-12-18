@@ -6335,3 +6335,19 @@ becomes the info note `NO_FILESYSTEM_FOUND`. A supported volume that fails to
 parse, or a foreign filesystem whose live files the raw scan cannot tell apart,
 stays `FS_DETECTION_FAILED` with exit 3, and the message now names the foreign
 filesystem. `unallocated` and `allocated` modes still fail with exit 1.
+
+## D-169. One display contract for every command, and 0 limits warned (2026-12-18)
+
+Only `scan` had `-q`, `-v` and `--log-file`, so a scripted `info` or a long
+`image` run could not be quieted or logged the same way. A shared `RunDisplay`
+group adds them to `info` and `image` without changing `scan`. The log file is
+opened before the image, so it gets the same early checks as `scan`: it may
+not be the source, the image or map being written, or (unless
+`--allow-same-device`, now also on `info`) a path on the device being read.
+`image` also checks it against every backing segment once the source is open.
+
+For `--max-candidates` and `--max-validator-memory`, 0 meant "the default",
+while 0 means unlimited for `--max-output`, `--time-budget` and
+`--max-work-per-candidate`. Changing the meaning would surprise existing
+scripts, so 0 keeps working, is warned about, and the help no longer
+advertises it; a later release can reject it.

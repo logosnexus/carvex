@@ -193,6 +193,9 @@ pub(super) struct InfoArgs {
     /// Read one volume at this byte offset (suffix K/M/G allowed)
     #[arg(help_heading = "Volumes", display_order = 220, long, value_name = "SIZE", value_parser = parse_size)]
     pub(super) offset: Option<u64>,
+    /// Allow --log-file on the device being described
+    #[arg(help_heading = "Output", display_order = 615, long)]
+    pub(super) allow_same_device: bool,
     /// Print machine-readable JSON on stdout
     #[arg(help_heading = "Output", display_order = 650, long)]
     pub(super) json: bool,
@@ -201,6 +204,34 @@ pub(super) struct InfoArgs {
     pub(super) max_memory: u64,
     #[command(flatten)]
     pub(super) container: ContainerArgs,
+    #[command(flatten)]
+    pub(super) display: RunDisplay,
+}
+
+/// D-169: `-q`, `-v` and `--log-file` for `info` and `image`, with the same
+/// meaning as for `scan`.
+#[derive(Args, Debug, Clone, Default)]
+pub(super) struct RunDisplay {
+    /// Print only results, warnings and errors
+    #[arg(
+        help_heading = "Display",
+        display_order = 910,
+        short = 'q',
+        long,
+        conflicts_with = "verbose"
+    )]
+    pub(super) quiet: bool,
+    /// More detail (repeat for more)
+    #[arg(help_heading = "Display", display_order = 920, short = 'v', long, action = clap::ArgAction::Count)]
+    pub(super) verbose: u8,
+    /// Append a plain-text copy of the run (no colour) to this file
+    #[arg(
+        help_heading = "Display",
+        display_order = 930,
+        long,
+        value_name = "FILE"
+    )]
+    pub(super) log_file: Option<PathBuf>,
 }
 
 /// `--partition all|largest|<N>` (A-07).
@@ -578,13 +609,13 @@ pub(super) struct ScanArgs {
     /// buffers are outside this pool, so it is not a cap on total memory
     #[arg(help_heading = "Limits", display_order = 820, long, value_name = "SIZE", value_parser = parse_size, default_value = "1G")]
     pub(super) max_memory: u64,
-    /// Most header candidates evaluated (0 = the default limit)
+    /// Most header candidates evaluated
     #[arg(help_heading = "Limits", display_order = 830, long, value_name = "N", value_parser = clap::value_parser!(u64), default_value_t = scan::DEFAULT_MAX_CANDIDATES)]
     pub(super) max_candidates: u64,
     /// Bytes analysed and validated for one candidate (0 = unlimited)
     #[arg(help_heading = "Limits", display_order = 840, long, value_name = "SIZE", value_parser = parse_size, default_value_t = DEFAULT_MAX_WORK_PER_CANDIDATE)]
     pub(super) max_work_per_candidate: u64,
-    /// Working memory of one decode validator (0 = the default)
+    /// Working memory of one decode validator
     #[arg(help_heading = "Limits", display_order = 850, long, value_name = "SIZE", value_parser = parse_size, default_value_t = DEFAULT_MAX_VALIDATOR_MEMORY)]
     pub(super) max_validator_memory: u64,
     #[command(flatten)]
@@ -629,6 +660,19 @@ pub(super) struct ScanArgs {
 }
 
 impl ScanArgs {
+    /// D-169: limits where 0 has always meant "the default", unlike the
+    /// options where 0 means unlimited. Each is warned about; a later
+    /// release will reject 0 for them.
+    pub(super) fn zero_meaning_default(&self) -> Vec<&'static str> {
+        [
+            ("--max-candidates", self.max_candidates),
+            ("--max-validator-memory", self.max_validator_memory),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| (value == 0).then_some(flag))
+        .collect()
+    }
+
     /// Derive the per-method switches from `--recover` and check every
     /// combination clap cannot express. `matches` are this subcommand's
     /// matches; only options typed on the command line count as given.

@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   disk area: the device itself, one of its partitions, or a volume built on
   it. `--allow-same-device` overrides the check.
 - Fuzz targets for exFAT directory entries, HTML preview decoding, `--resume` session files and `--config` files; the CI fuzz job runs them with the existing targets.
+- `lazare info` and `lazare image` accept `-q`, `-v` and `--log-file`, like `scan`. A log file that names the source, the image or map being written, or a path on the device being read (without `--allow-same-device`) is refused before anything is opened.
 
 ### Changed
 
@@ -29,6 +30,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   code and still do not.
 - LIMITATIONS.md states which E01 checks were run with libewf: `ewfacquire` single and multi-segment sets read back with the source SHA-256, and `ewfverify` accepts the E01 that `lazare image` writes. EnCase and FTK Imager are still untested.
 - A scan of an image that holds no filesystem and no partition table now exits 0 with the note `NO_FILESYSTEM_FOUND` instead of exit 3 with `FS_DETECTION_FAILED`; the whole image is scanned either way. A damaged supported volume, or a recognised filesystem Lazare does not parse (ext2/3/4, XFS, Btrfs, HFS+, APFS, ReFS, ISO 9660, LUKS, BitLocker), still warns `FS_DETECTION_FAILED` with exit 3, and the message names what was found.
+
+### Deprecated
+
+- `--max-candidates 0` and `--max-validator-memory 0`, which mean the default limit rather than unlimited, now print a `DEPRECATED_OPTION` warning; leave the option out instead.
 
 ### Fixed
 
