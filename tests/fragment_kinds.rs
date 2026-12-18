@@ -87,7 +87,11 @@ fn split_image(file: &[u8], cut: usize, lost: usize) -> Vec<u8> {
 }
 
 fn stitched(report: &ScanReport) -> Vec<&lazare::scan::CarvedFile> {
-    report.files.iter().filter(|f| f.source == "bgc").collect()
+    report
+        .files
+        .iter()
+        .filter(|f| f.source == "joined")
+        .collect()
 }
 
 /// The file is recovered exactly by one stitch with the expected labels.
@@ -125,7 +129,7 @@ fn assert_stitched(name: &str, file: &[u8], cut: usize, report: &ScanReport, lab
         report
             .files
             .iter()
-            .all(|f| f.offset != row.offset || f.source == "bgc"),
+            .all(|f| f.offset != row.offset || f.source == "joined"),
         "{name}: the carved prefix must be replaced: {:#?}",
         report.files
     );

@@ -6239,3 +6239,22 @@ decision, and the consequences.
   a made-up sysfs with partitions and a dm device, mountinfo lookup); checked
   by hand on a mounted loop device for `scan -o`, `--json-report`, `image -o`,
   `--map` and the override.
+
+## D-162. Name the joined-file source and clean the technical report (2026-12-18)
+
+- **Context:** `files[].source` used `bgc`, an internal stage name, for a
+  fragment join; the schema typed it as a free string, so a consumer could not
+  know the values. `docs/REPORT.md` is linked from the documentation index as
+  the technical report but carried decision and review numbers, and was not in
+  the internal-ID test.
+- **Decision:** the value is `joined`, the four values are constants in
+  `scan::file_source` and an `enum` with a description in the schema. Schema 1
+  does not carry `source`, so no mapping is needed. `docs/REPORT.md` names the
+  work instead of its record number and is added to the user documents that
+  `tests/no_internal_codes.rs` checks. The frozen benchmark results keep their
+  original values.
+- **Alternatives considered:** keeping `bgc` and documenting it (rejected:
+  the name means nothing to a reader of the report, and 0.1.0 is the first
+  version, so the change costs no consumer anything).
+- **Tests:** `png_chain`, `fragment_kinds`, `pdf_interleaved_footers` expect
+  `joined`; `no_internal_codes` covers `docs/REPORT.md`.

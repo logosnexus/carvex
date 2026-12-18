@@ -4934,3 +4934,15 @@ Tests: device_guard unit tests (4 new), loop-device check by hand,
         cargo check --target x86_64-pc-windows-msvc.
 Decision: D-161.
 ```
+
+### Name the joined-file source and clean the technical report — D-162 (2026-12-18, branch `fix/production-readiness`)
+
+```text
+Task: production-readiness review item: internal names left in the report
+        value `source: bgc` and in docs/REPORT.md.
+Change: scan::file_source constants; joined replaces bgc; schema enum;
+        REPORT.md rewritten without record numbers; REPORTS.md, USAGE.md and
+        scripts/review_repro.py updated.
+Tests: affected integration tests and no_internal_codes pass.
+Decision: D-162.
+```

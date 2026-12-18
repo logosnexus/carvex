@@ -14,6 +14,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   disk area: the device itself, one of its partitions, or a volume built on
   it. `--allow-same-device` overrides the check.
 
+### Changed
+
+- **A file built from joined fragments has `source: "joined"`** in the JSON
+  report instead of the internal name `bgc`. The schema now lists the four
+  values (`carve`, `joined`, `metadata`, `free-stream`) and says what each
+  means.
+- The technical report no longer refers to internal record numbers.
+
 ### Fixed
 
 - **Warnings, verbose lines and report notes no longer show internal record

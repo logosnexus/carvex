@@ -323,7 +323,7 @@ usage error (exit 2), not a silent no-op.
   join is written only if the validator proves the result, as `verified` for
   JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite, and as `structural`
   for MP4, which nothing decodes (`--verified-only` withholds those). Its row
-  has `source: bgc` and, for PNG, SQLite and MP4, a `join` block that says what
+  has `source: joined` and, for PNG, SQLite and MP4, a `join` block that says what
   proved it. `--fragment-max-gap`, `--fragment-max-candidates` and `--fragment-time-limit` bound
   it. With `--validate decode`, PNG pieces are also joined by chunk CRC-32, and
   `--fragment-max-pieces N` (up to 8) chains more than two PNG pieces.

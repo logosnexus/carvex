@@ -1093,18 +1093,19 @@ fn relocate_free_stream_file(
     mode: ScanMode,
 ) -> u64 {
     let physical_offset = stream.map_offset(file.offset).unwrap_or(file.offset);
-    let physical_fragments: Vec<Extent> = if file.source == "bgc" && !file.fragments.is_empty() {
-        file.fragments
-            .iter()
-            .flat_map(|fragment| {
-                stream
-                    .physical_ranges(fragment.offset, fragment.len)
-                    .into_iter()
-            })
-            .collect()
-    } else {
-        stream.physical_ranges(file.offset, file.carved_size.max(1))
-    };
+    let physical_fragments: Vec<Extent> =
+        if file.source == scan::file_source::JOINED && !file.fragments.is_empty() {
+            file.fragments
+                .iter()
+                .flat_map(|fragment| {
+                    stream
+                        .physical_ranges(fragment.offset, fragment.len)
+                        .into_iter()
+                })
+                .collect()
+        } else {
+            stream.physical_ranges(file.offset, file.carved_size.max(1))
+        };
     file.fragments = physical_fragments
         .into_iter()
         .map(|extent| Fragment {
@@ -1113,7 +1114,7 @@ fn relocate_free_stream_file(
         })
         .collect();
     file.offset = physical_offset;
-    file.source = "free-stream".to_string();
+    file.source = scan::file_source::FREE_STREAM.to_string();
     let (lba, cluster, partition_index) = free_stream_allocation_metadata(physical_offset, volume);
     file.lba = lba;
     file.cluster = cluster;

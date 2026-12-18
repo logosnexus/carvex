@@ -332,9 +332,9 @@ fn build_carved_file(
         extent_id: data.candidate.extent_id,
         allocated,
         source: if data.fragments.len() > 1 {
-            "bgc".into()
+            file_source::JOINED.into()
         } else {
-            "carve".into()
+            file_source::CARVE.into()
         },
         fragments: data.fragments.clone(),
         validation_checks: data.validation_checks.clone(),

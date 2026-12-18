@@ -96,7 +96,7 @@ The JSON report (schema 2, the default) is described by the published
 | `unreadable_regions[]` | `{offset, len, reason}` for every source range that could not be read. |
 | `internal_errors[]` | A contained panic in one candidate's analysis, with its offset and type. |
 | `interrupted`, `nondeterministic_stop` | Whether Ctrl-C or a wall-clock limit ended the run. |
-| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. A fragment join has `source: bgc`, two `fragments[]` and, when a method proved its geometry, a `join` block whose `method` is `png_chunk_crc`, `sqlite_page_walk` or `mp4_nal_walk`. |
+| `files[]` | One entry per carved file: `seq`, `type`, `offset`, `size`, `sha256`, `status`, `validity`, `score`, `width`, `height`, `checks[]`, `notes`, `path`, the volume, cluster and LBA, and repair or join provenance where present. A fragment join has `source: joined`, two `fragments[]` and, when a method proved its geometry, a `join` block whose `method` is `png_chunk_crc`, `sqlite_page_walk` or `mp4_nal_walk`. |
 
 `--report-schema 1` writes the older schema-1 shape and omits every schema-2
 field. Published fields are never renamed or retyped; new information is only

@@ -537,7 +537,7 @@ pub struct CarvedFile {
     pub extent_id: usize,
     /// Whether the source region was allocated.
     pub allocated: Option<bool>,
-    /// Carving source kind.
+    /// How the file was found: one of the [`file_source`] values.
     pub source: String,
     /// Fragment ranges composing the carved file.
     pub fragments: Vec<Fragment>,
@@ -702,4 +702,17 @@ pub struct ScanReport {
     pub interrupted: bool,
     /// Carved file records.
     pub files: Vec<CarvedFile>,
+}
+
+/// Values of [`CarvedFile::source`] (`files[].source` in the JSON report).
+pub mod file_source {
+    /// One contiguous run of bytes, found from its header.
+    pub const CARVE: &str = "carve";
+    /// Two or more fragments joined by fragment recovery or reassembly.
+    pub const JOINED: &str = "joined";
+    /// Read through a deleted directory entry (`--recover metadata`).
+    pub const METADATA: &str = "metadata";
+    /// Found in the volume's free space read as one stream
+    /// (`--recover free-stream`).
+    pub const FREE_STREAM: &str = "free-stream";
 }

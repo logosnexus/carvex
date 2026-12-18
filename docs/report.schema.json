@@ -378,7 +378,7 @@
         "partition_index": { "type": ["integer", "null"], "minimum": 1 },
         "extent_id": { "type": "integer", "minimum": 0 },
         "allocated": { "type": ["boolean", "null"] },
-        "source": { "type": "string" },
+        "source": { "enum": ["carve", "joined", "metadata", "free-stream"], "description": "How the file was found: carve (one contiguous run), joined (fragments joined by fragment recovery or reassembly), metadata (a deleted directory entry), free-stream (the volume's free space read as one stream)" },
         "fragments": { "type": "array", "items": { "$ref": "#/$defs/extent" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/validation_check" }, "description": "Structured checks actually performed for this file" },
         "fragment_checks": { "type": "integer", "minimum": 0, "description": "Deep-validation checks made for a fragment-recovery stitch" },
