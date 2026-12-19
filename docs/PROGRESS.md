@@ -5033,3 +5033,38 @@ tests/ui_output.rs d170_a_directory_input_is_named_in_the_error (info, scan).
 deny.toml unmaintained = "all"; docs/DEPENDENCIES.md policy text and a
 jpeg-decoder note. RustSec db scan of Cargo.lock: 0 unmaintained hits.
 ```
+
+### Review of 2026-12-19: fixes — D-172 to D-228 (2026-12-19, branch `fix/review-2026-12-19`)
+
+```text
+Source: the review.md verification (85 items: 70 confirmed, 15 partly right).
+High: D-172 (fs.rs volume clamp, util.rs subtract/complement), D-173
+(pdf_validate object body). Medium: D-174 fat32 table check, D-175 free-run
+cap (fs.rs push_free_capped, exfat extents), D-176 PNG join evidence, D-177
+sqlite linear layout, D-178 --verified-only, D-179 JPEG frame read, D-180
+VMDK grain table errors, D-181 bare names, D-182 E01 Adler-32, D-183 JPEG
+flat edge, D-184 Adam7. Bugs: D-185..D-194. Security: D-195
+create_dir_beneath, D-196 0600/0700, D-197 repeated partition start and FAT
+cap, D-198 SAME_DEVICE_UNCHECKED, D-199 CONFIG_SAFETY_OVERRIDE, D-200 VMDK
+4096 extents. Robustness: D-201 TmpGuard, D-202 third Ctrl-C, D-203 UI
+shutdown, D-204 stop/deadline in footer scan, PNG probes, --hash-image.
+Low: D-205..D-225. Docs: D-226, D-227 and the doc-drift commit. Test: D-228
+refreshed the ignored PDF digest (only mutations 7827 and 9397 differ, as
+D-127 intends).
+Tests: d172_* (fs_detect, util), d173_* (pdf_validate,
+pdf_structure_validation), d174_*, d175_free_run_list_is_capped, d176_*,
+d177_*, d178_*, d179_frame_past_64_kib_is_found, d180_*, d181_*, d182_*
+(regress_e01_safety), d183_*, d184_*, d185_small_budget_does_not_deadlock,
+d186_*, d188_exit_three_set, d189_*, d190_*, d191_*, d193_*, d195_*,
+d197_repeated_partition_start_is_probed_once, d198_*, d199_*, d200_*,
+d201_*, write_durability report_directories_are_created_owner_only (D-205),
+d206_*, d209_*, d210_*, d211_*, d212_*, d213_*, d214_*, d219_*, d220_*,
+d221_*, d222_*, d223_*, d224_*, d225_*.
+No dedicated test: the FAT cap (D-197), D-202, D-203, D-207, D-208, D-215,
+D-216, D-218.
+Not changed: feature gaps (items 60-69: ext4/APFS, custom signatures, more
+formats, resumable imaging, E01 hash verification, original paths,
+verify/completions/man, more benchmark sets), the NTFS history 2-3x peak
+(documented), items 14, 45, 46 and 54, Low 13's decoder estimate read, Low
+24 on file systems without hard links, VSS below() folding.
+```
