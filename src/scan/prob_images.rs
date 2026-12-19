@@ -579,19 +579,31 @@ impl ClusterReader for SourceReader<'_> {
     }
 }
 
+/// D-179 (M6): the most bytes read from a JPEG head to find its frame. A
+/// segment is at most 64 KiB, so this covers some 250 segments of metadata.
+const MAX_HEAD_READ: usize = 16 << 20;
+
 /// Bytes held in memory for the decoder of the file at `cand`, and the
 /// decoder's own limit.
 fn decoder_bytes(source: &dyn ImageSource, cand: &Candidate) -> Option<u64> {
-    let mut head = vec![0u8; 64 * 1024];
-    let len = head
-        .len()
-        .min(usize::try_from(source.len().saturating_sub(cand.offset)).ok()?);
-    let head = head.get_mut(..len)?;
-    read_exact_at(source, head, cand.offset).ok()?;
-    match cand.kind {
-        FileType::Jpeg => jpeg::store_bytes(head),
-        FileType::Png => png::store_bytes(head),
-        _ => None,
+    let avail = usize::try_from(source.len().saturating_sub(cand.offset)).unwrap_or(usize::MAX);
+    let mut size = 64 * 1024;
+    loop {
+        let mut head = vec![0u8; size.min(avail)];
+        read_exact_at(source, &mut head, cand.offset).ok()?;
+        match cand.kind {
+            FileType::Png => return png::store_bytes(&head),
+            FileType::Jpeg => match jpeg::store_bytes(&head) {
+                jpeg::Store::Needs(bytes) => return Some(bytes),
+                jpeg::Store::Unsupported => return None,
+                // D-179: metadata before the frame ran past the bytes read.
+                jpeg::Store::Truncated if head.len() < size || size >= MAX_HEAD_READ => {
+                    return None
+                }
+                jpeg::Store::Truncated => size = size.saturating_mul(4).min(MAX_HEAD_READ),
+            },
+            _ => return None,
+        }
     }
 }
 
@@ -1003,6 +1015,44 @@ pub fn fuzz_image_reassembly(data: &[u8]) {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
+    use super::*;
+    use crate::image::fuzz_support::MemSource;
+
+    /// D-179 (M6): a JPEG with more than 64 KiB of APPn segments before its
+    /// frame still gets a decoder size.
+    #[test]
+    fn d179_frame_past_64_kib_is_found() {
+        let jpeg = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/d155_baseline.jpg"),
+        )
+        .unwrap();
+        let mut file = jpeg[..2].to_vec();
+        for _ in 0..3 {
+            file.extend_from_slice(&[0xFF, 0xE1, 0xFF, 0xFF]);
+            file.extend(std::iter::repeat_n(0u8, 0xFFFF - 2));
+        }
+        file.extend_from_slice(&jpeg[2..]);
+        let cand = |kind| Candidate {
+            offset: 0,
+            extent_end: file.len() as u64,
+            extent_id: 0,
+            kind,
+        };
+        let plain = MemSource::new(jpeg.clone());
+        let expected =
+            decoder_bytes(&plain, &cand(FileType::Jpeg)).expect("the fixture has a frame");
+        let source = MemSource::new(file.clone());
+        assert_eq!(
+            decoder_bytes(&source, &cand(FileType::Jpeg)),
+            Some(expected)
+        );
+        assert_eq!(
+            jpeg::store_bytes(&file[..64 * 1024]),
+            jpeg::Store::Truncated
+        );
+    }
+
     /// The fuzz entry runs to the end on the committed seeds, on every
     /// truncation of them and on byte flips spread over them.
     #[test]
