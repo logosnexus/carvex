@@ -1523,9 +1523,10 @@ fn apply_free_stream_pass(
     Ok(())
 }
 
-/// H-43: metadata reads can discover unreadable regions after the initial
-/// snapshot; report them and keep the exit code honest.
-fn refresh_metadata_regions(
+/// H-43/D-193: reads after the scan's own snapshot (output writing, the
+/// free-stream and metadata passes) can discover unreadable regions; report
+/// them and keep the exit code honest.
+fn refresh_unreadable_regions(
     report: &mut ScanReport,
     regions: &crate::io::RegionLog,
     warnings: &mut Vec<Warning>,
@@ -1790,8 +1791,10 @@ fn scan(args: ScanArgs) -> Result<i32> {
             &image.unreadable_regions,
             args.on_read_error,
         )?;
-        refresh_metadata_regions(&mut report, &image.unreadable_regions, &mut warnings);
     }
+    // D-193 (B8): output writing and both post-passes read the image again,
+    // so take the region log once more after the last of them.
+    refresh_unreadable_regions(&mut report, &image.unreadable_regions, &mut warnings);
     finish_scan_report(
         report,
         &args,

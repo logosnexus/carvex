@@ -749,6 +749,9 @@ pub fn run_scan(
         source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop, &pool,
     );
     let files = publish_scan_outputs(write_ctx, &mut stats, &mut warnings)?;
+    // D-193 (B8): writing re-reads the source, so the report takes the log
+    // again; the earlier snapshot only decided which carves to flag.
+    let unreadable_snapshot = snapshot_unreadable_regions(unreadable_regions);
     let (interrupted, nondeterministic_stop) = finish_scan_warnings(
         &stop,
         fragment_nondeterministic,
