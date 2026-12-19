@@ -609,3 +609,21 @@ fn max_stdin_bytes_overflow_is_a_typed_error() {
     assert!(stderr.contains("too large"), "stderr: {stderr}");
     assert!(!stderr.contains("panicked"), "stderr: {stderr}");
 }
+
+/// D-191 (B9): a read of a fixed VHD that crosses the guest size stops there
+/// and never returns the footer ("conectix") as disk data.
+#[test]
+fn d191_fixed_vhd_read_stops_before_the_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0xABu8; 1024];
+    let path = dir.path().join("fixed.vhd");
+    fs::write(&path, build_vhd_fixed(&data)).unwrap();
+    let opened =
+        lazare::io::open_image_with_options(&path, InputFormat::Vhd, &Default::default()).unwrap();
+    assert_eq!(opened.len, 1024);
+    let mut buf = vec![0u8; 1024];
+    let got = opened.source.read_at(512, &mut buf).unwrap();
+    assert_eq!(got, 512);
+    assert!(buf[..512].iter().all(|b| *b == 0xAB));
+    assert!(!buf.windows(8).any(|w| w == b"conectix"));
+}
