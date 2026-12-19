@@ -896,6 +896,46 @@ fn already_recovered(
     }
 }
 
+/// D-189 (B6): analyse and deep-validate one deleted entry, containing a
+/// panic in either as the carve stage does: the entry is skipped and named
+/// in a `METADATA_PARSE_FAILED` warning, and the pass goes on.
+fn analyze_entry_contained(
+    ctx: &MetadataPassCtx<'_>,
+    state: &mut MetadataPassState<'_>,
+    entry: &fsx::DeletedEntry,
+    data: &[u8],
+) -> Option<(FileType, Analysis, ValidationDetail)> {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        test_panic_probe(
+            entry.record_offset.unwrap_or(u64::MAX - 1),
+            "metadata_analyze",
+        );
+        let (kind, analysis) = metadata_analysis_for_entry(ctx, state, entry, data)?;
+        let prefix = analysis.end.min(data.len());
+        let checked = data.get(..prefix).unwrap_or(data);
+        let detail = validate_deep_detail(kind, checked, &analysis, ctx.vlimits);
+        Some((kind, analysis, detail))
+    }));
+    match outcome {
+        Ok(found) => found,
+        Err(payload) => {
+            state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
+            let name = entry.name.as_deref().unwrap_or("(no name)");
+            push_named_warning(
+                state,
+                Warning::new(
+                    "METADATA_PARSE_FAILED",
+                    format!(
+                        "analysis of deleted entry {name} panicked and was contained: {}",
+                        panic_message(payload.as_ref())
+                    ),
+                ),
+            );
+            None
+        }
+    }
+}
+
 /// Process one deleted entry. `false` means the output budget stopped the pass.
 fn process_metadata_entry(
     ctx: &MetadataPassCtx<'_>,
@@ -914,12 +954,9 @@ fn process_metadata_entry(
         clipped,
     } = materialize_metadata(ctx.source, entry, ctx.limits);
     let budget_limited = clipped;
-    let Some((kind, analysis)) = metadata_analysis_for_entry(ctx, state, entry, &data) else {
+    let Some((kind, analysis, detail)) = analyze_entry_contained(ctx, state, entry, &data) else {
         return Ok(true);
     };
-    let prefix = analysis.end.min(data.len());
-    let checked = data.get(..prefix).unwrap_or(&data);
-    let detail = validate_deep_detail(kind, checked, &analysis, ctx.vlimits);
     let hash = sha256_hex(&data);
 
     // Resident and sparse bytes have no stable physical start. Never annotate an

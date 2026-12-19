@@ -2587,3 +2587,45 @@ fn d164_metadata_summary_is_an_info_note() {
         .filter(|w| w["code"] != "METADATA")
         .all(|w| w.get("severity").is_none()));
 }
+
+/// D-189 (B6): a panic while analysing one deleted entry is contained; the
+/// run finishes, names the entry and exits 3.
+#[test]
+fn d189_metadata_analysis_panic_is_contained() {
+    let payload = png_1x1();
+    let dir = tempfile::tempdir().unwrap();
+    let image = fat_image(&payload, None, true, false);
+    let img_path = dir.path().join("image.img");
+    let json = dir.path().join("report.json");
+    fs::write(&img_path, &image).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
+        .env("LAZARE_TEST_PANIC_AT_OFFSET", DATA_START.to_string())
+        .args(["scan", img_path.to_str().unwrap(), "-o"])
+        .arg(dir.path().join("out"))
+        .args(["--quiet", "--recover=metadata", "--mode", "unallocated"])
+        .args([
+            "--types",
+            "jpeg,png,pdf",
+            "--validate",
+            "decode",
+            "--min-size",
+            "1",
+        ])
+        .arg("--json-report")
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["code"] == "METADATA_PARSE_FAILED"
+            && w["message"].as_str().unwrap().contains("panicked")),
+        "{warnings:?}"
+    );
+}
