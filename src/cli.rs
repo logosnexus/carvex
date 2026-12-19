@@ -1681,6 +1681,36 @@ fn open_scan_image(
     }
 }
 
+/// The source hash for `--hash-image`, or the exit code when the run stopped.
+enum Hashed {
+    Done(Option<String>),
+    Stopped(i32),
+}
+
+/// D-204: hashes the source for `--hash-image`. An interrupt or an expired
+/// `--time-budget` ends the hash and the run, as it would end opening the
+/// image.
+fn hash_scan_source(
+    args: &ScanArgs,
+    source: &dyn crate::io::ImageSource,
+    interrupt: &scan::Interrupt,
+    open_started: std::time::Instant,
+) -> Result<Hashed> {
+    if !args.hash_image {
+        return Ok(Hashed::Done(None));
+    }
+    ui::info(format_args!("hashing source image (SHA-256)..."));
+    let budget = std::time::Duration::from_secs(args.time_budget);
+    let stopped =
+        || interrupt.requested() || (args.time_budget > 0 && open_started.elapsed() > budget);
+    let Some(digest) = crate::io::sha256_source_until(source, &stopped)? else {
+        let (code, message) = open_stopped_outcome(interrupt, args.time_budget);
+        ui::warn(format_args!("{}", message.replace("opening", "hashing")));
+        return Ok(Hashed::Stopped(code));
+    };
+    Ok(Hashed::Done(Some(digest)))
+}
+
 fn scan(args: ScanArgs) -> Result<i32> {
     ui::banner();
     let interrupt = scan::install_interrupt_handler()?;
@@ -1699,21 +1729,9 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .identity
         .as_ref()
         .and_then(super::image::SourceIdentity::initial_mtime);
-    let image_sha256 = if args.hash_image {
-        ui::info(format_args!("hashing source image (SHA-256)..."));
-        // D-204: an interrupt or an expired --time-budget ends the hash and
-        // the run, as it would end opening the image.
-        let budget = std::time::Duration::from_secs(args.time_budget);
-        let stopped =
-            || interrupt.requested() || (args.time_budget > 0 && open_started.elapsed() > budget);
-        let Some(digest) = crate::io::sha256_source_until(source, &stopped)? else {
-            let (code, message) = open_stopped_outcome(&interrupt, args.time_budget);
-            ui::warn(format_args!("{}", message.replace("opening", "hashing")));
-            return Ok(code);
-        };
-        Some(digest)
-    } else {
-        None
+    let image_sha256 = match hash_scan_source(&args, source, &interrupt, open_started)? {
+        Hashed::Done(digest) => digest,
+        Hashed::Stopped(code) => return Ok(code),
     };
 
     let input_format = image.format.as_str().to_string();
