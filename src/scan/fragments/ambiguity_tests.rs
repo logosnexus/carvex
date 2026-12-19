@@ -254,3 +254,33 @@ fn d176_png_unique_oracle_stitch_stays_verified() {
     assert!(row.join.unwrap().unique);
     assert_eq!(row.validity, Validity::Verified);
 }
+
+/// D-178 (M5): a suspect stitch does not replace a verified carve of the same
+/// head under `--verified-only`; without it, the stitch does.
+#[test]
+fn d178_verified_only_keeps_the_verified_carve() {
+    for (verified_only, expected) in [(true, "carve"), (false, "stitch")] {
+        let mut suspect = stitch("stitch");
+        suspect.validity = Validity::Suspect;
+        let opts = ScanOptions::default();
+        let mut state = FragmentScanState::new(Instant::now(), &[], &opts, &[]);
+        state
+            .successful_keys
+            .insert((suspect.candidate.offset, suspect.candidate.kind));
+        state.successes.push(suspect);
+        let result = finalize_fragment_files(vec![stitch("carve")], state, verified_only);
+        let hashes: Vec<&str> = result.files.iter().map(|f| f.sha256.as_str()).collect();
+        assert_eq!(hashes, [expected], "verified_only {verified_only}");
+    }
+}
+
+/// D-178: a verified stitch still replaces the carve under `--verified-only`.
+#[test]
+fn d178_verified_stitch_still_replaces_the_carve() {
+    let opts = ScanOptions::default();
+    let mut state = FragmentScanState::new(Instant::now(), &[], &opts, &[]);
+    state.successes.push(stitch("stitch"));
+    let result = finalize_fragment_files(vec![stitch("carve")], state, true);
+    let hashes: Vec<&str> = result.files.iter().map(|f| f.sha256.as_str()).collect();
+    assert_eq!(hashes, ["stitch"]);
+}

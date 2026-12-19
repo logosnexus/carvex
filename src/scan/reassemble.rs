@@ -216,6 +216,11 @@ pub(super) fn reassemble_by_index(
             }),
         }
     }
+    if ctx.opts.verified_only {
+        super::filter::drop_unverified_replacements(&kept, &mut results, |a, b| {
+            a == b || (zip::ZIP_KINDS.contains(&a) && zip::ZIP_KINDS.contains(&b))
+        });
+    }
     for data in &results {
         let zip_family = zip::ZIP_KINDS.contains(&data.candidate.kind);
         kept.retain(|f| {

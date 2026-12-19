@@ -291,6 +291,31 @@ pub(super) fn retain_verified(
     }
 }
 
+/// D-178 (M5): under `--verified-only`, drop each result that is not
+/// verified but would replace a verified file in `kept`. `--verified-only`
+/// drops that result later, and the verified file it replaced went with it.
+/// `same_kind` says whether a result's kind replaces a kept file's kind at
+/// the same offset.
+pub(super) fn drop_unverified_replacements(
+    kept: &[CarvedData],
+    results: &mut Vec<CarvedData>,
+    same_kind: impl Fn(FileType, FileType) -> bool,
+) {
+    let mut verified: HashMap<u64, Vec<FileType>> = HashMap::new();
+    for f in kept.iter().filter(|f| f.validity == Validity::Verified) {
+        verified
+            .entry(f.candidate.offset)
+            .or_default()
+            .push(f.candidate.kind);
+    }
+    results.retain(|r| {
+        r.validity == Validity::Verified
+            || !verified
+                .get(&r.candidate.offset)
+                .is_some_and(|kinds| kinds.iter().any(|&k| same_kind(k, r.candidate.kind)))
+    });
+}
+
 pub(super) fn postfilter(
     outcomes: Vec<CarveOutcome>,
     opts: &ScanOptions,

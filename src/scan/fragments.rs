@@ -1037,14 +1037,21 @@ fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warnin
     }
 }
 
-fn finalize_fragment_files(mut kept: Vec<CarvedData>, state: FragmentScanState) -> FragmentResult {
-    kept.retain(|f| {
-        let replaced = state
-            .successful_keys
-            .contains(&(f.candidate.offset, f.candidate.kind));
-        !replaced
-    });
-    kept.extend(state.successes);
+fn finalize_fragment_files(
+    mut kept: Vec<CarvedData>,
+    mut state: FragmentScanState,
+    verified_only: bool,
+) -> FragmentResult {
+    let mut successes = std::mem::take(&mut state.successes);
+    if verified_only {
+        super::filter::drop_unverified_replacements(&kept, &mut successes, |a, b| a == b);
+    }
+    let replaced: HashSet<(u64, FileType)> = successes
+        .iter()
+        .map(|f| (f.candidate.offset, f.candidate.kind))
+        .collect();
+    kept.retain(|f| !replaced.contains(&(f.candidate.offset, f.candidate.kind)));
+    kept.extend(successes);
     kept.sort_by_key(|f| (f.candidate.offset, f.candidate.kind as u8));
     FragmentResult {
         files: kept,
@@ -1176,5 +1183,5 @@ pub(super) fn recover_fragments(
         )?;
     }
     append_fragment_warnings(&state, warnings);
-    Ok(finalize_fragment_files(kept, state))
+    Ok(finalize_fragment_files(kept, state, opts.verified_only))
 }
