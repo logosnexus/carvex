@@ -539,14 +539,18 @@ fn flush_output_batch(
 }
 
 /// H-38: create the output parent once per run; later files reuse the cache.
-fn ensure_output_parent(paths: &OutputPaths, created_dirs: &mut HashSet<PathBuf>) -> Result<()> {
+fn ensure_output_parent(
+    out_dir: &Path,
+    paths: &OutputPaths,
+    created_dirs: &mut HashSet<PathBuf>,
+) -> Result<()> {
     let Some(parent) = paths.path.parent() else {
         return Ok(());
     };
     if created_dirs.contains(parent) {
         return Ok(());
     }
-    crate::util::create_output_dir_all(parent)
+    crate::util::create_dir_beneath(out_dir, parent)
         .with_context(|| format!("cannot create output directory '{}'", parent.display()))?;
     created_dirs.insert(parent.to_path_buf());
     Ok(())
@@ -564,8 +568,8 @@ fn stage_output(
     warnings: &mut Vec<Warning>,
     stats: &mut ScanStats,
 ) -> Result<Option<PendingOutput>> {
-    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
-    ensure_output_parent(&paths, created_dirs)?;
+    let WriteCtx(source, out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
+    ensure_output_parent(out_dir, &paths, created_dirs)?;
     let (tmp, file) = create_private_temp(&paths.path)?;
     let mut paths = paths;
     paths.tmp = tmp;
@@ -848,7 +852,7 @@ pub fn write_manifest_with_sync(
 /// being followed.
 ///
 /// Any group or world write bit counts (D-107 clause 5). A directory the run
-/// creates itself is made `0o755` whatever the umask (D-121), so under the
+/// creates itself is made `0o700` whatever the umask (D-121, D-196), so under the
 /// user-private-group `umask 002` of Debian, Ubuntu, Kali and Fedora a default
 /// run does not trip this on its own directory; only a directory the caller
 /// chose that is writable by others does.

@@ -769,7 +769,7 @@ fn group_writable_output_directory_warns() {
     drop(out);
 }
 
-/// D-121: a directory lazare creates is `0755` at most whatever the umask, so
+/// D-121/D-196: a directory lazare creates is `0700` at most whatever the umask, so
 /// a default run under the user-private-group `umask 002` (Debian, Ubuntu,
 /// Kali, Fedora) neither leaves group-writable directories nor warns about its
 /// own. The umask is set by a shell around the child: it is process-global and
@@ -841,10 +841,10 @@ mod created_output_directory {
     fn umask_002_does_not_leave_group_writable_directories_or_a_warning() {
         let dir = tempfile::tempdir().unwrap();
         let (out, report) = scan_under_umask("002", dir.path());
-        assert_eq!(mode_of(&out), 0o755, "the output directory");
+        assert_eq!(mode_of(&out), 0o700, "the output directory");
         assert_eq!(
             mode_of(out.parent().unwrap()),
-            0o755,
+            0o700,
             "a parent created on the way"
         );
         assert!(
@@ -852,6 +852,16 @@ mod created_output_directory {
             "the run warned about a directory it created itself: {report}"
         );
         assert!(!collect_files(&out).is_empty(), "no output was written");
+        // D-196 (S4): carved files are owner-only too.
+        let mut carved = 0;
+        for entry in fs::read_dir(&out).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "jpg") {
+                assert_eq!(mode_of(&path), 0o600, "{path:?}");
+                carved += 1;
+            }
+        }
+        assert!(carved > 0, "no carved file checked");
     }
 
     #[test]

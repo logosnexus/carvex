@@ -887,7 +887,7 @@ mod fragment_kinds_tests;
 mod header_walk_tests;
 
 /// D-121: the output-directory warning follows any group or world write bit
-/// again, and a directory the run creates is never wider than `0o755`.
+/// again, and a directory the run creates is never wider than `0o700` (D-196).
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 #[path = "scan/tests/output_dir_mode.rs"]

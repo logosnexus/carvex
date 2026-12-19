@@ -345,7 +345,7 @@ fn write_e01(
     Ok(Some((done, Some(summary))))
 }
 
-/// Create the missing directories above `path` (mode 0755, like the scan's
+/// Create the missing directories above `path` (mode 0700, like the scan's
 /// output directory).
 fn make_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

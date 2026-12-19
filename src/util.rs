@@ -103,7 +103,7 @@ fn open_create_new(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o644);
+        options.mode(OUTPUT_FILE_MODE);
     }
     options.open(path)
 }
@@ -115,8 +115,16 @@ fn random_u64() -> u64 {
     std::hash::RandomState::new().build_hasher().finish()
 }
 
-/// D-121: create `path` and any missing parents with mode `0o755` (before the
-/// umask is applied).
+/// D-196 (S4): carved files are owner-only (`0o600` before the umask). They
+/// are recovered evidence, often someone's private photos or documents.
+pub const OUTPUT_FILE_MODE: u32 = 0o600;
+
+/// D-196 (S4): directories a run creates are owner-only (`0o700` before the
+/// umask), so another local user cannot list or read recovered files.
+pub const OUTPUT_DIR_MODE: u32 = 0o700;
+
+/// D-121/D-196: create `path` and any missing parents with mode
+/// [`OUTPUT_DIR_MODE`] (before the umask is applied).
 ///
 /// `create_dir_all` asks for `0o777`, so under the user-private-group
 /// `umask 002` of Debian, Ubuntu, Kali and Fedora every directory a run created
@@ -130,12 +138,69 @@ pub fn create_output_dir_all(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o755)
+            .mode(OUTPUT_DIR_MODE)
             .create(path)
     }
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(path)
+    }
+}
+
+/// D-195 (S1): create the directories of `path` below `base` one level at a
+/// time, refusing any component below `base` that is a symlink or not a
+/// directory. `create_dir_all` follows an existing `part1` symlink, so a
+/// shared output directory could redirect recovered files elsewhere. `base`
+/// itself is created and checked by the caller.
+pub fn create_dir_beneath(base: &Path, path: &Path) -> io::Result<()> {
+    let Ok(rest) = path.strip_prefix(base) else {
+        return create_output_dir_all(path);
+    };
+    let mut current = base.to_path_buf();
+    for component in rest.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "output path component '{}' is not a plain name",
+                    component.as_os_str().to_string_lossy()
+                ),
+            ));
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Err(err) = create_one_dir(&current) {
+                    if err.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(err);
+                    }
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        let meta = std::fs::symlink_metadata(&current)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(io::Error::other(format!(
+                "refusing output directory '{}': it is a symlink or not a directory",
+                current.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn create_one_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(OUTPUT_DIR_MODE)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
     }
 }
 
@@ -456,6 +521,23 @@ impl Extent {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// D-195 (S1): a `part1` symlink planted in the output directory is
+    /// refused, and nothing is created where it points.
+    #[cfg(unix)]
+    #[test]
+    fn d195_symlinked_component_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), base.path().join("part1")).unwrap();
+        let target = base.path().join("part1").join("sub");
+        assert!(create_dir_beneath(base.path(), &target).is_err());
+        assert!(!elsewhere.path().join("sub").exists());
+        let plain = base.path().join("part2").join("sub");
+        create_dir_beneath(base.path(), &plain).unwrap();
+        assert!(plain.is_dir());
+        create_dir_beneath(base.path(), &plain).unwrap();
+    }
 
     fn ext(offset: u64, len: u64) -> Extent {
         Extent { offset, len }
