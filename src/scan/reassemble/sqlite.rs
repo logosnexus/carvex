@@ -878,6 +878,14 @@ impl Placer<'_, '_, '_> {
         score
     }
 
+    /// D-177: stop a placement that runs past its deadline.
+    fn check_deadline(&self) -> Result<(), Miss> {
+        if Instant::now() >= self.deadline {
+            return Err(Miss::Deadline);
+        }
+        Ok(())
+    }
+
     /// Fill the clusters between fixed ones by contiguity and build runs.
     fn layout(mut self) -> Result<Placed, Miss> {
         let cs = self.space.cs;
@@ -899,26 +907,58 @@ impl Placer<'_, '_, '_> {
             if end <= a + 1 {
                 continue;
             }
-            // Each split s: a+1..s from a, s..end from b.
-            let mut options: Vec<(usize, u64)> = Vec::new();
-            for s in (a + 1)..=end {
-                let below_ok =
-                    (a + 1..s).all(|fc| free_unused(img_a + (fc - a) * cs, img_a, &self.used));
-                let above_ok = match next {
-                    Some((b, img_b)) => (s..end).all(|fc| {
-                        img_b
-                            .checked_sub((b - fc) * cs)
+            // Each split s: a+1..s from a, s..end from b.  D-177 (M4): the
+            // "from a" side is valid for a prefix of splits and the "from b"
+            // side for a suffix, so both bounds take one pass, and each
+            // split's score is a running sum over one cluster at a time
+            // instead of a rescan of the whole span per split.
+            let mut below_limit = a + 1;
+            while below_limit < end
+                && free_unused(img_a + (below_limit - a) * cs, img_a, &self.used)
+            {
+                self.check_deadline()?;
+                below_limit += 1;
+            }
+            let (s_min, s_max) = match next {
+                Some((b, img_b)) => {
+                    let mut above_from = end;
+                    while above_from > a + 1
+                        && img_b
+                            .checked_sub((b - (above_from - 1)) * cs)
                             .is_some_and(|at| free_unused(at, img_b, &self.used))
-                    }),
-                    None => s == end,
-                };
-                if below_ok && above_ok {
-                    let image = |fc: u64| match next {
-                        Some((b, img_b)) if fc >= s => img_b - (b - fc) * cs,
-                        _ => img_a + (fc - a) * cs,
-                    };
-                    options.push((self.weak_score(a + 1, end, &image), s));
+                    {
+                        self.check_deadline()?;
+                        above_from -= 1;
+                    }
+                    (above_from.max(a + 1), below_limit.min(end))
                 }
+                None => (end, if below_limit >= end { end } else { a }),
+            };
+            if s_min > s_max {
+                return Err(Miss::Unplaced);
+            }
+            let from_a = |fc: u64| img_a + (fc - a) * cs;
+            let mut options: Vec<(usize, u64)> = Vec::new();
+            if let Some((b, img_b)) = next {
+                let from_b = |fc: u64| img_b - (b - fc) * cs;
+                // Score relative to s_min: clusters below s_min always come
+                // from a and those at s_max or above from b, so they add the
+                // same amount to every split.
+                let mut score: usize = 0;
+                for fc in s_min..s_max {
+                    self.check_deadline()?;
+                    score += self.weak_score(fc, fc + 1, &from_b);
+                }
+                options.push((score, s_min));
+                for s in (s_min + 1)..=s_max {
+                    self.check_deadline()?;
+                    let fc = s - 1;
+                    score = score.saturating_sub(self.weak_score(fc, fc + 1, &from_b))
+                        + self.weak_score(fc, fc + 1, &from_a);
+                    options.push((score, s));
+                }
+            } else {
+                options.push((0, end));
             }
             let Some(best) = options.iter().map(|o| o.0).max() else {
                 return Err(Miss::Unplaced);
@@ -1077,7 +1117,74 @@ fn schema_root(record: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
+    use crate::image::fuzz_support::MemSource;
+
+    /// A plan for a database of `pages` 1 KiB pages, from the fixture's
+    /// header with its page count changed.
+    fn plan_with_pages(pages: u32) -> SqlitePlan {
+        let mut header = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/d152_btree.sqlite"),
+        )
+        .unwrap();
+        header.truncate(crate::signatures::sqlite::HEADER_LEN);
+        header[28..32].copy_from_slice(&pages.to_be_bytes());
+        SqlitePlan::new(&header).expect("the header parses")
+    }
+
+    /// Lay out a database whose only anchor is page 1 at byte 0 of one free
+    /// extent of `clusters` 1 KiB clusters.
+    fn tail_layout(clusters: u64, deadline: Instant) -> Result<Placed, Miss> {
+        let source = MemSource::new(vec![0u8; 1024]);
+        let space = Space {
+            source: &source,
+            cs: 1024,
+            base: 0,
+            extents: vec![Extent {
+                offset: 0,
+                len: clusters * 1024,
+            }],
+        };
+        let db = plan_with_pages(u32::try_from(clusters).unwrap());
+        let mut placer = Placer {
+            db: &db,
+            space: &space,
+            fixed: BTreeMap::new(),
+            used: HashSet::new(),
+            done: HashSet::new(),
+            ambiguous: Vec::new(),
+            weak: HashMap::new(),
+            expected: HashMap::new(),
+            headers: HashMap::new(),
+            pages: RefCell::new(HashMap::new()),
+            keys: Vec::new(),
+            deadline,
+        };
+        placer.fix(0, 0);
+        placer.done.insert(1);
+        placer.layout()
+    }
+
+    #[test]
+    fn d177_layout_stops_at_its_deadline() {
+        let past = Instant::now();
+        assert!(matches!(tail_layout(4_000, past), Err(Miss::Deadline)));
+    }
+
+    #[test]
+    fn d177_long_contiguous_tail_is_linear() {
+        // 200,000 clusters after one anchor: the old per-split rescan took
+        // about 2e10 steps here.
+        let started = Instant::now();
+        let deadline = started + std::time::Duration::from_secs(60);
+        let placed = tail_layout(200_000, deadline).expect("the tail is placed");
+        assert_eq!(placed.runs.len(), 1);
+        assert_eq!(placed.runs[0].len, 200_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
 
     #[test]
     fn d156_varint_and_serials() {

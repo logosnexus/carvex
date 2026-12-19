@@ -234,7 +234,10 @@ fn d174_zeroed_fat32_table_is_refused() {
     let src = MemSource::new(image);
     let set = fs::detect_all(&src, src.len()).unwrap();
     assert!(set.volumes.is_empty(), "{:?}", set.volumes);
-    assert!(set.errors.iter().any(|e| e.reason.contains("not a valid table")));
+    assert!(set
+        .errors
+        .iter()
+        .any(|e| e.reason.contains("not a valid table")));
 }
 
 /// D-174: a damaged first FAT falls back to the second copy.
@@ -250,6 +253,9 @@ fn d174_second_fat_copy_is_used_when_the_first_is_damaged() {
     volume[512..512 + fat_len].fill(0);
     let src = MemSource::new(volume);
     let info = fs::detect(&src, src.len(), None, None).unwrap();
-    assert!(info.details.get("fat_copy").is_some_and(|n| n.contains("copy 2")));
+    assert!(info
+        .details
+        .get("fat_copy")
+        .is_some_and(|n| n.contains("copy 2")));
     assert!(info.free_clusters < info.total_clusters);
 }
