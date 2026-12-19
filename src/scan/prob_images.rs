@@ -1032,7 +1032,7 @@ mod tests {
     use super::*;
     use crate::image::fuzz_support::MemSource;
 
-    /// D-179 (M6): a JPEG with more than 64 KiB of APPn segments before its
+    /// D-179 (M6): a JPEG with more than 64 KiB of `APPn` segments before its
     /// frame still gets a decoder size.
     #[test]
     fn d179_frame_past_64_kib_is_found() {
@@ -1054,8 +1054,7 @@ mod tests {
             kind,
         };
         let plain = MemSource::new(jpeg.clone());
-        let expected =
-            decoder_bytes(&plain, &cand(FileType::Jpeg)).expect("the fixture has a frame");
+        let expected = decoder_bytes(&plain, &cand(FileType::Jpeg)).unwrap();
         let source = MemSource::new(file.clone());
         assert_eq!(
             decoder_bytes(&source, &cand(FileType::Jpeg)),

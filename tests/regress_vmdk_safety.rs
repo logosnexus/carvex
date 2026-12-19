@@ -251,11 +251,10 @@ fn d222_grain_read_stops_at_the_sparse_length() {
     le64(&mut file, 36, 1);
     le32(&mut file, 44, 512);
     le64(&mut file, 56, 2);
-    let desc = format!(
-        "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\n\
+    let desc = "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\n\
          createType=\"monolithicSparse\"\n\n# Extent description\n\
          RW 8 SPARSE \"short.vmdk\"\n"
-    );
+        .to_string();
     file[512..512 + desc.len()].copy_from_slice(desc.as_bytes());
     le32(&mut file, 1024, 3); // directory entry 0 -> table at sector 3
     le32(&mut file, 1536, 8); // table entry 0 -> grain at sector 8

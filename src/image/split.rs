@@ -225,6 +225,7 @@ fn discover(path: &Path) -> Result<Discovered> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

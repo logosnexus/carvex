@@ -319,6 +319,7 @@ fn csv_escape(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::csv_escape;
 

@@ -588,7 +588,7 @@ mod tests {
         assert!(load(&path, &image(), len(), &full).is_ok());
         let narrower = Discovery {
             types: vec!["png".to_string()],
-            ..full.clone()
+            ..full
         };
         assert!(load(&path, &image(), len(), &narrower).is_err());
     }
