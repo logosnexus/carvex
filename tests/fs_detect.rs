@@ -259,3 +259,24 @@ fn d174_second_fat_copy_is_used_when_the_first_is_damaged() {
         .is_some_and(|n| n.contains("copy 2")));
     assert!(info.free_clusters < info.total_clusters);
 }
+
+/// D-197 (S2): a partition table that repeats one start offset is probed
+/// once; the repeat is reported, not parsed (and its FAT not kept) again.
+#[test]
+fn d197_repeated_partition_start_is_probed_once() {
+    let volume = fat32_volume_sectors(2048);
+    let image = mbr_image(&[
+        (2048, 0x0C, &volume),
+        (2048, 0x0C, &volume),
+        (2048, 0x0C, &volume),
+    ]);
+    let src = MemSource::new(image);
+    let set = fs::detect_all(&src, src.len()).unwrap();
+    assert_eq!(set.volumes.len(), 1, "{:?}", set.volumes);
+    let repeats: Vec<_> = set
+        .errors
+        .iter()
+        .filter(|e| e.reason.contains("same offset as partition 1"))
+        .collect();
+    assert_eq!(repeats.len(), 2, "{:?}", set.errors);
+}

@@ -1240,16 +1240,43 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
         return Err(NoFilesystem.into());
     }
 
-    let mut volumes = Vec::new();
+    let mut volumes: Vec<FsInfo> = Vec::new();
     let mut unsupported = Vec::new();
     let mut errors = Vec::new();
+    let mut probed_starts: Vec<(u64, usize)> = Vec::new();
+    let mut retained_fat: usize = 0;
     for p in &parts {
+        // D-197 (S2): a partition table can repeat one start offset up to
+        // 4096 times; probing each copy would parse and retain the same FAT
+        // again. The repeat is listed as a parse error naming the original.
+        let start = p.byte_offset(512);
+        if let Some((_, first)) = probed_starts.iter().find(|(at, _)| *at == start) {
+            unsupported.push(p.clone());
+            errors.push(VolumeParseError {
+                partition_index: p.index,
+                offset: start,
+                reason: format!("starts at the same offset as partition {first}; not probed again"),
+            });
+            continue;
+        }
+        probed_starts.push((start, p.index));
         match probe_or_backup(
             source,
             (p.byte_offset(512), len, p.byte_len(512)),
             (Some(p.index), Some(p.type_name.clone())),
         ) {
-            Ok(Some(fs)) => volumes.push(fs),
+            Ok(Some(mut fs)) => {
+                // D-197 (S2): keep at most MAX_RETAINED_FAT_BYTES of FAT
+                // tables across volumes; a volume past the cap reads its
+                // FAT again when the metadata pass needs it.
+                let fat_len = fs.fat_cache.as_ref().map_or(0, |fat| fat.len());
+                if retained_fat.saturating_add(fat_len) > MAX_RETAINED_FAT_BYTES {
+                    fs.fat_cache = None;
+                } else {
+                    retained_fat = retained_fat.saturating_add(fat_len);
+                }
+                volumes.push(fs);
+            }
             Ok(None) => unsupported.push(p.clone()),
             Err(e) => {
                 unsupported.push(p.clone());
@@ -1272,6 +1299,10 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
         image_len: len,
     })
 }
+
+/// D-197 (S2): most FAT table bytes [`detect_all`] keeps in memory across
+/// all volumes (one FAT32 table may be up to 512 MiB).
+pub(crate) const MAX_RETAINED_FAT_BYTES: usize = 1 << 30;
 
 /// [`detect_all`] with panics from malformed metadata converted to errors.
 pub fn detect_all_guarded(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
