@@ -395,6 +395,25 @@ struct PendingOutput {
     record: CarvedFile,
     output_len: u64,
     file: Option<File>,
+    /// D-201: removes the temporary file if this output is dropped unpublished.
+    tmp_guard: TmpGuard,
+}
+
+/// D-201: a staged output that is dropped unpublished (a panic in the write
+/// stage, an early return) removes its temporary file. The handled paths still
+/// call [`discard_output_tmp`] first so a cleanup failure is reported; this is
+/// the backstop, and a second removal finds nothing.
+struct TmpGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        if self.armed && !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// H-38/Q22: close and, for the durable modes, flush every staged temporary
@@ -495,8 +514,10 @@ fn flush_output_batch(
     let mut published: Vec<PendingOutput> = Vec::with_capacity(pending.len());
     let mut items = std::mem::take(pending).into_iter();
     while let Some(item) = items.next() {
+        let mut item = item;
         match publish_file(&item.paths.tmp, &item.paths.path) {
             Ok(()) => {
+                item.tmp_guard.armed = false;
                 if sync == SyncMode::Batch {
                     if let Some(parent) = item.paths.path.parent() {
                         dirs.insert(parent.to_path_buf());
@@ -589,11 +610,16 @@ fn stage_output(
         return Ok(None);
     }
     let record = build_carved_file(paths.seq, data, paths.rel_path.clone(), volumes, mode, opts);
+    let paths_tmp = paths.tmp.clone();
     Ok(Some(PendingOutput {
         paths,
         record,
         output_len: data.output_len,
         file: Some(file),
+        tmp_guard: TmpGuard {
+            path: paths_tmp,
+            armed: true,
+        },
     }))
 }
 
@@ -906,4 +932,30 @@ pub(super) fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {
             .with_context(|| format!("cannot create '{}'", out_dir.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::TmpGuard;
+
+    /// D-201: an armed guard removes its temporary file when dropped; a
+    /// published output disarms it and keeps the file.
+    #[test]
+    fn d201_unpublished_temporary_is_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".carve.tmp");
+        std::fs::write(&tmp, b"x").unwrap();
+        drop(TmpGuard {
+            path: tmp.clone(),
+            armed: true,
+        });
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, b"x").unwrap();
+        drop(TmpGuard {
+            path: tmp.clone(),
+            armed: false,
+        });
+        assert!(tmp.exists());
+    }
 }
