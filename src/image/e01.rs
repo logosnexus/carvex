@@ -139,10 +139,21 @@ impl Cache {
                 }
             }
         }
-        if self.data.insert(index, data).is_none() {
-            self.bytes = self.bytes.saturating_add(len);
+        match self.data.insert(index, data) {
+            None => {
+                self.bytes = self.bytes.saturating_add(len);
+                self.order.push_back(index);
+            }
+            // D-190 (B7): a racing duplicate load replaces the live chunk; it
+            // keeps its place in `order` instead of adding a second entry that
+            // would later evict it early.
+            Some(previous) => {
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(previous.len())
+                    .saturating_add(len);
+            }
         }
-        self.order.push_back(index);
     }
 
     /// H-49/Q21: apply a cache size derived from `--max-memory`. Evict
@@ -1432,6 +1443,25 @@ mod tests {
 
     fn chunk(len: usize) -> Arc<Vec<u8>> {
         Arc::new(vec![0u8; len])
+    }
+
+    /// D-190 (B7): a duplicate insert of a cached chunk (two readers that
+    /// loaded it at once) keeps one order entry, so it cannot later evict the
+    /// live chunk early.
+    #[test]
+    fn d190_duplicate_insert_keeps_one_order_entry() {
+        let mut cache = Cache::new(4 * 1024, 2);
+        cache.insert(0, chunk(1024));
+        cache.insert(0, chunk(1024));
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(cache.bytes, 1024);
+        cache.insert(1, chunk(1024));
+        assert_eq!(cache.order.len(), 2);
+        assert!(cache.data.contains_key(&0) && cache.data.contains_key(&1));
+        cache.insert(2, chunk(1024));
+        assert!(!cache.data.contains_key(&0), "the oldest chunk goes first");
+        assert!(cache.data.contains_key(&1) && cache.data.contains_key(&2));
+        assert_eq!(cache.bytes, 2048);
     }
 
     #[test]
