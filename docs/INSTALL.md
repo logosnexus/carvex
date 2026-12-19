@@ -61,6 +61,14 @@ Useful settings:
 | `LAZARE_INSTALL_DIR` | Destination directory, default `$HOME/.local/bin`. |
 | `LAZARE_VERIFY_ATTESTATION=1` | Also verify the GitHub build attestation with `gh attestation verify`. |
 
+The archive and `SHA256SUMS` come from the same release, so the checksum
+catches a damaged or truncated download, not a release that was tampered with
+at its source. To check where the archive was built, set
+`LAZARE_VERIFY_ATTESTATION=1` (it needs the GitHub CLI) or follow the manual
+steps below with `gh attestation verify`. Both settings and the
+`LAZARE_REPO` / `LAZARE_BASE_URL` overrides are yours to set; the installer
+trusts whatever source they name.
+
 If `$HOME/.local/bin` is not on `PATH`, add it in your shell profile. For a
 system-wide install, run the installer with
 `LAZARE_INSTALL_DIR=/usr/local/bin` and appropriate permissions, or use the

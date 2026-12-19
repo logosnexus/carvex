@@ -46,8 +46,10 @@ whether you have already disclosed it publicly.
   deny `unwrap_used`/`expect_used`/`indexing_slicing`; corrupt-data errors
   return `Err` or are filtered out rather than crashing the process.
 - **Image-derived memory limits:** every allocation derived from image data is
-  bounded by `--max-memory` / `--max-size` / `--max-truncated-size`.
-- Fuzzing: every parser has a cargo-fuzz target (18 targets). CI fuzzes each
+  bounded by `--max-memory` / `--max-size` / `--max-truncated-size`, except
+  the FAT tables kept from volume detection for the metadata pass, which have
+  a cap of their own of 1 GiB across all volumes (D-197).
+- Fuzzing: every parser has a cargo-fuzz target (25 targets). CI fuzzes each
   for 60 s on every push and pull request and for 10 minutes nightly, keeping
   the corpus it grows (`.github/workflows/fuzz.yml`). This is not exhaustive
   fuzzing; earlier executed evidence is recorded in `docs/VALIDATION.md §4`.
