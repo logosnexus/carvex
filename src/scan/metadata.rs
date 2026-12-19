@@ -441,7 +441,7 @@ fn deleted_entries_for_volume(
                 state.warnings.push(Warning::new(
                     "METADATA_MFT_LIMIT",
                     format!(
-                        "NTFS $MFT record scan examined {} record(s) and left {} unscanned at the byte budget",
+                        "NTFS $MFT record scan examined {} record(s) and left {} unscanned at the byte budget or the deleted-entry limit",
                         deleted.scan.mft_scanned, deleted.scan.mft_unscanned
                     ),
                 ));

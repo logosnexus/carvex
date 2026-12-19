@@ -991,6 +991,30 @@ fn ntfs_mft_scan_bound_is_reported() {
     assert!(warnings.iter().any(|w| w.code == "METADATA_MFT_LIMIT"));
 }
 
+/// D-210 (Low 5): stopping at the deleted-entry limit leaves records
+/// unscanned, and the run says so.
+#[test]
+fn d210_entry_limit_reports_the_records_left_unscanned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image_with(&[0x12, 0x00, 0x05, 0x04], 5_000, 8 << 20);
+    for (index, name) in [(10usize, "first.png"), (20usize, "second.png")] {
+        let attrs = vec![
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value(name)),
+            resident_attr(0x80, &png_1x1()),
+        ];
+        insert_record_at(&mut image, 4 * CLUSTER + index * 1024, &attrs, false);
+    }
+    let (_, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_candidates = 1;
+    });
+    assert!(stats.mft_unscanned > 0, "no record counted as unscanned");
+    assert!(
+        warnings.iter().any(|w| w.code == "METADATA_MFT_LIMIT"),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn ntfs_torn_fixup_record_increments_the_skipped_count() {
     let dir = tempfile::tempdir().unwrap();
