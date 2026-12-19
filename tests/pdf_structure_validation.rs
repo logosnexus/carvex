@@ -23,9 +23,13 @@ fn scan(name: &str, dir: &Path) -> (Value, Vec<u8>) {
 
 fn scan_with_args(name: &str, dir: &Path, extra: &[&str]) -> (Value, Vec<u8>) {
     let source = fs::read(fixture(name)).unwrap();
+    scan_bytes(name, &source, dir, extra)
+}
+
+fn scan_bytes(name: &str, source: &[u8], dir: &Path, extra: &[&str]) -> (Value, Vec<u8>) {
     let image = dir.join(format!("{name}.img"));
     let mut bytes = vec![0u8; 4096];
-    bytes.extend_from_slice(&source);
+    bytes.extend_from_slice(source);
     bytes.extend_from_slice(&[0u8; 4096]);
     fs::write(&image, bytes).unwrap();
     let out = dir.join(format!("out-{name}"));
@@ -211,4 +215,54 @@ fn bounded_xref_stream_is_verified() {
     assert_eq!(check(&file, "xref_stream")["ok"], true);
     assert_eq!(check(&file, "stream_length")["ok"], true);
     assert_eq!(check(&file, "root_catalog")["ok"], true);
+}
+
+/// A PDF whose objects are given as `(number, body)` pairs, with a classic
+/// xref table and `/Root 1 0 R`.  Each body is written as `N 0 obj` + body.
+fn pdf_from_objects(objects: &[(u64, &str)]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (number, body) in objects {
+        offsets.push((*number, out.len()));
+        out.extend_from_slice(format!("{number} 0 obj{body}").as_bytes());
+    }
+    let size = objects.iter().map(|(n, _)| *n).max().unwrap() + 1;
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for number in 1..size {
+        let at = offsets.iter().find(|(n, _)| *n == number).unwrap().1;
+        out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// D-173 (H2): a `/Root` object with no body of its own must not be read as
+/// the next object's catalog, so the file is not `verified`.
+#[test]
+fn d173_dangling_root_is_not_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = pdf_from_objects(&[
+        (1, "\n"),
+        (2, "\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n"),
+        (3, "\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"),
+    ]);
+    let (file, _) = scan_bytes("d173_dangling_root.pdf", &pdf, dir.path(), &[]);
+    assert_ne!(file["validity"], "verified", "{file:#}");
+    assert_eq!(check(&file, "root_catalog")["ok"], false);
+}
+
+/// D-173: the same layout with a real catalog in object 1 stays verified, so
+/// the cut at the next header does not reject well-formed files.
+#[test]
+fn d173_well_formed_twin_is_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = pdf_from_objects(&[
+        (1, "\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"),
+        (2, "\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"),
+    ]);
+    let (file, _) = scan_bytes("d173_twin.pdf", &pdf, dir.path(), &[]);
+    assert_eq!(file["validity"], "verified", "{file:#}");
 }

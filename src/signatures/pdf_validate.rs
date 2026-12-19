@@ -989,7 +989,49 @@ fn object_body(
         )
     })
     .unwrap_or_else(|| data.len().min(body + MAX_OBJECT_SCAN));
+    // D-173 (H2): an object without its own `endobj` must not borrow the next
+    // object's dictionary, so the body also ends at the next `N G obj` header.
+    let end = next_object_header(data, body, end).unwrap_or(end);
     Ok(body..end)
+}
+
+/// Start of the first `N G obj` header in `data[start..end]`, if any.
+fn next_object_header(data: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut from = start;
+    while let Some(obj) = find_token(data, from, end, b"obj") {
+        if let Some(header) = header_before(data, start, obj) {
+            return Some(header);
+        }
+        from = obj.saturating_add(1);
+    }
+    None
+}
+
+/// Where the `N G` of a header ending in the `obj` at `obj` starts, when the
+/// two numbers are there and both lie at or after `floor`.
+fn header_before(data: &[u8], floor: usize, obj: usize) -> Option<usize> {
+    let digits_back = |end: usize| -> Option<usize> {
+        let mut at = end;
+        while at > floor && data.get(at - 1).is_some_and(u8::is_ascii_digit) {
+            at -= 1;
+        }
+        (at < end).then_some(at)
+    };
+    let ws_back = |end: usize| -> Option<usize> {
+        let mut at = end;
+        while at > floor
+            && data
+                .get(at - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == 0)
+        {
+            at -= 1;
+        }
+        (at < end).then_some(at)
+    };
+    let generation = digits_back(ws_back(obj)?)?;
+    let number = digits_back(ws_back(generation)?)?;
+    let before = number.checked_sub(1).and_then(|p| data.get(p)).copied();
+    (number == floor || before.is_none_or(is_delim)).then_some(number)
 }
 
 struct ObjectStream {
@@ -1563,5 +1605,29 @@ fn array_refs(data: &[u8], dict: std::ops::Range<usize>, key: &[u8]) -> Option<V
             }
             _ => return None,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// D-173 (H2): the body of an object with no `endobj` stops at the next
+    /// object header, so a dangling `/Pages` (repair path) or `/Root` cannot
+    /// borrow the following dictionary.
+    #[test]
+    fn d173_object_body_stops_at_the_next_header() {
+        let data = b"2 0 obj\n3 0 obj << /Type /Pages /Count 0 >> endobj\n";
+        let range = object_body(data, 0, 2, 0).unwrap();
+        let body = &data[range];
+        assert!(!body.windows(6).any(|w| w == b"/Pages"), "{body:?}");
+        let data = b"2 0 obj << /Type /Pages /Count 0 >> endobj\n3 0 obj\n";
+        let range = object_body(data, 0, 2, 0).unwrap();
+        assert!(data[range].windows(6).any(|w| w == b"/Pages"));
+        // A reference such as `3 0 R` is not a header.
+        let data = b"1 0 obj << /Pages 3 0 R /X (12 0 objective) >> endobj";
+        let range = object_body(data, 0, 1, 0).unwrap();
+        assert!(data[range].windows(6).any(|w| w == b"/Pages"));
     }
 }
