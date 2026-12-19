@@ -500,10 +500,15 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
 
 /// Pick the (first) unnamed $DATA attribute. Multiple extents are not merged here;
 /// small/forensic images normally keep $MFT in a single attribute.
+///
+/// D-214 (Low 11): only the extent that starts at VCN 0 qualifies. A later
+/// extent read on its own would be zero-filled up to its first run.
 fn pick_data(attrs: &[DataAttr]) -> Option<&DataAttr> {
-    attrs
-        .iter()
-        .find(|a| a.type_id == 0x80 && (a.data_size > 0 || !a.runs.is_empty()))
+    attrs.iter().find(|a| {
+        a.type_id == 0x80
+            && (a.data_size > 0 || !a.runs.is_empty())
+            && a.runs.first().is_none_or(|run| run.vcn == 0)
+    })
 }
 
 /// Bounded runlist parser entry point for regression/property tests.
@@ -1758,6 +1763,23 @@ pub fn history_parsers_fuzz(data: &[u8]) -> usize {
 // parser above remains subject to the deny list.
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    #[test]
+    fn d214_a_data_extent_that_starts_past_vcn_0_is_not_picked() {
+        let extent = |vcn: u64| super::DataAttr {
+            type_id: 0x80,
+            runs: vec![super::Run {
+                vcn,
+                lcn: Some(100),
+                clusters: 4,
+            }],
+            data_size: 4096,
+            resident: None,
+        };
+        assert!(super::pick_data(&[extent(8)]).is_none());
+        let both = [extent(8), extent(0)];
+        assert_eq!(super::pick_data(&both).unwrap().runs[0].vcn, 0);
+    }
 
     #[test]
     fn d209_every_reused_cluster_of_a_run_is_counted() {

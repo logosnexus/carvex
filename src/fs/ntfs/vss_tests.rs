@@ -15,6 +15,10 @@ impl VolumeBytes for Vol {
             .get(start..start.checked_add(len)?)
             .map(<[u8]>::to_vec)
     }
+
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
 }
 
 fn limits() -> VssLimits {
@@ -196,4 +200,23 @@ fn the_descriptor_bound_is_reported() {
     assert_eq!(stats.descriptors, 4);
     assert!(stats.limited);
     assert_eq!(stores[0].blocks.len(), 4);
+}
+
+// D-213 (Low 10): a descriptor whose stored copy lies past the volume is
+// dropped, so the block reads from the current volume.
+#[test]
+fn d213_a_stored_copy_outside_the_volume_is_ignored() {
+    let stores = [StoreSpec {
+        created: 10,
+        list_at: 0x10000,
+        descriptors: vec![
+            (0x20000, 0x20000, VOLUME as u64, 0, 0),
+            (0x24000, 0x24000, 0x80000, 0, 0),
+        ],
+    }];
+    let v = volume(&stores);
+    let (stores, _) = read_stores(&Vol(v), &limits());
+    let view = SnapshotView::new(&stores, 0, VOLUME as u64);
+    assert_eq!(view.locate(0x20000), Some((0x20000, BLOCK)));
+    assert_eq!(view.locate(0x24000), Some((0x80000, BLOCK)));
 }

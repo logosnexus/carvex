@@ -95,6 +95,8 @@ fn le64(b: &[u8], off: usize) -> Option<u64> {
 /// Reads volume-relative bytes for the parser; `None` on a short read.
 pub(super) trait VolumeBytes {
     fn read(&self, offset: u64, len: usize) -> Option<Vec<u8>>;
+    /// The volume's length in bytes.
+    fn len(&self) -> u64;
 }
 
 /// A volume inside an image source.
@@ -110,6 +112,10 @@ impl VolumeBytes for VolumeAt<'_> {
             return None;
         }
         crate::io::read_vec_at(self.source, self.offset.checked_add(offset)?, len).ok()
+    }
+
+    fn len(&self) -> u64 {
+        self.len
     }
 }
 
@@ -260,6 +266,15 @@ fn read_block_list(
                 Mapping::Copy(stored)
             };
             if stored % SECTOR != 0 && !matches!(mapping, Mapping::Forward(_)) {
+                continue;
+            }
+            // D-213 (Low 10): a stored copy must lie inside the volume, so a
+            // crafted store cannot point a snapshot read at other image data.
+            if !matches!(mapping, Mapping::Forward(_))
+                && stored
+                    .checked_add(BLOCK)
+                    .is_none_or(|end| end > volume.len())
+            {
                 continue;
             }
             map.insert(original, mapping);
