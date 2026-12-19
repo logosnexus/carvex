@@ -57,7 +57,6 @@ fn strip_v2_fields(value: &mut serde_json::Value) {
         stats.remove("internal_errors");
         stats.remove("skipped_verified_only");
         stats.remove("too_large_truncated");
-        stats.remove("trimmed_tail");
         stats.remove("cleanup_failed");
     }
     if let Some(files) = obj.get_mut("files").and_then(|v| v.as_array_mut()) {
@@ -89,6 +88,8 @@ fn strip_v2_fields(value: &mut serde_json::Value) {
                 "fragments",
                 "sha256_original",
                 "alternatives",
+                // D-206: a fragment, image or index score is schema 2 only.
+                "confidence",
                 "join",
                 "join_alternatives",
                 "original_name",
@@ -320,6 +321,19 @@ fn csv_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::csv_escape;
+
+    #[test]
+    fn d206_schema_1_drops_the_confidence_score() {
+        let mut value = serde_json::json!({
+            "stats": {"candidates": 1},
+            "files": [{"offset": 0, "confidence": 80, "alternatives": 2}],
+        });
+        super::strip_v2_fields(&mut value);
+        let file = &value["files"][0];
+        assert!(file.get("confidence").is_none(), "{value}");
+        assert!(file.get("alternatives").is_none(), "{value}");
+        assert_eq!(file["offset"], 0);
+    }
 
     #[test]
     fn d143_csv_cells_that_look_like_formulas_are_neutralised() {

@@ -988,12 +988,8 @@ fn process_metadata_entry(
     if attach_to.is_none() && ctx.limits.max_output_bytes != u64::MAX {
         let needed = (*state.written).saturating_add(data.len() as u64);
         if needed > ctx.limits.max_output_bytes {
+            // D-207: the caller names how many entries were left unwritten.
             state.stats.output_limited = true;
-            state.warnings.push(output_limit_warning(
-                state.stats.candidates,
-                *state.written,
-                ctx.limits.max_output_bytes,
-            ));
             return Ok(false);
         }
         *state.written = needed;
@@ -1150,7 +1146,7 @@ pub fn run_metadata_pass(
         let Some(entries) = deleted_entries_for_volume(&ctx, volume, &mut state) else {
             continue;
         };
-        for entry in &entries {
+        for (index, entry) in entries.iter().enumerate() {
             if metadata_deadline_reached(&ctx) {
                 state.stats.time_limited = true;
                 break;
@@ -1159,18 +1155,18 @@ pub fn run_metadata_pass(
                 state.stats.candidate_limited = true;
                 break;
             }
-            if ctx.limits.max_output_bytes != u64::MAX
-                && *state.written >= ctx.limits.max_output_bytes
-            {
+            let full = ctx.limits.max_output_bytes != u64::MAX
+                && *state.written >= ctx.limits.max_output_bytes;
+            if full || !process_metadata_entry(&ctx, &mut state, volume, entry)? {
+                // D-207 (Low 2): count the entries of this volume that were
+                // not written, not the ones already processed.
                 state.stats.output_limited = true;
+                let unwritten = entries.len().saturating_sub(index);
                 state.warnings.push(output_limit_warning(
-                    state.stats.candidates,
+                    unwritten,
                     *state.written,
                     ctx.limits.max_output_bytes,
                 ));
-                return Ok(take_metadata_pass(&mut state));
-            }
-            if !process_metadata_entry(&ctx, &mut state, volume, entry)? {
                 return Ok(take_metadata_pass(&mut state));
             }
         }

@@ -646,7 +646,11 @@ fn rejoin_split_files(
             budget: ctx.budget,
             stop: ctx.stop,
         };
-        kept = reassemble::reassemble_by_index(&reassemble_ctx, kept, warnings, internal_errors)?;
+        let (reassembled, timed_out) =
+            reassemble::reassemble_by_index(&reassemble_ctx, kept, warnings, internal_errors)?;
+        kept = reassembled;
+        // D-208 (Low 3): the reassembly stage stops on a wall-clock limit.
+        fragment_nondeterministic |= timed_out;
         // D-156: MP4 results are `structural` and ambiguous ones `suspect`.
         if opts.verified_only {
             retain_verified(&mut kept, stats, opts.verbose);
