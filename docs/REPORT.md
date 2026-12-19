@@ -382,9 +382,11 @@ The PNG/PDF zlib back-end chosen by `flate2` is recorded in
 first error, so that end is back-end-dependent; a test pins the current
 `miniz_oxide` answer instead of hiding it.
 
-The resource-limit work made the measured PDF validator paths linear and put every analyzer,
-validator and repair loop under the same deterministic per-candidate work
-budget. A meter charges xref merging, token scans, decoded object-stream bytes
+The resource-limit work made the measured PDF validator paths linear and put the
+PDF, ZIP-family, MP4, RAR and repair loops under a deterministic per-candidate work
+budget. The JPEG, PNG and SQLite analyzers and validators, and the reassembly
+`judge` step, take no meter: they are bounded instead by `--max-size`,
+`--max-validator-memory` and the JPEG preflight (D-194). A meter charges xref merging, token scans, decoded object-stream bytes
 and repair revalidation; when `--max-work-per-candidate` is exhausted the
 candidate ends as `CARVEOUT WorkLimit`, which becomes the coded `WORK_LIMIT`
 warning, a partial report and exit 3 (the default 256 MiB budget is unchanged).

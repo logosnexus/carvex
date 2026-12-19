@@ -2254,7 +2254,9 @@ decision, and the consequences.
   the signature layer. The scanner's existing `WorkCounter` hands each
   analyzer/validator a meter over the remaining `--max-work-per-candidate`
   budget and absorbs the used bytes afterwards, so read retries, analyzer
-  token loops and validator loops share one per-candidate total. Exhaustion is
+  token loops and validator loops share one per-candidate total (D-194: the
+  JPEG, PNG and SQLite paths and reassembly `judge` take no meter and are
+  bounded by size and memory limits instead). Exhaustion is
   `CARVEOUT WorkLimit`, which already becomes the coded `WORK_LIMIT` warning,
   a partial report and exit 3. (2) P13a merges xref sections through a
   `HashSet` plus a number→index `HashMap`; P13d precomputes the first ` obj`
