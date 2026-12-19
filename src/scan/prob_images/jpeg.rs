@@ -501,7 +501,8 @@ impl JpegDecoder {
             if (dc && scan.se != 0) || (!dc && (scan.se < scan.ss || scan.se > 63 || ns != 1)) {
                 return Err(Halt::Invalid);
             }
-            if scan.al > 13 || (scan.ah != 0 && scan.ah != scan.al + 1) {
+            // D-225 (Low 25): T.81 limits both Ah and Al to 0..=13.
+            if scan.al > 13 || scan.ah > 13 || (scan.ah != 0 && scan.ah != scan.al + 1) {
                 return Err(Halt::Invalid);
             }
         } else if scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0 {

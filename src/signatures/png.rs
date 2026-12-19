@@ -84,7 +84,13 @@ pub fn analyze_with_limits(data: &[u8], at_limit: bool, limits: ValidationLimits
                     return need;
                 }
             }
-            b"PLTE" => progress.plte = true,
+            b"PLTE" => {
+                // D-225 (Low 25): the palette must come before the image data.
+                if progress.idat {
+                    return Need::Reject("PNG PLTE follows IDAT".into());
+                }
+                progress.plte = true;
+            }
             b"IDAT" => {
                 progress.idat = true;
                 progress.idat_ranges.push((pos + 8, pos + 8 + chunk.len));
@@ -557,6 +563,17 @@ mod tests {
         d.extend(chunk(b"IDAT", &[0x78, 0x9C, 0x63, 0, 0, 0, 1, 0, 1]));
         d.extend(chunk(b"IEND", &[]));
         d
+    }
+
+    #[test]
+    fn d225_plte_after_idat_is_rejected() {
+        let d = png(2);
+        let iend = memchr::memmem::find(&d, b"IEND").unwrap() - 4;
+        let mut late = d[..iend].to_vec();
+        late.extend(chunk(b"PLTE", &[0, 0, 0]));
+        late.extend_from_slice(&d[iend..]);
+        assert!(matches!(analyze(&late, true), Need::Reject(_)));
+        assert!(matches!(analyze(&png(3), true), Need::Analyzed(_)));
     }
 
     #[test]
