@@ -320,9 +320,13 @@ fn pdf_corpus_need_notes_and_validity_match_the_pre_fix_baseline() {
 #[test]
 #[ignore = "10,000-mutation differential; run with --release -- --ignored"]
 fn pdf_corpus_and_10000_mutations_match_the_pre_fix_baseline() {
+    // Refreshed (D-228) after D-127 made a PDF end at the first footer when
+    // the bytes after it hold no object header. Mutations 7827 and 9397 are
+    // that shape (stray page text, then a copied footer); every other line is
+    // unchanged from the H-44 baseline.
     assert_eq!(
         sha256_hex(analysis_text(true).as_bytes()),
-        "ba5431361965f1f7e9d8ed6dd146fcd23a5c957eb2a6daddb1afae7223f34cf5"
+        "f67a02c8b98b77dc17cd6aad31b226905cc2b90f586d74c61b9fb7bd0583a3ab"
     );
 }
 
