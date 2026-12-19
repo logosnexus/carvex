@@ -103,6 +103,9 @@ pub(crate) fn escape_requested(signals: u8) -> bool {
     signals >= ESCAPE_SIGNAL
 }
 
+/// D-202: longest the third interrupt waits for its notice to be written.
+const ESCAPE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// L5/D-122: the line the handler prints for the `signals`-th SIGINT of a
 /// scan. The first stays silent (the cooperative stop of H-28); the second
 /// names what is happening and how to leave sooner; the third says what the
@@ -116,7 +119,8 @@ pub(crate) fn signal_notice(signals: u8) -> Option<&'static str> {
         ),
         _ => Some(
             "lazare: third interrupt: exiting now without a report; '*.tmp*' files may remain \
-             in the output directory",
+             in the output directory, and a spooled copy of standard input in the system \
+             temporary directory",
         ),
     }
 }
@@ -132,14 +136,28 @@ fn on_sigint() {
         // the run is stopping.
         crate::ui::set_stopping();
     }
-    if let Some(notice) = signal_notice(signals) {
-        // Direct write: the third signal exits at once and must not wait for
-        // the renderer thread.
+    let Some(notice) = signal_notice(signals) else {
+        return;
+    };
+    if !escape_requested(signals) {
+        // Direct write: it must not wait for the renderer thread.
         crate::ui::urgent(crate::ui::Level::Warn, notice);
+        return;
     }
-    if escape_requested(signals) {
-        std::process::exit(ESCAPE_EXIT_CODE);
+    // D-202: the escape must not hang on a stalled stderr (a paused pager, a
+    // full pipe). The notice is written from a helper thread and the process
+    // exits after at most ESCAPE_NOTICE_WAIT whether or not it got out.
+    let (done, written) = std::sync::mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("lazare-escape-notice".into())
+        .spawn(move || {
+            crate::ui::urgent(crate::ui::Level::Warn, notice);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = written.recv_timeout(ESCAPE_NOTICE_WAIT);
     }
+    std::process::exit(ESCAPE_EXIT_CODE);
 }
 
 /// Install the process-wide interrupt handler and return this run's state.
