@@ -344,7 +344,14 @@ pub fn merge_extents(mut extents: Vec<Extent>) -> Vec<Extent> {
 }
 
 /// Complement of `free` within `[start, start + len)`.
+///
+/// `free` may be in any order: input that is not sorted by offset is merged
+/// first, so a parser that forgets to merge cannot turn allocated space into
+/// free space (D-172).
 pub fn complement_extents(start: u64, len: u64, free: &[Extent]) -> Vec<Extent> {
+    if !free.is_sorted_by_key(|e| e.offset) {
+        return complement_extents(start, len, &merge_extents(free.to_vec()));
+    }
     let end = start.saturating_add(len);
     let mut out = Vec::new();
     let mut cur = start;
@@ -366,6 +373,46 @@ pub fn complement_extents(start: u64, len: u64, free: &[Extent]) -> Vec<Extent> 
             offset: cur,
             len: end.saturating_sub(cur),
         });
+    }
+    out
+}
+
+/// `base` minus every byte covered by `cut`.  Both lists may be in any order
+/// and may overlap; the result is sorted and merged (D-172).
+pub fn subtract_extents(base: Vec<Extent>, cut: Vec<Extent>) -> Vec<Extent> {
+    let base = merge_extents(base);
+    let cut = merge_extents(cut);
+    let mut out = Vec::with_capacity(base.len());
+    let mut cuts = cut.iter().peekable();
+    for part in base {
+        let mut cur = part.offset;
+        let end = part.end();
+        while let Some(c) = cuts.peek() {
+            if c.end() <= cur {
+                cuts.next();
+                continue;
+            }
+            if c.offset >= end {
+                break;
+            }
+            if c.offset > cur {
+                out.push(Extent {
+                    offset: cur,
+                    len: c.offset - cur,
+                });
+            }
+            cur = cur.max(c.end());
+            if c.end() > end {
+                break;
+            }
+            cuts.next();
+        }
+        if cur < end {
+            out.push(Extent {
+                offset: cur,
+                len: end - cur,
+            });
+        }
     }
     out
 }
@@ -395,6 +442,33 @@ impl Extent {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn ext(offset: u64, len: u64) -> Extent {
+        Extent { offset, len }
+    }
+
+    /// D-172: subtraction handles overlaps and any input order.
+    #[test]
+    fn d172_subtract_extents_removes_every_cut_byte() {
+        let base = vec![ext(100, 100), ext(0, 50)];
+        let cut = vec![ext(150, 10), ext(40, 70), ext(190, 100)];
+        assert_eq!(
+            subtract_extents(base, cut),
+            vec![ext(0, 40), ext(110, 40), ext(160, 30)]
+        );
+        assert!(subtract_extents(vec![ext(0, 10)], vec![ext(0, 10)]).is_empty());
+        assert_eq!(subtract_extents(vec![ext(0, 10)], vec![]), vec![ext(0, 10)]);
+    }
+
+    /// D-172 (Low #17): unsorted free lists no longer turn allocated space free.
+    #[test]
+    fn d172_complement_accepts_unsorted_input() {
+        let free = [ext(60, 10), ext(10, 10)];
+        assert_eq!(
+            complement_extents(0, 100, &free),
+            vec![ext(0, 10), ext(20, 40), ext(70, 30)]
+        );
+    }
 
     #[test]
     fn d157_durations_take_a_unit_and_default_to_seconds() {

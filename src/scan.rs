@@ -16,7 +16,7 @@ use crate::signatures::{
 };
 use crate::util::{
     complement_extents, create_private_temp, hex, human_size, merge_extents, publish_file,
-    sha256_hex, sha256_hex_with_suffix, sync_directory, unix_timestamp, Extent,
+    sha256_hex, sha256_hex_with_suffix, subtract_extents, sync_directory, unix_timestamp, Extent,
 };
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;

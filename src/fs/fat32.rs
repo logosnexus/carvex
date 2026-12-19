@@ -282,12 +282,71 @@ fn fat32_details(geom: &Fat32Geometry, bad_clusters: u64) -> BTreeMap<String, St
     details
 }
 
+/// D-174 (M1): why a FAT32 table cannot be trusted, or `None` when it looks
+/// like a FAT.  Entry 0 carries the media descriptor (0xF0 or more) and the
+/// root directory's first cluster is in use; a zeroed or foreign area fails
+/// both, and treating it as a FAT would mark the whole volume free.
+fn fat32_table_problem(fat: &[u8], root_cluster: u64) -> Option<String> {
+    let entry = |cluster: u64| -> Option<u32> {
+        let at = usize::try_from(cluster.checked_mul(4)?).ok()?;
+        let bytes: [u8; 4] = fat.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes) & 0x0FFF_FFFF)
+    };
+    match entry(0) {
+        Some(first) if first & 0xFF >= 0xF0 => {}
+        _ => return Some("the first FAT entry is not a media descriptor".into()),
+    }
+    match entry(root_cluster) {
+        Some(0) | None => Some(format!(
+            "the root directory cluster {root_cluster} is marked free"
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Read the first FAT copy that passes [`fat32_table_problem`]; a damaged
+/// primary FAT falls back to the next copy and records which one was used.
+fn read_fat32_table(
+    ctx: &VolumeCtx<'_>,
+    geom: &Fat32Geometry,
+) -> Result<(Vec<u8>, Option<String>)> {
+    let len = usize::try_from(geom.fat_bytes_needed).context("FAT32: table too large")?;
+    let copy_len = geom.fat_size.saturating_mul(u64::from(geom.bps));
+    let mut first_problem = None;
+    for copy in 0..u64::from(geom.num_fats.max(1)) {
+        let at = geom
+            .fat_offset
+            .checked_add(copy.saturating_mul(copy_len))
+            .context("FAT32: FAT copy offset overflow")?;
+        let fat = ctx
+            .read_vec(at, len)
+            .with_context(|| format!("FAT32: cannot read FAT at byte {at}"))?;
+        match fat32_table_problem(&fat, geom.root_cluster) {
+            None if copy == 0 => return Ok((fat, None)),
+            None => {
+                let note = format!(
+                    "FAT copy {} used: {}",
+                    copy + 1,
+                    first_problem.unwrap_or_default()
+                );
+                return Ok((fat, Some(note)));
+            }
+            Some(problem) => {
+                first_problem.get_or_insert(problem);
+            }
+        }
+    }
+    bail!(
+        "FAT32: the FAT at byte {} is not a valid table ({})",
+        geom.fat_offset,
+        first_problem.unwrap_or_default()
+    )
+}
+
 /// Parse a FAT12/16/32 volume and return filesystem metadata/extents.
 pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
     let geom = parse_geometry(boot, ctx.offset, ctx.max_len)?;
-    let fat = ctx
-        .read_vec(geom.fat_offset, geom.fat_bytes_needed as usize)
-        .with_context(|| format!("FAT32: cannot read FAT at byte {}", geom.fat_offset))?;
+    let (fat, fat_note) = read_fat32_table(ctx, &geom)?;
     let (free_clusters, bad_clusters, extents) = fat_free_extents(
         &fat,
         geom.data_start_byte,
@@ -295,7 +354,10 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
         geom.cluster_size,
     )?;
     let extents = clamp_free_extents(extents, ctx.offset, geom.volume_len);
-    let details = fat32_details(&geom, bad_clusters);
+    let mut details = fat32_details(&geom, bad_clusters);
+    if let Some(note) = fat_note {
+        details.insert("fat_copy".into(), note);
+    }
     let label = String::from_utf8_lossy(boot.get(0x47..0x52).unwrap_or(&[]))
         .trim_end_matches([' ', '\0'])
         .to_string();

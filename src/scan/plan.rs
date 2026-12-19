@@ -257,6 +257,16 @@ pub fn plan_extents(
         }
     };
 
+    // D-172: where malformed partition metadata makes volumes overlap, one
+    // volume's free space must not cover bytes another volume allocates.
+    if resolved == ScanMode::Unallocated && volumes.len() > 1 {
+        let allocated: Vec<Extent> = volumes
+            .iter()
+            .flat_map(|fs| complement_extents(fs.offset, fs.length, &fs.free_extents))
+            .collect();
+        extents = subtract_extents(extents, allocated);
+    }
+
     for e in &mut extents {
         let end = e.end().min(image_len);
         e.len = end.saturating_sub(e.offset);

@@ -888,7 +888,9 @@ fn flatten_regions(
     whole_image_scanned: bool,
 ) -> Vec<Region> {
     // Lower priority wins when malformed partition metadata overlaps.
-    tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
+    // D-172: on a tie the allocated row wins, so a free row never claims
+    // bytes another volume allocates.
+    tagged.sort_by_key(|r| (r.extent.offset, r.kind == RegionKind::Free));
     let mut covered_end = 0u64;
     let mut out = Vec::with_capacity(tagged.len());
     for item in tagged {
@@ -1085,9 +1087,13 @@ fn probe_or_backup(
     identity: (Option<usize>, Option<String>),
 ) -> Result<Option<FsInfo>> {
     let (offset, image_len, volume_len) = at;
-    let found = probe(source, offset, image_len, identity.0, identity.1.clone())?;
+    // D-172: a volume never extends past its partition.  `probe` treats its
+    // `image_len` as the end the boot sector's size is clamped to, so pass the
+    // partition end; the clamp then records the oversized size in `details`.
+    let bound = image_len.min(offset.saturating_add(volume_len));
+    let found = probe(source, offset, bound, identity.0, identity.1.clone())?;
     if found.is_none() {
-        return probe_backup(source, offset, volume_len, image_len, identity);
+        return probe_backup(source, offset, volume_len, bound, identity);
     }
     Ok(found)
 }
@@ -1815,7 +1821,9 @@ mod tests {
         image_len: u64,
         whole_image_scanned: bool,
     ) -> Vec<Region> {
-        tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
+        // D-172: on a tie the allocated row wins, so a free row never claims
+        // bytes another volume allocates.
+        tagged.sort_by_key(|r| (r.extent.offset, r.kind == RegionKind::Free));
         let mut covered: Vec<Extent> = Vec::new();
         let mut out = Vec::new();
         for item in tagged {
