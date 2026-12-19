@@ -1380,6 +1380,28 @@ fn gap_regions(parts: &[Partition], len: u64) -> Vec<Extent> {
 }
 
 /// The filesystems [`probe`] recognises, as the detection errors name them.
+/// D-175 (M2): the most free-space runs one volume may list.  A FAT or
+/// allocation bitmap with more alternating runs than this is treated as
+/// damaged; at 16 bytes a run the list stays near 128 MiB.
+pub(crate) const MAX_FREE_EXTENTS: usize = 8 << 20;
+
+/// Append one free extent, failing once the volume lists more than
+/// [`MAX_FREE_EXTENTS`] runs (D-175).
+pub(crate) fn push_free(extents: &mut Vec<Extent>, extent: Extent) -> Result<()> {
+    push_free_capped(extents, extent, MAX_FREE_EXTENTS)
+}
+
+fn push_free_capped(extents: &mut Vec<Extent>, extent: Extent, cap: usize) -> Result<()> {
+    if extents.len() >= cap {
+        bail!(
+            "the allocation table lists more than {cap} separate free runs, \
+             which a real volume does not; use --mode raw to carve without it"
+        );
+    }
+    extents.push(extent);
+    Ok(())
+}
+
 const SUPPORTED: &str = "FAT12/16/32, exFAT or NTFS";
 
 /// The error for an image with no filesystem at offset 0 and no partition table.
@@ -1794,6 +1816,27 @@ pub fn print_info(image: &Path, fs: &FsInfo) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// D-175 (M2): a volume with more free runs than the cap is refused while
+    /// the list is built, not after it has filled memory.
+    #[test]
+    fn d175_free_run_list_is_capped() {
+        let mut extents = Vec::new();
+        for i in 0..3u64 {
+            push_free_capped(
+                &mut extents,
+                Extent {
+                    offset: i * 2,
+                    len: 1,
+                },
+                3,
+            )
+            .unwrap();
+        }
+        let err = push_free_capped(&mut extents, Extent { offset: 8, len: 1 }, 3).unwrap_err();
+        assert!(err.to_string().contains("--mode raw"), "{err}");
+        assert_eq!(extents.len(), 3);
+    }
     use proptest::prelude::*;
     use std::time::Instant;
 

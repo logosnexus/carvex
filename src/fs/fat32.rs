@@ -3,6 +3,7 @@ use super::{
     sanitize_name, DeletedEntry, FsInfo, FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind,
     VolumeCtx,
 };
+use crate::fs::push_free;
 use crate::io::ImageSource;
 use crate::signatures::FileType;
 use crate::util::Extent;
@@ -213,7 +214,7 @@ fn fat_free_extents(
                 }
                 Some((start, first, next)) => {
                     let len = (next - first) * cluster_size;
-                    extents.push(Extent { offset: start, len });
+                    push_free(&mut extents, Extent { offset: start, len })?;
                     run = Some((phys, cluster, cluster + 1));
                 }
                 None => run = Some((phys, cluster, cluster + 1)),
@@ -221,23 +222,32 @@ fn fat_free_extents(
         } else if raw == FAT_BAD {
             bad_clusters += 1;
             if let Some((start, first, next)) = run.take() {
-                extents.push(Extent {
-                    offset: start,
-                    len: (next - first) * cluster_size,
-                });
+                push_free(
+                    &mut extents,
+                    Extent {
+                        offset: start,
+                        len: (next - first) * cluster_size,
+                    },
+                )?;
             }
         } else if let Some((start, first, next)) = run.take() {
-            extents.push(Extent {
-                offset: start,
-                len: (next - first) * cluster_size,
-            });
+            push_free(
+                &mut extents,
+                Extent {
+                    offset: start,
+                    len: (next - first) * cluster_size,
+                },
+            )?;
         }
     }
     if let Some((start, first, next)) = run.take() {
-        extents.push(Extent {
-            offset: start,
-            len: (next - first) * cluster_size,
-        });
+        push_free(
+            &mut extents,
+            Extent {
+                offset: start,
+                len: (next - first) * cluster_size,
+            },
+        )?;
     }
     Ok((free_clusters, bad_clusters, extents))
 }

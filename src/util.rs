@@ -323,24 +323,33 @@ pub fn file_identity(path: &Path) -> Result<(u64, Option<u64>)> {
 }
 
 /// Merge overlapping or physically adjacent extents (sorted by offset).
+///
+/// The merge runs in place, so a large free-space list is never copied
+/// (D-175).
 pub fn merge_extents(mut extents: Vec<Extent>) -> Vec<Extent> {
     extents.retain(|e| e.len > 0);
-    extents.sort_by_key(|e| e.offset);
-    let mut out: Vec<Extent> = Vec::with_capacity(extents.len());
-    for e in extents {
-        if let Some(last) = out.last_mut() {
-            if e.offset <= last.offset.saturating_add(last.len) {
-                let end = last
-                    .offset
-                    .saturating_add(last.len)
-                    .max(e.offset.saturating_add(e.len));
+    if !extents.is_sorted_by_key(|e| e.offset) {
+        extents.sort_by_key(|e| e.offset);
+    }
+    let mut kept = 0usize;
+    for index in 0..extents.len() {
+        let Some(e) = extents.get(index).copied() else {
+            break;
+        };
+        if let Some(last) = kept.checked_sub(1).and_then(|k| extents.get_mut(k)) {
+            if e.offset <= last.end() {
+                let end = last.end().max(e.end());
                 last.len = end.saturating_sub(last.offset);
                 continue;
             }
         }
-        out.push(e);
+        if let Some(slot) = extents.get_mut(kept) {
+            *slot = e;
+        }
+        kept += 1;
     }
-    out
+    extents.truncate(kept);
+    extents
 }
 
 /// Complement of `free` within `[start, start + len)`.

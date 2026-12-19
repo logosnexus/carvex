@@ -4,6 +4,7 @@ use super::{
     FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind, MetadataReads, MetadataScanStats,
     VolumeCtx,
 };
+use crate::fs::push_free;
 use crate::io::{read_vec_at, ImageSource, OnReadError};
 use crate::signatures::FileType;
 use crate::util::Extent;
@@ -164,26 +165,35 @@ fn bitmap_free_extents(
                     run = Some((start, first, cluster + 1));
                 }
                 Some((start, first, next)) => {
-                    extents.push(Extent {
-                        offset: start,
-                        len: (next - first).saturating_mul(cluster_size),
-                    });
+                    push_free(
+                        &mut extents,
+                        Extent {
+                            offset: start,
+                            len: (next - first).saturating_mul(cluster_size),
+                        },
+                    )?;
                     run = Some((phys, cluster, cluster + 1));
                 }
                 None => run = Some((phys, cluster, cluster + 1)),
             }
         } else if let Some((start, first, next)) = run.take() {
-            extents.push(Extent {
-                offset: start,
-                len: (next - first).saturating_mul(cluster_size),
-            });
+            push_free(
+                &mut extents,
+                Extent {
+                    offset: start,
+                    len: (next - first).saturating_mul(cluster_size),
+                },
+            )?;
         }
     }
     if let Some((start, first, next)) = run.take() {
-        extents.push(Extent {
-            offset: start,
-            len: (next - first).saturating_mul(cluster_size),
-        });
+        push_free(
+            &mut extents,
+            Extent {
+                offset: start,
+                len: (next - first).saturating_mul(cluster_size),
+            },
+        )?;
     }
     for e in &mut extents {
         let end = e.end().min(volume_offset.saturating_add(volume_len));
