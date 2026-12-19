@@ -740,7 +740,7 @@ fn attempt_one(
     // The decoder state plus its snapshots and undo log: room for one
     // cluster that rewrites every block (a progressive refinement scan).
     let held = need.saturating_mul(3).min(limit);
-    let _guard = match BudgetGuard::reserve_interruptible(
+    let decoder_guard = match BudgetGuard::reserve_interruptible(
         ctx.budget,
         held,
         "holding an image-reassembly decoder",
@@ -778,6 +778,10 @@ fn attempt_one(
             search(&mut dec, &reader, cand.offset, &lim, ctx.stop)
         }
     };
+    // D-185 (B1): the decoder is gone once the search ends. Release its
+    // reservation before `build` reserves the output buffer on this thread:
+    // holding both could wait for memory that only this thread can free.
+    drop(decoder_guard);
     let found = match outcome {
         Outcome::Found(found) => found,
         Outcome::NotFound => return Ok(Attempt::Nothing),
