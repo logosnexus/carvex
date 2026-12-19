@@ -85,6 +85,7 @@ pub(in crate::scan) fn find_footers(
     opts: &ScanOptions,
     budget: &MemoryBudget,
     scan_end: u64,
+    stop: Option<&Stop>,
 ) -> Result<HashMap<FileType, Vec<u64>>> {
     // D-152: the ZIP family share one end record, found the same way, so it
     // is searched for once and its footers are given to every member.
@@ -107,14 +108,22 @@ pub(in crate::scan) fn find_footers(
         "bounded fragment footer lists",
     )?;
     // H-12b: fragment footer scanning also avoids a per-chunk task vector.
+    // D-204: one chunk buffer for the whole scan, not a fresh 1 MiB per task.
+    let mut buf: Vec<u8> = Vec::new();
     'chunks: for task in TaskPlan::new(extents, 1024 * 1024).iter() {
+        // D-204: Ctrl-C and --time-budget end the footer scan at a chunk
+        // boundary; the joins that follow see the same stop.
+        if stop.is_some_and(Stop::check) {
+            break 'chunks;
+        }
         // H-39: a footer can only follow a head inside that head's
         // max-size/max-gap window; scanning past every such window cannot
         // produce a usable footer. This keeps sparse multi-GiB volumes flat.
         if task.start >= scan_end {
             break 'chunks;
         }
-        let mut buf = vec![0u8; task.read_len as usize];
+        buf.clear();
+        buf.resize(task.read_len as usize, 0);
         read_exact_at(source, &mut buf, task.start)
             .with_context(|| format!("cannot read fragment scan chunk at {}", task.start))?;
         let chunk = FooterScan {

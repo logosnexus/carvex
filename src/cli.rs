@@ -8,8 +8,8 @@ mod legacy;
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::imaging;
 use crate::io::{
-    open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, OnReadError,
-    OpenOptions, OpenedImage, RegionLog, UnreadableRegion,
+    open_image_with_options, ContainerLimits, FreeStreamSource, OnReadError, OpenOptions,
+    OpenedImage, RegionLog, UnreadableRegion,
 };
 use crate::report;
 use crate::scan::{
@@ -1701,7 +1701,17 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .and_then(super::image::SourceIdentity::initial_mtime);
     let image_sha256 = if args.hash_image {
         ui::info(format_args!("hashing source image (SHA-256)..."));
-        Some(sha256_source(source)?)
+        // D-204: an interrupt or an expired --time-budget ends the hash and
+        // the run, as it would end opening the image.
+        let budget = std::time::Duration::from_secs(args.time_budget);
+        let stopped =
+            || interrupt.requested() || (args.time_budget > 0 && open_started.elapsed() > budget);
+        let Some(digest) = crate::io::sha256_source_until(source, &stopped)? else {
+            let (code, message) = open_stopped_outcome(&interrupt, args.time_budget);
+            ui::warn(format_args!("{}", message.replace("opening", "hashing")));
+            return Ok(code);
+        };
+        Some(digest)
     } else {
         None
     };

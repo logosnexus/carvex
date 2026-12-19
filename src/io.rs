@@ -342,10 +342,22 @@ pub fn read_vec_at(source: &dyn ImageSource, offset: u64, len: usize) -> Result<
 
 /// Compute the SHA-256 of the whole source without loading it into memory.
 pub fn sha256_source(source: &dyn ImageSource) -> Result<String> {
+    sha256_source_until(source, &|| false)?.ok_or_else(|| anyhow::anyhow!("hashing stopped"))
+}
+
+/// D-204: [`sha256_source`] that checks `stopped` before each 8 MiB read and
+/// gives `None` when it says stop, so Ctrl-C ends `--hash-image` at once.
+pub fn sha256_source_until(
+    source: &dyn ImageSource,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<String>> {
     let mut hasher = Sha256::new();
     let mut offset = 0u64;
     let mut buf = vec![0u8; 8 * 1024 * 1024];
     while offset < source.len() {
+        if stopped() {
+            return Ok(None);
+        }
         let want = (source.len() - offset).min(buf.len() as u64) as usize;
         let chunk = buf
             .get_mut(..want)
@@ -355,7 +367,7 @@ pub fn sha256_source(source: &dyn ImageSource) -> Result<String> {
         hasher.update(chunk);
         offset += want as u64;
     }
-    Ok(crate::util::hex(&hasher.finalize()))
+    Ok(Some(crate::util::hex(&hasher.finalize())))
 }
 
 #[cfg(test)]
@@ -415,6 +427,8 @@ pub(crate) mod tests {
             "009c39d34863c3b578df7d10837bb4fb965e7e439a390ee540c0012a94c3588a"
         );
         assert!(read_exact_at(&src, &mut buf, 99).is_err());
+        // D-204: a stop before the first read gives no digest.
+        assert_eq!(sha256_source_until(&src, &|| true).unwrap(), None);
     }
 
     /// D-136: a strict device: every read must start and end on a sector

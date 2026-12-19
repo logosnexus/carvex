@@ -97,7 +97,15 @@ pub fn fuzz_fragment_footers(data: &[u8]) {
     };
     let budget = MemoryBudget::new(16 * 1024 * 1024);
     let extents = [Extent { offset: 0, len }];
-    let _ = find_footers(&source, &extents, &FileType::all(), &opts, &budget, len);
+    let _ = find_footers(
+        &source,
+        &extents,
+        &FileType::all(),
+        &opts,
+        &budget,
+        len,
+        None,
+    );
     let offsets = [0, pick];
     for (extent_id, kind) in FileType::all().into_iter().enumerate() {
         for offset in offsets {
@@ -289,8 +297,10 @@ fn classify_fragment_heads(
         })
         .collect();
     let png_crc_heads = if opts.fragment_recovery {
+        // D-204: each probe reads up to 8 MiB, so a stop ends the probing.
         candidates
             .iter()
+            .take_while(|_| !stop.check())
             .filter(|cand| png_head_needs_crc_join(source, cand, opts))
             .map(|cand| (cand.offset, cand.kind))
             .collect()
@@ -563,7 +573,7 @@ fn scan_fragment_footers(
     heads: &[(&Candidate, &FsInfo)],
     kinds: &[FileType],
     opts: &ScanOptions,
-    budget: &MemoryBudget,
+    (budget, stop): (&MemoryBudget, &Stop),
     warnings: &mut Vec<Warning>,
 ) -> (HashMap<FileType, Vec<u64>>, bool) {
     let mut found: HashMap<FileType, Vec<u64>> =
@@ -589,7 +599,7 @@ fn scan_fragment_footers(
         .max()
         .unwrap_or(0);
     if !kinds.is_empty() {
-        match find_footers(source, extents, kinds, opts, budget, scan_end) {
+        match find_footers(source, extents, kinds, opts, budget, scan_end, Some(stop)) {
             Ok(footers) => found = footers,
             Err(e) => {
                 warnings.push(Warning::new(
@@ -1119,8 +1129,15 @@ pub(super) fn recover_fragments(
     } else {
         footer_kinds(&heads, &declared)
     };
-    let (found, footer_failed) =
-        scan_fragment_footers(source, extents, &heads, &kinds, opts, budget, warnings);
+    let (found, footer_failed) = scan_fragment_footers(
+        source,
+        extents,
+        &heads,
+        &kinds,
+        opts,
+        (budget, stop),
+        warnings,
+    );
 
     // Pass two: bounded join attempts for heads that actually failed deep
     // validation. The work-unit budget stays authoritative across both passes.

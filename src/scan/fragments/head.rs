@@ -47,7 +47,8 @@ fn head_quality_ok(analysis: &Analysis, bytes_len: usize, opts: &ScanOptions) ->
 }
 
 /// H-30: a PNG head split inside a chunk fails deep validation but still has a
-/// strong candidate oracle. Probe only the bytes already read for the head; a
+/// strong candidate oracle. Read up to `PNG_ORACLE_HEAD_CAP` bytes of the head
+/// again (D-204: this is a fresh read, not bytes already in memory); a
 /// matching gap marks this head as requiring a join attempt instead of being
 /// discarded as an ordinary truncated carve.
 pub(super) fn png_head_needs_crc_join(
