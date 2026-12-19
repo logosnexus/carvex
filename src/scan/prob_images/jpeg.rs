@@ -179,30 +179,51 @@ fn be16(data: &[u8], at: usize) -> Option<usize> {
     Some(usize::from(*data.get(at)?) << 8 | usize::from(*data.get(at + 1)?))
 }
 
+/// What [`store_bytes`] found in the first bytes of a JPEG.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::scan) enum Store {
+    /// The coefficient store needs this many bytes.
+    Needs(u64),
+    /// No supported frame comes before the first scan.
+    Unsupported,
+    /// D-179 (M6): the segments before the frame run past `head`.
+    Truncated,
+}
+
 /// Bytes the coefficient store needs for the frame in `head`, if the head
 /// declares a supported frame before its first scan.
-pub(in crate::scan) fn store_bytes(head: &[u8]) -> Option<u64> {
-    if head.get(..2)? != [0xFF, 0xD8] {
-        return None;
+pub(in crate::scan) fn store_bytes(head: &[u8]) -> Store {
+    if head.get(..2) != Some(&[0xFF, 0xD8][..]) {
+        return Store::Unsupported;
     }
     let mut i = 2usize;
     loop {
-        if *head.get(i)? != 0xFF {
-            return None;
+        let (Some(&mark), Some(&marker)) = (head.get(i), head.get(i + 1)) else {
+            return Store::Truncated;
+        };
+        if mark != 0xFF {
+            return Store::Unsupported;
         }
-        let marker = *head.get(i + 1)?;
         if marker == 0xFF {
             i += 1;
             continue;
         }
-        let len = be16(head, i + 2)?;
-        if matches!(marker, 0xC0..=0xC2) {
-            let body = head.get(i + 4..i + 2 + len)?;
-            let frame = parse_frame(body, marker == 0xC2)?;
-            return Some((frame.blocks as u64).saturating_mul(64 * 2 + 4));
-        }
         if marker == 0xDA || marker == 0xD9 {
-            return None;
+            return Store::Unsupported;
+        }
+        let Some(len) = be16(head, i + 2) else {
+            return Store::Truncated;
+        };
+        if len < 2 {
+            return Store::Unsupported;
+        }
+        if matches!(marker, 0xC0..=0xC2) {
+            let Some(body) = head.get(i + 4..i + 2 + len) else {
+                return Store::Truncated;
+            };
+            return parse_frame(body, marker == 0xC2).map_or(Store::Unsupported, |frame| {
+                Store::Needs((frame.blocks as u64).saturating_mul(64 * 2 + 4))
+            });
         }
         i += 2 + len;
     }
@@ -480,7 +501,8 @@ impl JpegDecoder {
             if (dc && scan.se != 0) || (!dc && (scan.se < scan.ss || scan.se > 63 || ns != 1)) {
                 return Err(Halt::Invalid);
             }
-            if scan.al > 13 || (scan.ah != 0 && scan.ah != scan.al + 1) {
+            // D-225 (Low 25): T.81 limits both Ah and Al to 0..=13.
+            if scan.al > 13 || scan.ah > 13 || (scan.ah != 0 && scan.ah != scan.al + 1) {
                 return Err(Halt::Invalid);
             }
         } else if scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0 {

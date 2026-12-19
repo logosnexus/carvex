@@ -2000,7 +2000,7 @@ decision, and the consequences.
   `write_manifest_with_sync` take the same policy, closing the A7 split.
   `write_manifest` remains as an `each` wrapper for API compatibility. (3)
   Cleanup failures are no longer discarded: `discard_output_tmp` emits
-  `OUTPUT_CLEANUP_FAILED` (visible in the report and the exit-3 set) while a
+  `OUTPUT_CLEANUP_FAILED` (visible in the report; D-188: not in the exit-3 set) while a
   normal `NotFound` stays silent. (4) Candidate discovery is one pass:
   `count_scan_task` reads each chunk once, counts every plausible header and
   keeps the first `SCAN_HITS_PER_TASK = 4096` candidates for that task. Quotas
@@ -2254,7 +2254,9 @@ decision, and the consequences.
   the signature layer. The scanner's existing `WorkCounter` hands each
   analyzer/validator a meter over the remaining `--max-work-per-candidate`
   budget and absorbs the used bytes afterwards, so read retries, analyzer
-  token loops and validator loops share one per-candidate total. Exhaustion is
+  token loops and validator loops share one per-candidate total (D-194: the
+  JPEG, PNG and SQLite paths and reassembly `judge` take no meter and are
+  bounded by size and memory limits instead). Exhaustion is
   `CARVEOUT WorkLimit`, which already becomes the coded `WORK_LIMIT` warning,
   a partial report and exit 3. (2) P13a merges xref sections through a
   `HashSet` plus a number→index `HashMap`; P13d precomputes the first ` obj`
@@ -6368,3 +6370,383 @@ against a current copy of the RustSec database: no dependency in Cargo.lock
 has an unmaintained advisory. `jpeg-decoder` has no advisory, but its README
 says it is in maintenance mode; DEPENDENCIES.md records that, how it is
 confined, and that an advisory would mean replacing it.
+
+## D-172. A volume ends at its partition, and overlapping volumes keep each other's files (2026-12-19)
+
+The review of 2026-12-19 (High 1) found that a boot sector declaring more
+sectors than its partition holds was trusted, so a scan read the next
+partition as part of the volume, and where two volumes overlapped the plan
+could treat bytes that one of them allocates as the other's free space. A
+volume is now clamped to its partition, the plan never carves allocated bytes
+of any volume as free, and `complement_extents` accepts unsorted input. The
+latent mismatch noted as Low 17 is the same root cause and is covered here.
+
+## D-173. A PDF object body ends at the next object header (2026-12-19)
+
+High 2: a `/Root` or `/Pages` object with no `endobj` read on into the next
+object and borrowed its dictionary, so a dangling catalog could be called
+verified. An object body now stops at the next object header.
+
+## D-174. Refuse a zeroed FAT32 table (2026-12-19)
+
+Medium 1: a FAT32 table whose first entry is no media descriptor, or whose
+root cluster is marked free, was used as if valid, so a wiped table made every
+cluster look free. Such a table is refused and the next FAT copy is used.
+
+## D-175. Cap free-space run lists and merge them in place (2026-12-19)
+
+Medium 2: a crafted volume could list hundreds of millions of single-cluster
+free runs. FAT32, exFAT and NTFS now stop with an error after 8 Mi separate
+runs, exFAT builds extents directly without a run list, and
+`merge_extents` works in place instead of copying its input.
+
+## D-176. PNG join evidence describes the bytes that are written (2026-12-19)
+
+Medium 3: a PNG head whose chunk-CRC stitches all failed could drop a stitch
+that had succeeded, and the join evidence was taken from a stitch other than
+the one written. The successful stitch is kept, the evidence comes from the
+written stitch, and bytes that no oracle stitch produced make the head
+ambiguous.
+
+## D-177. SQLite layout search is linear and honours its deadline (2026-12-19)
+
+Medium 4: the break search between two anchors rescanned the span for every
+candidate split and never checked the deadline. Both bounds now take one
+pass, each split's score is a running sum, and every loop checks the deadline.
+
+## D-178. `--verified-only` keeps a verified carve over a suspect stitch (2026-12-19)
+
+Medium 5: a verified carve that was still a forced head was replaced by its
+stitch, and `--verified-only` then dropped the stitch when it was not
+verified, losing both. A stitch that is not verified no longer replaces a
+verified file under `--verified-only`, in fragment recovery and in
+index-guided reassembly.
+
+## D-179. Find a JPEG frame past 64 KiB of metadata (2026-12-19)
+
+Medium 6: image reassembly read 64 KiB of a JPEG head to size its decoder and
+gave up silently when the APPn segments ran past it. The read grows, up to
+16 MiB, until the frame header is found.
+
+## D-180. An unreadable VMDK grain table is a read error (2026-12-19)
+
+Medium 7: a grain table past the end of its extent, a failed table read or a
+poisoned cache lock read back as zeros, the same as unallocated grains, so
+nothing recorded the bytes as unreadable. They are now read errors and go
+through `--on-read-error`.
+
+## D-181. Bare file names open split sets and VMDK descriptors (2026-12-19)
+
+Medium 8: the parent of a bare name such as `disk.001` is the empty path,
+which `read_dir` and `canonicalize` refuse. It now means the current
+directory, and split siblings are matched by file name, so `./disk.002`
+belongs to `disk.001`.
+
+## D-182. Check the Adler-32 of E01 section descriptors and tables (2026-12-19)
+
+Medium 9: only chunk data was checked, so a damaged section descriptor or
+table header, or permuted table entries (which keep valid chunk checksums),
+opened silently. The three stored checksums are compared and a mismatch is
+refused. A stored zero still means no checksum.
+
+## D-183. A flat JPEG with one hard edge is not a DC shift (2026-12-19)
+
+Medium 10: the band-mean step test flagged a picture of flat regions with one
+edge on an 8-row boundary, and repair then rejected the file. The test stands
+down on flat content, as the boundary-score test already did.
+
+## D-184. Empty Adam7 passes add no PNG rows (2026-12-19)
+
+Medium 11: a pass with no columns still counted one filter byte per row, so a
+small interlaced PNG such as 1x1 needed more data than a decoder writes.
+Empty passes are skipped in the expected size and in the row walk.
+
+## D-185. Release the decoder reservation before building (2026-12-19)
+
+Bug B1: `attempt_one` kept the decoder's memory reservation while `build`
+reserved the output buffer on the same thread, so a decoder holding the whole
+budget made the second reservation wait for ever. The decoder is finished
+once the search ends, so its reservation is released first.
+
+## D-186. A failed allocation ends the scan, found by type (2026-12-19)
+
+Bug B4: stage errors were sorted by whether their text held `--max-memory`,
+so a failed allocation that the budget had allowed skipped the candidate
+silently. `AllocationFailed` and the budget errors are found by type anywhere
+in the error chain; the text check stays only for `bail!` errors.
+
+## D-187. The image stage stops at once on a stop or its deadline (2026-12-19)
+
+Bug B2: an `Attempt::Stopped` caused by a stop or the stage deadline moved on
+to the next candidate, which the loop then refused one by one. The stage now
+breaks there. A head that ran out of its own limits still lets the others run.
+
+## D-188. Unfinished image reassembly and a failed footer scan exit 3 (2026-12-19)
+
+Bug B5: `IMAGE_REASSEMBLY_LIMIT` and `FRAGMENT_FOOTER_SCAN_FAILED` leave
+evidence unexamined but were not in `Warning::incomplete`, so such a run
+could exit 0. Both are in the set and in the REPORTS.md table. The record no
+longer says `OUTPUT_CLEANUP_FAILED` is in it: a leftover temporary file loses
+no evidence.
+
+## D-189. Contain a panic in deleted-metadata analysis (2026-12-19)
+
+Bug B6: a panic while analysing one deleted entry aborted the scan with exit
+101. The analysis and its deep validation run under `catch_unwind`, as the
+carve stage does: the entry is skipped, named in `METADATA_PARSE_FAILED`, and
+the run exits 3.
+
+## D-190. One E01 cache order entry per chunk (2026-12-19)
+
+Bug B7: two readers that loaded the same chunk at once added two order
+entries, and the stale one later evicted the live chunk early. A duplicate
+insert replaces the chunk and keeps its single place in the order.
+
+## D-191. Fixed-VHD reads stop at the guest size (2026-12-19)
+
+Bug B9: a read near the end of a fixed VHD could return the 512-byte footer as
+disk data. Reads now stop at the guest size.
+
+## D-192. Name the preview limits that were reached (2026-12-19)
+
+Bug B10: the HTML note said the preview budget of N previews was reached even
+when the per-file or total byte limit stopped the previews. It now names all
+three limits.
+
+## D-193. The report includes unreadable regions found after the carve snapshot (2026-12-19)
+
+Bug B8: output writing, `--free-stream` and `--metadata` re-read the source,
+but the report took the region log after the metadata pass only. It now takes
+it after the last reader.
+
+## D-194. Say which analyzers the work meter covers (2026-12-19)
+
+Bug B3 was a documentation claim: `--max-work-per-candidate` does not meter
+every analyzer. REPORT.md now names the ones it covers.
+
+## D-195. Refuse symlinked output subdirectories (2026-12-19)
+
+Security S1: output subdirectories such as `part1/` were created with
+`create_dir_all`, so a symlink planted in a shared output directory could
+redirect recovered files. They are created one level at a time beneath the
+output root (`create_dir_beneath`), and a component that is a symlink or not
+a directory is refused.
+
+## D-196. Recovered files are owner-only (2026-12-19)
+
+Security S4: carved files took the process umask. They are now created 0600
+and the directories a run creates 0700, so recovered evidence is private by
+default; a user who wants wider access can change it afterwards.
+
+## D-197. Probe a repeated partition start once and cap retained FAT tables (2026-12-19)
+
+Security S2: a partition table can repeat one start offset up to 4096 times,
+and each copy parsed and retained the same FAT again. A repeat is listed as a
+parse error naming the first partition with that start. Across volumes at
+most `MAX_RETAINED_FAT_BYTES` of FAT tables stay in memory; a volume past the
+cap reads its FAT again when the metadata pass needs it. The cap has no
+dedicated test.
+
+## D-198. Warn when the same-device check cannot run (2026-12-19)
+
+Security S3: the same-device guard fails open when a layout cannot be worked
+out, which is right for a valid run, but it did so silently. Each output it
+could not check is now named in a `SAME_DEVICE_UNCHECKED` warning.
+
+## D-199. Warn when the config file turns a safety check off (2026-12-19)
+
+Security S5: `force`, `allow_same_device` and `allow_external_extents` set in a
+`--config` file took effect without a word, so a file from someone else could
+quietly let a run write onto the source disk, into a non-empty directory or
+outside a VMDK's folder. Each such key is named with its line in a
+`CONFIG_SAFETY_OVERRIDE` warning. The same switch typed on the command line
+is not warned about.
+
+## D-200. Refuse a VMDK descriptor with more than 4096 extents (2026-12-19)
+
+Security S6: a descriptor could list an unbounded number of extents, each
+opened as a file. More than 4096 is refused. S7 (what the installer checksum
+covers, and the fuzz target count in SECURITY.md) was documentation only and
+is fixed in INSTALL.md and SECURITY.md.
+
+## D-201. Remove an unpublished temporary file when its stage is dropped (2026-12-19)
+
+A staged output dropped before it was published, by a panic in the write stage
+or an early return, left its temporary file behind. A guard now removes it on
+drop. The handled paths still call `discard_output_tmp` first so a cleanup
+failure is reported; the guard is the backstop.
+
+## D-202. The third Ctrl-C exits even when stderr is stalled (2026-12-19)
+
+The third Ctrl-C wrote its notice from the signal path, so a stalled stderr
+(a paused pager, a full pipe) kept the process alive. The notice is written
+from a helper thread and the process exits after at most 250 ms. The notice
+also names the stdin spool file left behind. Not covered by an automated test,
+because it needs a stalled terminal.
+
+## D-203. Bound the UI shutdown when the renderer is stalled (2026-12-19)
+
+A renderer stuck on a stalled stderr left its queue full, and the blocking
+shutdown send kept the process from exiting after the report was written. The
+whole shutdown, send included, takes at most `SHUTDOWN_WAIT`. Not covered by
+an automated test, for the same reason as D-202.
+
+## D-204. Honour Ctrl-C and `--time-budget` in the footer scan, PNG probes and `--hash-image` (2026-12-19)
+
+These three loops never checked the stop flag or the deadline, so a long run
+ignored both until they finished. They now check both. The footer scan also
+reuses one chunk buffer instead of allocating 1 MiB per task, and the PNG head
+comment no longer claims the bytes were already read.
+
+## D-205. Report directories are owner-only, and session and map renames are flushed (2026-12-19)
+
+Low 6, 8 and part of 24: the JSON and HTML report directories and the session
+directory were created with the umask, unlike the output directory (D-196).
+They now use `create_output_dir_all` (0700). A saved session and the imaging
+map are renamed into place and the parent directory is then synced, so a
+crash cannot leave the old file. The TOCTOU part of Low 24 on file systems
+without hard links is not changed.
+
+## D-206. Schema 1 drops the confidence score (2026-12-19)
+
+Low 7: `--report-schema 1` promised the old field set but still wrote
+`confidence`. It is in the schema-1 strip list now. A dead
+`stats.remove("trimmed_tail")` (item 52) was removed at the same time.
+
+## D-207. The metadata output-limit warning counts unwritten entries (2026-12-19)
+
+Low 2: the warning counted only the entry that hit `--max-output`. It now
+counts every entry of the volume that was not written. No dedicated test.
+
+## D-208. A timed-out index reassembly marks the run nondeterministic (2026-12-19)
+
+Low 3: `reassemble_by_index` stopped at its deadline without saying so, so the
+report claimed a deterministic result. It now returns whether it timed out,
+and the scan sets `fragment_nondeterministic`. No dedicated test.
+
+## D-209. Count every reused cluster of an NTFS run (2026-12-19)
+
+Low 4: the reuse check looked at one cluster of a run, so a run that another
+file had partly taken over was undercounted. `bitmap_used_count` counts every
+used cluster of the kept part of the run.
+
+## D-210. Report the MFT records left unscanned at the entry limit (2026-12-19)
+
+Low 5: stopping at `--max-candidates` left the records after it out of
+`mft_unscanned`. They are added, and the warning says the scan stopped "at
+the byte budget or the deleted-entry limit".
+
+## D-211. A full session counts as limited (2026-12-19)
+
+Low 1: a session that listed exactly `max_candidates` entries was reported as
+complete when its own flag was not set. `limit_hit` is now true whenever the
+listing is full.
+
+## D-212. Check the session run limit before reading candidates (2026-12-19)
+
+Low 9: the requested-type count was checked after every prefix had been read.
+`refuse_over_limit` checks it first, so an over-limit request fails before any
+bytes are read.
+
+## D-213. A VSS store copy outside the volume is ignored (2026-12-19)
+
+Low 10: a store descriptor could point its copy past the end of the volume.
+`VolumeBytes` now exposes the volume length, and a non-forward descriptor
+whose copy does not fit is dropped. The `below()` overlay folding is left as
+documented.
+
+## D-214. Read `$Bitmap` and `$MFT` from their VCN 0 extent (2026-12-19)
+
+Low 11: `pick_data` could pick an attribute extent that starts past VCN 0 and
+read the wrong clusters. It now takes only an extent whose first run is VCN 0.
+
+## D-215. Keep declared-length joins after a footer-scan failure (2026-12-19)
+
+Low 15: when the footer scan failed, fragment recovery skipped its second pass
+entirely, losing joins for heads whose length is declared in the header. The
+second pass now runs unless the time limit stopped the stage, and skips only
+heads that need a footer; the warning says so. No dedicated test.
+
+## D-216. A partial report resolves the auto scan mode (2026-12-19)
+
+Low 16: a report written after an interruption printed the mode as `auto`.
+It now records what auto chose: raw when no volume was found, otherwise
+unallocated. No dedicated test.
+
+## D-217. A PNG head needs 16 bytes before a CRC join is tried (2026-12-19)
+
+Low 13 (part): `png_head_needs_crc_join` read past a head shorter than its
+first chunk header. It now returns false below 16 bytes. The 64 KiB decoder
+estimate read in `prob_images` is left as it is: it is only an estimate, and
+bounding it to the head could drop reassembly.
+
+## D-218. Bound the ZIP local-header scan window (2026-12-19)
+
+Low 12: the scan read a fixed number of clusters at a time, so with large
+clusters one window could be very large. It now reads at most 1 MiB per
+window, and at least one cluster. No dedicated test.
+
+## D-219. Meter classic PDF xref entries (2026-12-19)
+
+Low 18: classic xref sections were parsed outside the work meter. Each in-use
+entry now charges the meter, and the parsers return the meter's abort.
+
+## D-220. All xref sections share one entry budget (2026-12-19)
+
+Low 19: each xref section got the full entry limit, so a file with many
+sections multiplied it. One budget is kept across sections and each section
+gets only what is left.
+
+## D-221. Count `obj` after any PDF whitespace (2026-12-19)
+
+Low 20: object offsets and counts only found `obj` after a space or newline.
+`obj_keywords` accepts every PDF whitespace byte (space, CR, LF, tab, FF and
+NUL).
+
+## D-222. Clamp a VMDK grain read to the sparse length (2026-12-19)
+
+Low 21: when a descriptor extent was longer than the sparse header's capacity,
+a grain read could return bytes past the extent's end. The read is clamped to
+the sparse length.
+
+## D-223. Warn about missing leading split segments (2026-12-19)
+
+Low 22: a split set opened from a later segment (say `.003`) counted offsets
+from that segment without a word. The missing earlier numbers are listed (up
+to 64) and the warning says offsets are counted from the first segment found,
+not from the disk start.
+
+## D-224. Skip non-regular split siblings (2026-12-19)
+
+Low 23: a directory or device named like a segment was opened as one. Siblings
+that are not regular files are skipped, and a non-regular given path is
+refused as "not a regular file".
+
+## D-225. Reject a PNG palette after image data and a JPEG Ah above 13 (2026-12-19)
+
+Low 25: both are invalid in their specifications but were accepted. PNG
+analysis rejects `PLTE` after `IDAT`, and the JPEG progressive check rejects
+an `Ah` above 13.
+
+## D-226. Document the NTFS history memory peak (2026-12-19)
+
+Item 43: the NTFS history readers can hold two to three times
+`max_work_bytes` while they parse. Bounding it further would mean streaming
+the parsers, so the peak is documented in `metadata_limits` and LIMITATIONS
+instead.
+
+## D-227. Document the `ScanOptions` defaults (2026-12-19)
+
+Item 50: `impl Default for ScanOptions` did not say that its values are the
+library's defaults, not those of `lazare scan` (a 4 MiB chunk, every
+partition, gap scanning on, progress shown). Its doc comment now says so and
+which fields only reach the report.
+
+## D-228. Refresh the ignored 10,000-mutation PDF digest (2026-12-19)
+
+The ignored differential test had failed since D-127, which ends a PDF at its
+first footer when the bytes after it hold no object header. The analysis text
+was dumped at the H-44 commit, before and after D-127, and on this branch. Only
+mutations 7827 and 9397 differ, both stray page text followed by a copied
+footer with no object between, which D-127 correctly cuts at the first footer.
+The digest was refreshed; the code did not change.

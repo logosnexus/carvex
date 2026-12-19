@@ -16,7 +16,7 @@ use crate::signatures::{
 };
 use crate::util::{
     complement_extents, create_private_temp, hex, human_size, merge_extents, publish_file,
-    sha256_hex, sha256_hex_with_suffix, sync_directory, unix_timestamp, Extent,
+    sha256_hex, sha256_hex_with_suffix, subtract_extents, sync_directory, unix_timestamp, Extent,
 };
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
@@ -646,7 +646,11 @@ fn rejoin_split_files(
             budget: ctx.budget,
             stop: ctx.stop,
         };
-        kept = reassemble::reassemble_by_index(&reassemble_ctx, kept, warnings, internal_errors)?;
+        let (reassembled, timed_out) =
+            reassemble::reassemble_by_index(&reassemble_ctx, kept, warnings, internal_errors)?;
+        kept = reassembled;
+        // D-208 (Low 3): the reassembly stage stops on a wall-clock limit.
+        fragment_nondeterministic |= timed_out;
         // D-156: MP4 results are `structural` and ambiguous ones `suspect`.
         if opts.verified_only {
             retain_verified(&mut kept, stats, opts.verbose);
@@ -749,6 +753,9 @@ pub fn run_scan(
         source, out_dir, &kept, volumes, plan.mode, opts, &budget, &stop, &pool,
     );
     let files = publish_scan_outputs(write_ctx, &mut stats, &mut warnings)?;
+    // D-193 (B8): writing re-reads the source, so the report takes the log
+    // again; the earlier snapshot only decided which carves to flag.
+    let unreadable_snapshot = snapshot_unreadable_regions(unreadable_regions);
     let (interrupted, nondeterministic_stop) = finish_scan_warnings(
         &stop,
         fragment_nondeterministic,
@@ -812,10 +819,12 @@ pub fn partial_report(
             "source image size or mtime changed during the scan",
         ));
     }
-    let mode = if opts.mode == ScanMode::Auto && input.volumes.is_empty() {
-        ScanMode::Raw
-    } else {
-        opts.mode
+    // D-216 (Low 16): resolve `auto` as the plan does, so a partial report
+    // names the mode the run used, never `auto`.
+    let mode = match opts.mode {
+        ScanMode::Auto if input.volumes.is_empty() => ScanMode::Raw,
+        ScanMode::Auto => ScanMode::Unallocated,
+        other => other,
     };
     ScanReport {
         schema_version: SCHEMA_VERSION,
@@ -884,7 +893,7 @@ mod fragment_kinds_tests;
 mod header_walk_tests;
 
 /// D-121: the output-directory warning follows any group or world write bit
-/// again, and a directory the run creates is never wider than `0o755`.
+/// again, and a directory the run creates is never wider than `0o700` (D-196).
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 #[path = "scan/tests/output_dir_mode.rs"]

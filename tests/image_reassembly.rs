@@ -210,3 +210,25 @@ fn d157_recover_images_implies_fragments() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(matches!(out.status.code(), Some(0 | 3)), "{stderr}");
 }
+
+/// D-185 (B1): with a memory budget small enough that the decoder's
+/// reservation takes all of it, building the reassembled file must not wait
+/// for that reservation to be released.
+#[test]
+fn d185_small_budget_does_not_deadlock() {
+    // 2048x1024 4:2:0: the decoder needs about 6.5 MiB, so its reservation
+    // (three times that, capped) takes all of the 16 MiB minimum budget.
+    let file = fixture("d185_large.jpg");
+    let filler = noise(16 * CLUSTER, 185);
+    let pieces = scatter(&file, &[1], &[8], &filler);
+    let image = fat32_with_pieces(SECTORS, SPC, &pieces);
+    let mut opts = options(FileType::Jpeg, true);
+    opts.max_memory = 16 << 20;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (_dir, report) = scan(image, &opts);
+        let _ = tx.send(report.files.len());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the scan finishes under a small --max-memory");
+}

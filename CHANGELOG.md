@@ -6,6 +6,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A volume whose boot sector claims more sectors than its partition is now
+  bounded by the partition, and overlapping volumes never treat each other's
+  files as free space.
+- A PDF object without `endobj` no longer borrows the next object's
+  dictionary, so a dangling catalog is not called verified.
+- A wiped FAT32 table is refused and the next FAT copy is used.
+- Free-space run lists are capped, so a crafted volume cannot exhaust memory.
+- Fragment recovery: PNG join evidence describes the bytes written,
+  `--verified-only` keeps a verified carve over an unverified stitch, and
+  declared-length joins still run after a footer scan fails.
+- Image reassembly finds a JPEG frame behind more than 64 KiB of metadata,
+  no longer deadlocks under a small `--max-memory`, and stops at once on
+  Ctrl-C or its time limit.
+- SQLite reassembly is linear and honours its deadline.
+- An unreadable VMDK grain table is a read error, not zeros; a grain read
+  stops at the extent's end; fixed-VHD reads never return the footer.
+- E01 section descriptors and tables are checked against their Adler-32.
+- Split sets and VMDK descriptors open from a bare file name; a split set
+  opened from a later segment warns that the first segments are missing, and
+  directories named like segments are skipped.
+- JPEG repair no longer rejects a flat picture with one hard edge; small
+  interlaced PNGs no longer need more bytes than they hold; a PNG palette
+  after image data and an invalid JPEG approximation value are rejected.
+- A failed allocation ends the scan instead of skipping the file silently,
+  and runs that leave image reassembly or the footer scan unfinished exit 3.
+- A panic in deleted-file metadata analysis is contained and reported.
+- The report lists unreadable regions found while writing outputs, the
+  schema-1 report no longer has `confidence`, and a partial report names the
+  scan mode that `auto` chose.
+- NTFS: every reused cluster of a run is counted, records left at the
+  deleted-entry limit are reported, `$Bitmap` and `$MFT` are read from their
+  first extent, and shadow-copy stores outside the volume are ignored.
+- PDF xref parsing is metered and shares one entry budget, and `obj` after
+  any whitespace is counted.
+- Ctrl-C and `--time-budget` are honoured in the footer scan, PNG probes and
+  `--hash-image`; the third Ctrl-C and the terminal UI exit even when stderr
+  is stalled; an unpublished temporary file is removed.
+- Session limits are checked before any bytes are read, and a full session
+  counts as limited.
+
+### Security
+
+- Output subdirectories are created one level at a time, and a symlink in
+  the path is refused.
+- Recovered files are created owner-only (0600) and the directories a run
+  creates, report and session directories included, 0700.
+- A partition table that repeats one start is probed once, and retained FAT
+  tables are capped.
+- A warning names each output the same-device check could not verify, and
+  each safety switch a `--config` file turns on.
+- A VMDK descriptor with more than 4096 extents is refused.
+
+### Documentation
+
+- README, FAQ, SECURITY, USAGE, LIMITATIONS and the technical report now
+  match the code on optional reports, output locations, the `--recover`
+  stages, memory held outside `--max-memory`, and E01 acquisition hashes,
+  which are not verified.
+
 ## [0.1.0] — 2026-12-18
 
 First public version, *Lazare, veni foras*.

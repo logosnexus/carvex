@@ -160,13 +160,13 @@ pub(super) fn reassemble_by_index(
     mut kept: Vec<CarvedData>,
     warnings: &mut Vec<Warning>,
     internal_errors: &mut Vec<InternalError>,
-) -> Result<Vec<CarvedData>> {
+) -> Result<(Vec<CarvedData>, bool)> {
     if ctx.volumes.is_empty() {
         warnings.push(Warning::new(
             "INDEX_REASSEMBLY_SKIPPED",
             "index-guided reassembly needs a detected volume with free-space extents; no reassembly attempted",
         ));
-        return Ok(kept);
+        return Ok((kept, false));
     }
     let started = Instant::now();
     let stage_deadline = started + STAGE_TIME;
@@ -205,7 +205,7 @@ pub(super) fn reassemble_by_index(
             Ok(Ok(Some(data))) => results.push(data),
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
-                if e.to_string().contains("--max-memory") {
+                if super::budget::is_fatal(&e) {
                     return Err(e);
                 }
             }
@@ -215,6 +215,11 @@ pub(super) fn reassemble_by_index(
                 message: panic_message(payload.as_ref()),
             }),
         }
+    }
+    if ctx.opts.verified_only {
+        super::filter::drop_unverified_replacements(&kept, &mut results, |a, b| {
+            a == b || (zip::ZIP_KINDS.contains(&a) && zip::ZIP_KINDS.contains(&b))
+        });
     }
     for data in &results {
         let zip_family = zip::ZIP_KINDS.contains(&data.candidate.kind);
@@ -246,7 +251,8 @@ pub(super) fn reassemble_by_index(
             if tally.timed_out { "; stage time limit reached" } else { "" }
         ),
     ));
-    Ok(kept)
+    // D-208 (Low 3): a wall-clock stop makes the result depend on the machine.
+    Ok((kept, tally.timed_out))
 }
 
 /// Build the plan for one head offset.
@@ -582,7 +588,7 @@ fn reassemble_in_memory(
     };
     let mut warnings = Vec::new();
     let mut internal_errors = Vec::new();
-    let rows = reassemble_by_index(&ctx, Vec::new(), &mut warnings, &mut internal_errors)
+    let (rows, _) = reassemble_by_index(&ctx, Vec::new(), &mut warnings, &mut internal_errors)
         .unwrap_or_default();
     (rows, internal_errors)
 }

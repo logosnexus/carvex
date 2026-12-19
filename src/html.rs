@@ -332,7 +332,7 @@ fn write_head(out: &mut String, report: &ScanReport) {
     );
 }
 
-fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
+fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary, opts: &HtmlOptions) {
     let filesystem = report
         .filesystem
         .as_ref()
@@ -367,8 +367,12 @@ fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
     if summary.budget_skipped > 0 {
         let _ = writeln!(
             out,
-            "<div class=\"warn\">{} image(s) have no preview because the preview budget ({} previews) was reached; the files are still listed and linked.</div>",
-            summary.budget_skipped, summary.thumbnails
+            // D-192 (B10): name the limits, not the number of previews made.
+            "<div class=\"warn\">{} image(s) have no preview because a preview limit was reached (at most {} previews, {} bytes per file, {} bytes in total); the files are still listed and linked.</div>",
+            summary.budget_skipped,
+            opts.max_thumbnails,
+            opts.max_source_bytes,
+            opts.max_decoded_bytes
         );
     }
 }
@@ -459,7 +463,7 @@ pub fn render(report: &ScanReport, page_dir: &Path, opts: &HtmlOptions) -> (Stri
     };
     let mut out = String::new();
     write_head(&mut out, report);
-    write_summary(&mut out, report, &summary);
+    write_summary(&mut out, report, &summary, opts);
     // Contents.
     let mut titles: Vec<(u8, &str, usize)> = Vec::new();
     for (key, list) in &sections {
@@ -512,7 +516,8 @@ pub fn write_html_report(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
+    // D-205: owner-only, like every other directory a run creates.
+    crate::util::create_output_dir_all(parent)
         .with_context(|| format!("cannot create '{}'", parent.display()))?;
     let (page, summary) = render(report, parent, opts);
     let (tmp, mut file) = create_private_temp(path)?;

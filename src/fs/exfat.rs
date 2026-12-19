@@ -13,9 +13,10 @@ use super::{
     sanitize_name, DeletedEntry, FsInfo, FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind,
     VolumeCtx,
 };
+use crate::fs::push_free;
 use crate::io::ImageSource;
 use crate::signatures::FileType;
-use crate::util::{merge_extents, Extent};
+use crate::util::Extent;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -438,17 +439,22 @@ fn bitmap_used(bitmap: &[u8], cluster: u64) -> Option<bool> {
     Some((byte >> (index % 8)) & 1 != 0)
 }
 
-/// Free clusters and their runs from the allocation bitmap (bit set = used).
-fn bitmap_free_runs(bitmap: &[u8], clusters: u64) -> Vec<(u64, u64)> {
-    let mut runs = Vec::new();
+/// Call `each(start, end)` for every free run in the allocation bitmap (bit
+/// set = used), in order; runs stop at `clusters`.
+fn for_each_free_run(
+    bitmap: &[u8],
+    clusters: u64,
+    mut each: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<()> {
     let mut open: Option<u64> = None;
-    let mut close = |open: &mut Option<u64>, at: u64| {
+    let mut close = |open: &mut Option<u64>, at: u64| -> Result<()> {
         if let Some(start) = open.take() {
             let end = at.min(clusters);
             if end > start {
-                runs.push((start, end));
+                each(start, end)?;
             }
         }
+        Ok(())
     };
     for (byte_index, byte) in bitmap.iter().enumerate() {
         let base = (byte_index as u64).saturating_mul(8);
@@ -456,7 +462,7 @@ fn bitmap_free_runs(bitmap: &[u8], clusters: u64) -> Vec<(u64, u64)> {
             break;
         }
         match *byte {
-            0xFF => close(&mut open, base),
+            0xFF => close(&mut open, base)?,
             0x00 => {
                 open.get_or_insert(base);
             }
@@ -467,7 +473,7 @@ fn bitmap_free_runs(bitmap: &[u8], clusters: u64) -> Vec<(u64, u64)> {
                         break;
                     }
                     if (partial >> bit) & 1 != 0 {
-                        close(&mut open, at);
+                        close(&mut open, at)?;
                     } else {
                         open.get_or_insert(at);
                     }
@@ -475,8 +481,42 @@ fn bitmap_free_runs(bitmap: &[u8], clusters: u64) -> Vec<(u64, u64)> {
             }
         }
     }
-    close(&mut open, clusters);
-    runs
+    close(&mut open, clusters)
+}
+
+/// Free clusters and their byte extents.  Extents are built directly, in
+/// order and never adjacent, so no intermediate run list or merge copy is
+/// held, and their number is capped (D-175).
+fn bitmap_free_extents(
+    bitmap: &[u8],
+    geom: &Geometry,
+    volume_end: u64,
+) -> Result<(u64, Vec<Extent>)> {
+    let mut extents = Vec::new();
+    let mut free = 0u64;
+    for_each_free_run(bitmap, geom.cluster_count, |start, end| {
+        free += end - start;
+        // Runs are bitmap bit indexes, which count from the first data cluster.
+        let Some(offset) = start
+            .checked_mul(geom.cluster_size)
+            .and_then(|o| geom.heap_start.checked_add(o))
+        else {
+            return Ok(());
+        };
+        let len = (end - start).saturating_mul(geom.cluster_size);
+        let stop = offset.saturating_add(len).min(volume_end);
+        if stop > offset {
+            push_free(
+                &mut extents,
+                Extent {
+                    offset,
+                    len: stop - offset,
+                },
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok((free, extents))
 }
 
 fn details(geom: &Geometry) -> BTreeMap<String, String> {
@@ -508,25 +548,8 @@ pub fn parse(ctx: &VolumeCtx<'_>, boot: &[u8]) -> Result<FsInfo> {
     let root = read_root_info(ctx, &geom, &mut fat, &super::DEFAULT_METADATA_LIMITS)
         .context("exFAT: root directory unreadable")?;
     let bitmap = read_bitmap(ctx, &geom, &mut fat, &root)?;
-    let runs = bitmap_free_runs(&bitmap, geom.cluster_count);
-    let free_clusters = runs.iter().map(|(s, e)| e - s).sum();
     let volume_end = ctx.offset.saturating_add(geom.volume_len);
-    let mut extents: Vec<Extent> = runs
-        .iter()
-        .filter_map(|(start, end)| {
-            // Runs are bitmap bit indexes, which count from the first data cluster.
-            let offset = geom
-                .heap_start
-                .checked_add(start.checked_mul(geom.cluster_size)?)?;
-            let len = (end - start).checked_mul(geom.cluster_size)?;
-            let end = offset.saturating_add(len).min(volume_end);
-            (end > offset).then_some(Extent {
-                offset,
-                len: end - offset,
-            })
-        })
-        .collect();
-    extents = merge_extents(extents);
+    let (free_clusters, extents) = bitmap_free_extents(&bitmap, &geom, volume_end)?;
     Ok(FsInfo {
         kind: FsKind::ExFat,
         offset: ctx.offset,
@@ -896,6 +919,16 @@ mod tests {
         assert_eq!(set_checksum(&set), a);
         set[4] = 1;
         assert_ne!(set_checksum(&set), a);
+    }
+
+    fn bitmap_free_runs(bitmap: &[u8], clusters: u64) -> Vec<(u64, u64)> {
+        let mut runs = Vec::new();
+        for_each_free_run(bitmap, clusters, |start, end| {
+            runs.push((start, end));
+            Ok(())
+        })
+        .unwrap();
+        runs
     }
 
     #[test]

@@ -310,3 +310,26 @@ fn interruptible_reserve_returns_within_one_poll_after_stop() {
     assert_eq!(*budget.used.lock().unwrap(), 0, "permits leaked");
     assert_eq!(budget.waiters.load(Ordering::SeqCst), 0);
 }
+
+/// D-186 (B4): a failed allocation ends the scan, found by its type even
+/// under added context; an ordinary candidate error does not.
+#[test]
+fn d186_allocation_failure_is_fatal_by_type() {
+    let failed: anyhow::Error =
+        AllocationFailed("cannot reserve the PNG chain buffer".into()).into();
+    assert!(is_fatal(&failed));
+    assert!(is_fatal(&failed.context("PNG chain at byte 4096")));
+    let overflow: anyhow::Error = BudgetWaitError::Overflow("x".into()).into();
+    assert!(is_fatal(&overflow.context("y")));
+    assert!(!is_fatal(&anyhow::anyhow!("PNG chunk CRC mismatch")));
+}
+
+/// D-188 (B5): unfinished image reassembly and a failed footer scan make the
+/// run incomplete (exit 3); a failed temp-file cleanup does not.
+#[test]
+fn d188_exit_three_set() {
+    for code in ["IMAGE_REASSEMBLY_LIMIT", "FRAGMENT_FOOTER_SCAN_FAILED"] {
+        assert!(Warning::new(code, "x").incomplete(), "{code}");
+    }
+    assert!(!Warning::new("OUTPUT_CLEANUP_FAILED", "x").incomplete());
+}

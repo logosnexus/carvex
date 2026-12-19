@@ -446,7 +446,7 @@ fn find_eofs(data: &[u8], work: Option<&WorkMeter>) -> Result<Vec<EofCandidate>,
     // Precompute once: " obj" offsets and first /Root position. This keeps the
     // per-EOF work O(log N) instead of rescanning the whole prefix (H-07/X04).
     let mut obj_offsets: Vec<usize> = Vec::new();
-    for p in memchr::memmem::find_iter(data, b" obj") {
+    for p in obj_keywords(data) {
         charge(16)?;
         obj_offsets.push(p);
         if obj_offsets.len() >= 2_000_000 {
@@ -773,9 +773,21 @@ fn looks_like_xref_or_obj(data: &[u8], mut pos: usize) -> bool {
 }
 
 fn count_objects(data: &[u8]) -> u32 {
-    memchr::memmem::find_iter(data, b" obj")
-        .take(2_000_000)
-        .count() as u32
+    obj_keywords(data).take(2_000_000).count() as u32
+}
+
+/// D-221 (Low 20): offsets of the byte before each `obj` keyword that
+/// follows PDF whitespace (space, CR, LF, tab, form feed or NUL), as the
+/// header parser accepts, not only a space.
+fn obj_keywords(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    memchr::memmem::find_iter(data, b"obj").filter_map(move |p| {
+        let before = p.checked_sub(1)?;
+        matches!(
+            data.get(before),
+            Some(b' ' | b'\r' | b'\n' | b'\t' | 0x0c | 0)
+        )
+        .then_some(before)
+    })
 }
 
 #[cfg(test)]
@@ -783,6 +795,15 @@ fn count_objects(data: &[u8]) -> u32 {
 // parser above remains subject to the deny list.
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    #[test]
+    fn d221_obj_keyword_after_any_whitespace_is_counted() {
+        assert_eq!(
+            super::count_objects(b"1 0 obj\n<<>>\nendobj\n2 0\nobj\n3 0\tobj"),
+            3
+        );
+        assert_eq!(super::count_objects(b"endobj /Subj"), 0);
+    }
     use super::*;
 
     fn base_pdf() -> Vec<u8> {

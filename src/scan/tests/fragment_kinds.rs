@@ -421,7 +421,16 @@ fn d152_a_footer_that_starts_in_a_chunk_is_found_once() {
     let extents = [Extent { offset: 0, len }];
     let budget = MemoryBudget::new(64 * 1024 * 1024);
     let opts = ScanOptions::default();
-    let found = find_footers(&source, &extents, &[FileType::Zip], &opts, &budget, len).unwrap();
+    let found = find_footers(
+        &source,
+        &extents,
+        &[FileType::Zip],
+        &opts,
+        &budget,
+        len,
+        None,
+    )
+    .unwrap();
     let ends: Vec<u64> = starts
         .iter()
         .map(|&at| (at + record.len()) as u64)
@@ -429,7 +438,16 @@ fn d152_a_footer_that_starts_in_a_chunk_is_found_once() {
     assert_eq!(found[&FileType::Zip], ends);
     // A footer that would end past the scan window is of no use to any head.
     let window = (chunk + 4096 + 10) as u64;
-    let found = find_footers(&source, &extents, &[FileType::Zip], &opts, &budget, window).unwrap();
+    let found = find_footers(
+        &source,
+        &extents,
+        &[FileType::Zip],
+        &opts,
+        &budget,
+        window,
+        None,
+    )
+    .unwrap();
     assert_eq!(found[&FileType::Zip], ends[..1]);
 }
 

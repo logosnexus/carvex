@@ -85,11 +85,16 @@ pub fn sync_directory(_dir: &Path) -> Result<()> {
 /// D-144 (LZ-15): flush the directory that holds `path` after it was renamed
 /// into place, so the new name survives a power loss.
 pub fn sync_parent(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
+    sync_directory(parent_or_dot(path))
+}
+
+/// The directory that holds `path`. D-181 (M8): a bare name such as
+/// `disk.001` has the empty path as its parent, which no directory call
+/// accepts; it is the current directory.
+pub fn parent_or_dot(path: &Path) -> &Path {
+    path.parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    sync_directory(parent)
+        .unwrap_or_else(|| Path::new("."))
 }
 
 fn open_create_new(path: &Path) -> io::Result<File> {
@@ -98,7 +103,7 @@ fn open_create_new(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o644);
+        options.mode(OUTPUT_FILE_MODE);
     }
     options.open(path)
 }
@@ -110,8 +115,16 @@ fn random_u64() -> u64 {
     std::hash::RandomState::new().build_hasher().finish()
 }
 
-/// D-121: create `path` and any missing parents with mode `0o755` (before the
-/// umask is applied).
+/// D-196 (S4): carved files are owner-only (`0o600` before the umask). They
+/// are recovered evidence, often someone's private photos or documents.
+pub const OUTPUT_FILE_MODE: u32 = 0o600;
+
+/// D-196 (S4): directories a run creates are owner-only (`0o700` before the
+/// umask), so another local user cannot list or read recovered files.
+pub const OUTPUT_DIR_MODE: u32 = 0o700;
+
+/// D-121/D-196: create `path` and any missing parents with mode
+/// [`OUTPUT_DIR_MODE`] (before the umask is applied).
 ///
 /// `create_dir_all` asks for `0o777`, so under the user-private-group
 /// `umask 002` of Debian, Ubuntu, Kali and Fedora every directory a run created
@@ -125,12 +138,69 @@ pub fn create_output_dir_all(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o755)
+            .mode(OUTPUT_DIR_MODE)
             .create(path)
     }
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(path)
+    }
+}
+
+/// D-195 (S1): create the directories of `path` below `base` one level at a
+/// time, refusing any component below `base` that is a symlink or not a
+/// directory. `create_dir_all` follows an existing `part1` symlink, so a
+/// shared output directory could redirect recovered files elsewhere. `base`
+/// itself is created and checked by the caller.
+pub fn create_dir_beneath(base: &Path, path: &Path) -> io::Result<()> {
+    let Ok(rest) = path.strip_prefix(base) else {
+        return create_output_dir_all(path);
+    };
+    let mut current = base.to_path_buf();
+    for component in rest.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "output path component '{}' is not a plain name",
+                    component.as_os_str().to_string_lossy()
+                ),
+            ));
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Err(err) = create_one_dir(&current) {
+                    if err.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(err);
+                    }
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        let meta = std::fs::symlink_metadata(&current)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(io::Error::other(format!(
+                "refusing output directory '{}': it is a symlink or not a directory",
+                current.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn create_one_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(OUTPUT_DIR_MODE)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
     }
 }
 
@@ -323,28 +393,44 @@ pub fn file_identity(path: &Path) -> Result<(u64, Option<u64>)> {
 }
 
 /// Merge overlapping or physically adjacent extents (sorted by offset).
+///
+/// The merge runs in place, so a large free-space list is never copied
+/// (D-175).
 pub fn merge_extents(mut extents: Vec<Extent>) -> Vec<Extent> {
     extents.retain(|e| e.len > 0);
-    extents.sort_by_key(|e| e.offset);
-    let mut out: Vec<Extent> = Vec::with_capacity(extents.len());
-    for e in extents {
-        if let Some(last) = out.last_mut() {
-            if e.offset <= last.offset.saturating_add(last.len) {
-                let end = last
-                    .offset
-                    .saturating_add(last.len)
-                    .max(e.offset.saturating_add(e.len));
+    if !extents.is_sorted_by_key(|e| e.offset) {
+        extents.sort_by_key(|e| e.offset);
+    }
+    let mut kept = 0usize;
+    for index in 0..extents.len() {
+        let Some(e) = extents.get(index).copied() else {
+            break;
+        };
+        if let Some(last) = kept.checked_sub(1).and_then(|k| extents.get_mut(k)) {
+            if e.offset <= last.end() {
+                let end = last.end().max(e.end());
                 last.len = end.saturating_sub(last.offset);
                 continue;
             }
         }
-        out.push(e);
+        if let Some(slot) = extents.get_mut(kept) {
+            *slot = e;
+        }
+        kept += 1;
     }
-    out
+    extents.truncate(kept);
+    extents
 }
 
 /// Complement of `free` within `[start, start + len)`.
+///
+/// `free` may be in any order: input that is not sorted by offset is merged
+/// first, so a parser that forgets to merge cannot turn allocated space into
+/// free space (D-172).
 pub fn complement_extents(start: u64, len: u64, free: &[Extent]) -> Vec<Extent> {
+    if !free.is_sorted_by_key(|e| e.offset) {
+        return complement_extents(start, len, &merge_extents(free.to_vec()));
+    }
     let end = start.saturating_add(len);
     let mut out = Vec::new();
     let mut cur = start;
@@ -366,6 +452,46 @@ pub fn complement_extents(start: u64, len: u64, free: &[Extent]) -> Vec<Extent> 
             offset: cur,
             len: end.saturating_sub(cur),
         });
+    }
+    out
+}
+
+/// `base` minus every byte covered by `cut`.  Both lists may be in any order
+/// and may overlap; the result is sorted and merged (D-172).
+pub fn subtract_extents(base: Vec<Extent>, cut: Vec<Extent>) -> Vec<Extent> {
+    let base = merge_extents(base);
+    let cut = merge_extents(cut);
+    let mut out = Vec::with_capacity(base.len());
+    let mut cuts = cut.iter().peekable();
+    for part in base {
+        let mut cur = part.offset;
+        let end = part.end();
+        while let Some(c) = cuts.peek() {
+            if c.end() <= cur {
+                cuts.next();
+                continue;
+            }
+            if c.offset >= end {
+                break;
+            }
+            if c.offset > cur {
+                out.push(Extent {
+                    offset: cur,
+                    len: c.offset - cur,
+                });
+            }
+            cur = cur.max(c.end());
+            if c.end() > end {
+                break;
+            }
+            cuts.next();
+        }
+        if cur < end {
+            out.push(Extent {
+                offset: cur,
+                len: end - cur,
+            });
+        }
     }
     out
 }
@@ -395,6 +521,50 @@ impl Extent {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// D-195 (S1): a `part1` symlink planted in the output directory is
+    /// refused, and nothing is created where it points.
+    #[cfg(unix)]
+    #[test]
+    fn d195_symlinked_component_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), base.path().join("part1")).unwrap();
+        let target = base.path().join("part1").join("sub");
+        assert!(create_dir_beneath(base.path(), &target).is_err());
+        assert!(!elsewhere.path().join("sub").exists());
+        let plain = base.path().join("part2").join("sub");
+        create_dir_beneath(base.path(), &plain).unwrap();
+        assert!(plain.is_dir());
+        create_dir_beneath(base.path(), &plain).unwrap();
+    }
+
+    fn ext(offset: u64, len: u64) -> Extent {
+        Extent { offset, len }
+    }
+
+    /// D-172: subtraction handles overlaps and any input order.
+    #[test]
+    fn d172_subtract_extents_removes_every_cut_byte() {
+        let base = vec![ext(100, 100), ext(0, 50)];
+        let cut = vec![ext(150, 10), ext(40, 70), ext(190, 100)];
+        assert_eq!(
+            subtract_extents(base, cut),
+            vec![ext(0, 40), ext(110, 40), ext(160, 30)]
+        );
+        assert!(subtract_extents(vec![ext(0, 10)], vec![ext(0, 10)]).is_empty());
+        assert_eq!(subtract_extents(vec![ext(0, 10)], vec![]), vec![ext(0, 10)]);
+    }
+
+    /// D-172 (Low #17): unsorted free lists no longer turn allocated space free.
+    #[test]
+    fn d172_complement_accepts_unsorted_input() {
+        let free = [ext(60, 10), ext(10, 10)];
+        assert_eq!(
+            complement_extents(0, 100, &free),
+            vec![ext(0, 10), ext(20, 40), ext(70, 30)]
+        );
+    }
 
     #[test]
     fn d157_durations_take_a_unit_and_default_to_seconds() {

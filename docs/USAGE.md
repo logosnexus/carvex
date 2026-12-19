@@ -44,7 +44,11 @@ No command ever opens the source for writing. The display options
 `--color`, `--no-banner` and `--debug` are accepted by every command, before
 or after its name. An option that two commands share (the Input options,
 `--max-memory`, `--max-container-sections`, `--json`, `--partition`,
-`--offset`) has the same name, value and help in each.
+`--offset`) has the same name and value syntax in each. Its help says what that
+command does with it: `--partition` and `--offset` pick the volumes to describe
+or to scan, `--json` prints that command's own JSON, and `--max-memory` is the
+working-memory pool for `scan` but bounds only container metadata for `info`
+and `image`.
 
 ## Input images and devices
 
@@ -79,11 +83,15 @@ reuses the free space that deleted files still occupy. A partition of the
 source disk counts as the same disk, and so does a volume (LVM, dm-crypt, RAID)
 built on it; another partition of a disk that is not the source does not.
 Pass `--allow-same-device` to override, for example when imaging one partition
-to another partition of the same disk.
+to another partition of the same disk. When Lazare cannot work out which disk a
+device or an output is on (an unusual device stack, a network path, a platform
+it cannot ask), it does not refuse the run; it prints a
+`SAME_DEVICE_UNCHECKED` warning instead, and checking is then up to you.
 
 When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;
-`--on-read-error abort` stops instead.
+`--on-read-error skip` records it the same way and drops the candidates that
+need those bytes; `--on-read-error abort` stops instead.
 
 ## `lazare info`: inspect an image
 
@@ -505,6 +513,10 @@ lazare --config case.toml scan disk.img -o recovered --types pdf   # replaces th
 - **What it cannot hold:** the image or source (a positional argument),
   `--help`, `--version` and `--config` itself. The old names are not
   accepted in a file; the error gives the new name.
+- **Safety switches.** A file may set `force`, `allow-same-device` or
+  `allow-external-extents`, but each one it sets prints a
+  `CONFIG_SAFETY_OVERRIDE` warning naming the key and its line, so a file from
+  someone else cannot turn a safety check off unnoticed.
 - **Paths** are relative to the directory Lazare is started in, as on the
   command line. The file is read once, must be UTF-8 and at most 1 MiB.
 - **Reports.** The report's `argv` keeps the command line as typed (with the

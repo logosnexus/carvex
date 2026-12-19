@@ -655,18 +655,36 @@ fn split_gap_warning(image: &SplitRaw, path: &Path) -> Option<OpenWarning> {
         .source_paths()
         .last()
         .map_or_else(|| path.display().to_string(), |p| p.display().to_string());
-    let list = missing
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let join = |numbers: &[u64]| {
+        numbers
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // D-223 (Low 22): segments below the first one present come first.
+    let first = image.first_segment();
+    let split = missing.partition_point(|&n| n < first);
+    let (leading, gaps) = missing.split_at(split);
+    let mut parts = Vec::new();
+    if !leading.is_empty() {
+        parts.push(format!(
+            "split image starts at segment {first}; segment number(s) {} before it are \
+             missing, so offsets are counted from segment {first}, not from the disk start",
+            join(leading)
+        ));
+    }
+    if !gaps.is_empty() {
+        parts.push(format!(
+            "split image is missing segment number(s) {}; \
+             reading segments up to the gap (last: {last}) and \
+             ignoring any later segments",
+            join(gaps)
+        ));
+    }
     Some(OpenWarning {
         code: "SPLIT_SEGMENT_GAP".to_string(),
-        message: format!(
-            "split image is missing segment number(s) {list}; \
-             reading segments up to the gap (last: {last}) and \
-             ignoring any later segments"
-        ),
+        message: parts.join("; "),
     })
 }
 

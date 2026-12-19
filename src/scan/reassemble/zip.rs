@@ -194,6 +194,8 @@ struct Splice<'b, 's, 'a> {
 const INFLATE_OUT: usize = 64 * 1024;
 /// Free clusters read at once when every one is tried as a continuation.
 const SCAN_CHUNK: u64 = 256;
+/// D-218: the most bytes one window read asks for, past a single cluster.
+const SCAN_CHUNK_BYTES: u64 = 1 << 20;
 
 impl Splice<'_, '_, '_> {
     fn cs(&self) -> u64 {
@@ -385,7 +387,12 @@ impl Splice<'_, '_, '_> {
         for extent in &extents {
             let mut chunk_at = extent.offset;
             while chunk_at < extent.end() {
-                let clusters = SCAN_CHUNK.min((extent.end() - chunk_at) / cs);
+                // D-218 (Low 12): at most `SCAN_CHUNK_BYTES` per read (but a
+                // whole cluster), so a huge exFAT cluster does not make the
+                // window gigabytes of uncharged memory.
+                let clusters = SCAN_CHUNK
+                    .min((SCAN_CHUNK_BYTES / cs).max(1))
+                    .min((extent.end() - chunk_at) / cs);
                 if clusters == 0 {
                     break;
                 }

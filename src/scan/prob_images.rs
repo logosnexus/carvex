@@ -1,5 +1,5 @@
 //! D-155 (experimental): probabilistic reassembly of JPEG and PNG files in
-//! any number of fragments (`--image-reassembly`).
+//! any number of fragments (`--recover images`).
 //!
 //! B-06 joins two fragments when a footer, a filler gap or a chunk CRC says
 //! where the second one is, and D-131 chains PNG chunk CRCs. Neither reaches
@@ -579,19 +579,31 @@ impl ClusterReader for SourceReader<'_> {
     }
 }
 
+/// D-179 (M6): the most bytes read from a JPEG head to find its frame. A
+/// segment is at most 64 KiB, so this covers some 250 segments of metadata.
+const MAX_HEAD_READ: usize = 16 << 20;
+
 /// Bytes held in memory for the decoder of the file at `cand`, and the
 /// decoder's own limit.
 fn decoder_bytes(source: &dyn ImageSource, cand: &Candidate) -> Option<u64> {
-    let mut head = vec![0u8; 64 * 1024];
-    let len = head
-        .len()
-        .min(usize::try_from(source.len().saturating_sub(cand.offset)).ok()?);
-    let head = head.get_mut(..len)?;
-    read_exact_at(source, head, cand.offset).ok()?;
-    match cand.kind {
-        FileType::Jpeg => jpeg::store_bytes(head),
-        FileType::Png => png::store_bytes(head),
-        _ => None,
+    let avail = usize::try_from(source.len().saturating_sub(cand.offset)).unwrap_or(usize::MAX);
+    let mut size = 64 * 1024;
+    loop {
+        let mut head = vec![0u8; size.min(avail)];
+        read_exact_at(source, &mut head, cand.offset).ok()?;
+        match cand.kind {
+            FileType::Png => return png::store_bytes(&head),
+            FileType::Jpeg => match jpeg::store_bytes(&head) {
+                jpeg::Store::Needs(bytes) => return Some(bytes),
+                jpeg::Store::Unsupported => return None,
+                // D-179: metadata before the frame ran past the bytes read.
+                jpeg::Store::Truncated if head.len() < size || size >= MAX_HEAD_READ => {
+                    return None
+                }
+                jpeg::Store::Truncated => size = size.saturating_mul(4).min(MAX_HEAD_READ),
+            },
+            _ => return None,
+        }
     }
 }
 
@@ -662,7 +674,7 @@ pub(super) fn reassemble_images(
         })) {
             Ok(Ok(attempt)) => attempt,
             Ok(Err(error)) => {
-                if error.to_string().contains("--max-memory") {
+                if super::budget::is_fatal(&error) {
                     return Err(error);
                 }
                 Attempt::Nothing
@@ -685,7 +697,15 @@ pub(super) fn reassemble_images(
                 }
             }
             Attempt::Nothing => {}
-            Attempt::Stopped => stopped = true,
+            Attempt::Stopped => {
+                stopped = true;
+                // D-187 (B2): a stop or the stage deadline ends the stage
+                // now; a head that ran out of its own feeds or memory does
+                // not stop the others.
+                if ctx.stop.check() || Instant::now() >= deadline {
+                    break;
+                }
+            }
         }
     }
     if stopped {
@@ -728,7 +748,7 @@ fn attempt_one(
     // The decoder state plus its snapshots and undo log: room for one
     // cluster that rewrites every block (a progressive refinement scan).
     let held = need.saturating_mul(3).min(limit);
-    let _guard = match BudgetGuard::reserve_interruptible(
+    let decoder_guard = match BudgetGuard::reserve_interruptible(
         ctx.budget,
         held,
         "holding an image-reassembly decoder",
@@ -766,6 +786,10 @@ fn attempt_one(
             search(&mut dec, &reader, cand.offset, &lim, ctx.stop)
         }
     };
+    // D-185 (B1): the decoder is gone once the search ends. Release its
+    // reservation before `build` reserves the output buffer on this thread:
+    // holding both could wait for memory that only this thread can free.
+    drop(decoder_guard);
     let found = match outcome {
         Outcome::Found(found) => found,
         Outcome::NotFound => return Ok(Attempt::Nothing),
@@ -800,7 +824,9 @@ fn read_pieces(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
-        .context("cannot reserve the image-reassembly buffer")?;
+        .map_err(|_| {
+            super::budget::AllocationFailed("cannot reserve the image-reassembly buffer".into())
+        })?;
     for piece in pieces {
         let start = bytes.len();
         bytes.resize(
@@ -1003,6 +1029,43 @@ pub fn fuzz_image_reassembly(data: &[u8]) {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
+    use super::*;
+    use crate::image::fuzz_support::MemSource;
+
+    /// D-179 (M6): a JPEG with more than 64 KiB of `APPn` segments before its
+    /// frame still gets a decoder size.
+    #[test]
+    fn d179_frame_past_64_kib_is_found() {
+        let jpeg = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/d155_baseline.jpg"),
+        )
+        .unwrap();
+        let mut file = jpeg[..2].to_vec();
+        for _ in 0..3 {
+            file.extend_from_slice(&[0xFF, 0xE1, 0xFF, 0xFF]);
+            file.extend(std::iter::repeat_n(0u8, 0xFFFF - 2));
+        }
+        file.extend_from_slice(&jpeg[2..]);
+        let cand = |kind| Candidate {
+            offset: 0,
+            extent_end: file.len() as u64,
+            extent_id: 0,
+            kind,
+        };
+        let plain = MemSource::new(jpeg.clone());
+        let expected = decoder_bytes(&plain, &cand(FileType::Jpeg)).unwrap();
+        let source = MemSource::new(file.clone());
+        assert_eq!(
+            decoder_bytes(&source, &cand(FileType::Jpeg)),
+            Some(expected)
+        );
+        assert_eq!(
+            jpeg::store_bytes(&file[..64 * 1024]),
+            jpeg::Store::Truncated
+        );
+    }
+
     /// The fuzz entry runs to the end on the committed seeds, on every
     /// truncation of them and on byte flips spread over them.
     #[test]

@@ -187,3 +187,87 @@ fn external_extent_refusal_names_the_flag() {
         "directory-escape error does not name the flag: {message}"
     );
 }
+
+/// D-180 (M7): a grain table that lies past the end of the extent is a read
+/// error, recorded as unreadable, not a run of zeros that looks like
+/// unallocated grains.
+#[test]
+fn d180_grain_table_past_the_end_is_unreadable() {
+    let dir = tmp_dir("d180");
+    let path = sparse_image(&dir, "cut.vmdk", 1, 512, 128);
+    let mut bytes = fs::read(&path).unwrap();
+    le32(&mut bytes, 1024, 1000);
+    fs::write(&path, &bytes).unwrap();
+
+    let image = open_image(&path, InputFormat::Vmdk).expect("the directory itself is valid");
+    let mut buf = vec![0xFFu8; 4096];
+    let _ = image.source.read_at(0, &mut buf);
+    let regions = image.unreadable_regions.lock().unwrap();
+    assert!(!regions.is_empty(), "the missing grain table is unreadable");
+    assert!(
+        regions.iter().any(|r| r
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("grain table"))),
+        "{regions:?}"
+    );
+}
+
+/// D-200 (S6): a descriptor that lists more extents than any real split image
+/// needs is refused before any extent file is opened.
+#[test]
+fn d200_too_many_extents_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut descriptor = String::from("# Disk DescriptorFile\nversion=1\n# Extent description\n");
+    for _ in 0..4097 {
+        descriptor.push_str("RW 1 ZERO\n");
+    }
+    let path = dir.path().join("many.vmdk");
+    std::fs::write(&path, descriptor).unwrap();
+    let err = lazare::io::open_image_with_options(
+        &path,
+        lazare::io::InputFormat::Vmdk,
+        &Default::default(),
+    )
+    .err()
+    .expect("too many extents must be refused");
+    assert!(format!("{err:#}").contains("at most 4096"), "{err:#}");
+}
+
+/// D-222 (Low 21): a grain read stops at the extent's length when the
+/// capacity is not a whole number of grains.
+#[test]
+fn d222_grain_read_stops_at_the_sparse_length() {
+    let dir = tmp_dir("d222");
+    let path = dir.join("short.vmdk");
+    let capacity = 3u64; // sectors, less than one 8-sector grain
+    let mut file = vec![0u8; 512 * 8 + 4096];
+    file[0..4].copy_from_slice(b"KDMV");
+    le32(&mut file, 4, 1);
+    le32(&mut file, 8, 0);
+    le64(&mut file, 12, capacity);
+    le64(&mut file, 20, 8); // grain: 8 sectors
+    le64(&mut file, 28, 1);
+    le64(&mut file, 36, 1);
+    le32(&mut file, 44, 512);
+    le64(&mut file, 56, 2);
+    let desc = "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\n\
+         createType=\"monolithicSparse\"\n\n# Extent description\n\
+         RW 8 SPARSE \"short.vmdk\"\n"
+        .to_string();
+    file[512..512 + desc.len()].copy_from_slice(desc.as_bytes());
+    le32(&mut file, 1024, 3); // directory entry 0 -> table at sector 3
+    le32(&mut file, 1536, 8); // table entry 0 -> grain at sector 8
+    file[4096..].fill(0xAA);
+    fs::write(&path, &file).unwrap();
+
+    // The descriptor's extent (8 sectors) is longer than the header's
+    // capacity (3 sectors); bytes past the capacity are not grain data.
+    let image = open_image(&path, InputFormat::Vmdk).expect("open short VMDK");
+    let mut buf = vec![0u8; 4096];
+    let n = image.source.read_at(0, &mut buf).unwrap_or(0);
+    assert!(
+        buf[3 * 512..n.max(3 * 512)].iter().all(|b| *b != 0xAA),
+        "grain bytes past the sparse length were returned ({n} bytes)"
+    );
+}

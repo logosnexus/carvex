@@ -4,6 +4,7 @@ use super::{
     FsKind, MetadataLimits, MetadataPiece, MetadataPieceKind, MetadataReads, MetadataScanStats,
     VolumeCtx,
 };
+use crate::fs::push_free;
 use crate::io::{read_vec_at, ImageSource, OnReadError};
 use crate::signatures::FileType;
 use crate::util::Extent;
@@ -164,26 +165,35 @@ fn bitmap_free_extents(
                     run = Some((start, first, cluster + 1));
                 }
                 Some((start, first, next)) => {
-                    extents.push(Extent {
-                        offset: start,
-                        len: (next - first).saturating_mul(cluster_size),
-                    });
+                    push_free(
+                        &mut extents,
+                        Extent {
+                            offset: start,
+                            len: (next - first).saturating_mul(cluster_size),
+                        },
+                    )?;
                     run = Some((phys, cluster, cluster + 1));
                 }
                 None => run = Some((phys, cluster, cluster + 1)),
             }
         } else if let Some((start, first, next)) = run.take() {
-            extents.push(Extent {
-                offset: start,
-                len: (next - first).saturating_mul(cluster_size),
-            });
+            push_free(
+                &mut extents,
+                Extent {
+                    offset: start,
+                    len: (next - first).saturating_mul(cluster_size),
+                },
+            )?;
         }
     }
     if let Some((start, first, next)) = run.take() {
-        extents.push(Extent {
-            offset: start,
-            len: (next - first).saturating_mul(cluster_size),
-        });
+        push_free(
+            &mut extents,
+            Extent {
+                offset: start,
+                len: (next - first).saturating_mul(cluster_size),
+            },
+        )?;
     }
     for e in &mut extents {
         let end = e.end().min(volume_offset.saturating_add(volume_len));
@@ -490,10 +500,15 @@ fn parse_attrs(rec: &[u8]) -> Result<Vec<DataAttr>> {
 
 /// Pick the (first) unnamed $DATA attribute. Multiple extents are not merged here;
 /// small/forensic images normally keep $MFT in a single attribute.
+///
+/// D-214 (Low 11): only the extent that starts at VCN 0 qualifies. A later
+/// extent read on its own would be zero-filled up to its first run.
 fn pick_data(attrs: &[DataAttr]) -> Option<&DataAttr> {
-    attrs
-        .iter()
-        .find(|a| a.type_id == 0x80 && (a.data_size > 0 || !a.runs.is_empty()))
+    attrs.iter().find(|a| {
+        a.type_id == 0x80
+            && (a.data_size > 0 || !a.runs.is_empty())
+            && a.runs.first().is_none_or(|run| run.vcn == 0)
+    })
 }
 
 /// Bounded runlist parser entry point for regression/property tests.
@@ -948,6 +963,12 @@ fn bitmap_used(bitmap: &[u8], lcn: u64) -> bool {
         .is_some_and(|byte| (byte >> (lcn % 8)) & 1 != 0)
 }
 
+/// D-209: how many of the `count` clusters from `lcn` the bitmap marks used.
+fn bitmap_used_count(bitmap: &[u8], lcn: u64, count: u64) -> u64 {
+    let end = lcn.saturating_add(count);
+    (lcn..end).filter(|&c| bitmap_used(bitmap, c)).count() as u64
+}
+
 /// A record's current sequence number and whether it is in use.
 #[derive(Clone, Copy)]
 struct SeqState {
@@ -1171,8 +1192,13 @@ fn ntfs_nonresident_pieces(
                     bad_run = true;
                     break;
                 }
-                if spec.bitmap.is_some_and(|bitmap| bitmap_used(bitmap, lcn)) {
-                    entry.overwritten_clusters = entry.overwritten_clusters.saturating_add(1);
+                if let Some(bitmap) = spec.bitmap {
+                    // D-209 (Low 4): count every reused cluster of the part
+                    // kept, not one for the run's first cluster.
+                    let clusters = length.div_ceil(spec.ntfs.cluster_size.max(1));
+                    entry.overwritten_clusters = entry
+                        .overwritten_clusters
+                        .saturating_add(bitmap_used_count(bitmap, lcn, clusters));
                 }
                 if head.is_empty() && !head_unreadable {
                     let want = usize::try_from(length.min(512)).unwrap_or(512);
@@ -1591,6 +1617,11 @@ pub fn deleted_entries(
     let mut out = Vec::new();
     for index in 0..scan_records {
         if out.len() >= limits.max_entries {
+            // D-210 (Low 5): the records left at the entry limit are
+            // unscanned too, so the run warns instead of stopping silently.
+            scan.mft_unscanned = scan
+                .mft_unscanned
+                .saturating_add(scan_records.saturating_sub(index));
             break;
         }
         scan.mft_scanned = scan.mft_scanned.saturating_add(1);
@@ -1732,6 +1763,32 @@ pub fn history_parsers_fuzz(data: &[u8]) -> usize {
 // parser above remains subject to the deny list.
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    #[test]
+    fn d214_a_data_extent_that_starts_past_vcn_0_is_not_picked() {
+        let extent = |vcn: u64| super::DataAttr {
+            type_id: 0x80,
+            runs: vec![super::Run {
+                vcn,
+                lcn: Some(100),
+                clusters: 4,
+            }],
+            data_size: 4096,
+            resident: None,
+        };
+        assert!(super::pick_data(&[extent(8)]).is_none());
+        let both = [extent(8), extent(0)];
+        assert_eq!(super::pick_data(&both).unwrap().runs[0].vcn, 0);
+    }
+
+    #[test]
+    fn d209_every_reused_cluster_of_a_run_is_counted() {
+        // Clusters 2, 3 and 5 are in use; cluster 4 is free.
+        let bitmap = [0b0010_1100u8];
+        assert_eq!(super::bitmap_used_count(&bitmap, 2, 4), 3);
+        assert_eq!(super::bitmap_used_count(&bitmap, 4, 1), 0);
+        assert_eq!(super::bitmap_used_count(&bitmap, 6, 100), 0);
+    }
     use super::*;
 
     // A-07: the boot sector counts sectors minus one (the backup boot sector

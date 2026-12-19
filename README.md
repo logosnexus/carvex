@@ -34,8 +34,9 @@ tool for **digital forensics and incident response (DFIR)**, written in Rust.
 It finds JPEG, PNG, PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), SQLite,
 MP4, ZIP and RAR files by their signatures, proves each candidate with a structural validator, and, on FAT,
 exFAT and NTFS volumes, scans only the **unallocated space** where deleted
-files live. Every run produces a JSON or CSV report and a SHA-256 manifest that
-record what was carved, how it was validated and what was not scanned.
+files live. A run can also write a JSON or CSV report (`--json-report`,
+`--csv-report`) and a SHA-256 manifest (`--manifest`) that record what was
+carved, how it was validated and what was not scanned.
 
 <p align="center">
   <img src="docs/assets/lazare-scan.svg" width="760"

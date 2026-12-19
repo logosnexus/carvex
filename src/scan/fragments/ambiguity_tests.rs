@@ -193,3 +193,94 @@ fn a_result_missing_from_the_solutions_keeps_its_own_evidence() {
         .collect();
     assert_eq!(listed, [(8704, "bb".to_string()), (8192, "aa".to_string())]);
 }
+
+/// D-176 (M3): a PNG head whose oracle stitches all failed keeps the stitch
+/// that did succeed instead of dropping it.
+#[test]
+fn d176_png_head_keeps_a_non_oracle_success() {
+    let state = attempt(&[(join(8192, 2, 2), "aa")]);
+    let row = finish_oracle_join(state).unwrap();
+    assert_eq!(row.sha256, "aa");
+    assert_eq!(row.validity, Validity::Verified);
+}
+
+/// D-176: the evidence names the stitch whose bytes were written, and bytes
+/// no oracle stitch produced make the head ambiguous.
+#[test]
+fn d176_png_evidence_describes_the_emitted_bytes() {
+    let emitted = join(8704, 3, 3);
+    let mut state = attempt(&[(emitted, "aa")]);
+    let oracle = FragmentJoin {
+        png_oracle: true,
+        ..join(8192, 2, 2)
+    };
+    state.oracle_results.push((
+        oracle,
+        JoinAlternative {
+            cut: oracle.cut,
+            tail_start: oracle.tail_start,
+            gap_clusters: oracle.gap_clusters,
+            sha256: "bb".to_string(),
+            validity: Validity::Verified,
+        },
+    ));
+    let row = finish_oracle_join(state).unwrap();
+    let evidence = row.join.unwrap();
+    assert_eq!((evidence.cut, evidence.gap_clusters), (8704, 3));
+    assert!(!evidence.unique);
+    assert_eq!(row.validity, Validity::Suspect);
+    assert_eq!(row.join_alternatives.unwrap().len(), 2);
+}
+
+/// D-176: one oracle stitch that produced the emitted bytes stays verified.
+#[test]
+fn d176_png_unique_oracle_stitch_stays_verified() {
+    let oracle = FragmentJoin {
+        png_oracle: true,
+        ..join(8192, 2, 2)
+    };
+    let mut state = attempt(&[(oracle, "aa")]);
+    state.oracle_results.push((
+        oracle,
+        JoinAlternative {
+            cut: oracle.cut,
+            tail_start: oracle.tail_start,
+            gap_clusters: oracle.gap_clusters,
+            sha256: "aa".to_string(),
+            validity: Validity::Verified,
+        },
+    ));
+    let row = finish_oracle_join(state).unwrap();
+    assert!(row.join.unwrap().unique);
+    assert_eq!(row.validity, Validity::Verified);
+}
+
+/// D-178 (M5): a suspect stitch does not replace a verified carve of the same
+/// head under `--verified-only`; without it, the stitch does.
+#[test]
+fn d178_verified_only_keeps_the_verified_carve() {
+    for (verified_only, expected) in [(true, "carve"), (false, "stitch")] {
+        let mut suspect = stitch("stitch");
+        suspect.validity = Validity::Suspect;
+        let opts = ScanOptions::default();
+        let mut state = FragmentScanState::new(Instant::now(), &[], &opts, &[]);
+        state
+            .successful_keys
+            .insert((suspect.candidate.offset, suspect.candidate.kind));
+        state.successes.push(suspect);
+        let result = finalize_fragment_files(vec![stitch("carve")], state, verified_only);
+        let hashes: Vec<&str> = result.files.iter().map(|f| f.sha256.as_str()).collect();
+        assert_eq!(hashes, [expected], "verified_only {verified_only}");
+    }
+}
+
+/// D-178: a verified stitch still replaces the carve under `--verified-only`.
+#[test]
+fn d178_verified_stitch_still_replaces_the_carve() {
+    let opts = ScanOptions::default();
+    let mut state = FragmentScanState::new(Instant::now(), &[], &opts, &[]);
+    state.successes.push(stitch("stitch"));
+    let result = finalize_fragment_files(vec![stitch("carve")], state, true);
+    let hashes: Vec<&str> = result.files.iter().map(|f| f.sha256.as_str()).collect();
+    assert_eq!(hashes, ["stitch"]);
+}

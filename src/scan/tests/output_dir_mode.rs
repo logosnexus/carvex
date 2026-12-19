@@ -26,14 +26,14 @@ fn a_group_or_world_writable_output_directory_is_reported() {
 #[test]
 fn a_directory_created_for_the_run_is_never_group_or_world_writable() {
     // Whatever umask this test process runs under: the requested mode is
-    // 0o755 and a umask only removes bits.
+    // 0o700 (D-196) and a umask only removes bits.
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("a").join("b");
     prepare_output_dir(&nested, false).unwrap();
     for created in [dir.path().join("a"), nested.clone()] {
         let mode = mode_of(&created);
         assert_eq!(mode & 0o022, 0, "{created:?} is {mode:04o}");
-        assert_eq!(mode & !0o755, 0, "{created:?} is wider than 0755");
+        assert_eq!(mode & !0o700, 0, "{created:?} is wider than 0700");
     }
     assert!(insecure_output_dir_warning(&nested).is_none());
 }

@@ -57,7 +57,6 @@ fn strip_v2_fields(value: &mut serde_json::Value) {
         stats.remove("internal_errors");
         stats.remove("skipped_verified_only");
         stats.remove("too_large_truncated");
-        stats.remove("trimmed_tail");
         stats.remove("cleanup_failed");
     }
     if let Some(files) = obj.get_mut("files").and_then(|v| v.as_array_mut()) {
@@ -89,6 +88,8 @@ fn strip_v2_fields(value: &mut serde_json::Value) {
                 "fragments",
                 "sha256_original",
                 "alternatives",
+                // D-206: a fragment, image or index score is schema 2 only.
+                "confidence",
                 "join",
                 "join_alternatives",
                 "original_name",
@@ -267,7 +268,9 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value, sync: SyncMode) -> 
 fn ensure_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).with_context(|| {
+            // D-205: the report directory gets the same owner-only mode as
+            // every other directory a run creates.
+            crate::util::create_output_dir_all(parent).with_context(|| {
                 format!("cannot create report directory '{}'", parent.display())
             })?;
         }
@@ -316,8 +319,22 @@ fn csv_escape(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::csv_escape;
+
+    #[test]
+    fn d206_schema_1_drops_the_confidence_score() {
+        let mut value = serde_json::json!({
+            "stats": {"candidates": 1},
+            "files": [{"offset": 0, "confidence": 80, "alternatives": 2}],
+        });
+        super::strip_v2_fields(&mut value);
+        let file = &value["files"][0];
+        assert!(file.get("confidence").is_none(), "{value}");
+        assert!(file.get("alternatives").is_none(), "{value}");
+        assert_eq!(file["offset"], 0);
+    }
 
     #[test]
     fn d143_csv_cells_that_look_like_formulas_are_neutralised() {

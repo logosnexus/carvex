@@ -124,6 +124,38 @@ pub(super) struct MemoryBudget {
 /// SIGINT/time-budget response prompt without burning CPU on a small host.
 const BUDGET_WAIT_POLL: Duration = Duration::from_millis(50);
 
+/// D-186 (B4): the process could not allocate memory that `--max-memory`
+/// allowed. The scan cannot go on with less, so the error ends it, like an
+/// overflow of the accounting.
+#[derive(Debug)]
+pub(super) struct AllocationFailed(pub(super) String);
+
+impl std::fmt::Display for AllocationFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} (the system is out of memory below --max-memory)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for AllocationFailed {}
+
+/// D-186 (B4): whether a stage error ends the scan instead of skipping one
+/// candidate: a failed allocation, a broken accounting, or a reservation that
+/// can never fit `--max-memory`. Typed errors are found by type, anywhere in
+/// the chain; the text check remains for errors built with `bail!`.
+pub(super) fn is_fatal(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<AllocationFailed>().is_some()
+            || matches!(
+                cause.downcast_ref::<BudgetWaitError>(),
+                Some(BudgetWaitError::Overflow(_) | BudgetWaitError::TooLarge(_))
+            )
+    }) || error.to_string().contains("--max-memory")
+}
+
 /// Why an interruptible budget wait returned without a permit (H-53).
 #[derive(Debug)]
 pub(super) enum BudgetWaitError {

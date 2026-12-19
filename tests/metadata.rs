@@ -991,6 +991,30 @@ fn ntfs_mft_scan_bound_is_reported() {
     assert!(warnings.iter().any(|w| w.code == "METADATA_MFT_LIMIT"));
 }
 
+/// D-210 (Low 5): stopping at the deleted-entry limit leaves records
+/// unscanned, and the run says so.
+#[test]
+fn d210_entry_limit_reports_the_records_left_unscanned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = synthetic_ntfs_image_with(&[0x12, 0x00, 0x05, 0x04], 5_000, 8 << 20);
+    for (index, name) in [(10usize, "first.png"), (20usize, "second.png")] {
+        let attrs = vec![
+            resident_attr(0x10, &standard_info()),
+            resident_attr(0x30, &file_name_value(name)),
+            resident_attr(0x80, &png_1x1()),
+        ];
+        insert_record_at(&mut image, 4 * CLUSTER + index * 1024, &attrs, false);
+    }
+    let (_, stats, warnings) = direct_metadata_pass(&image, dir.path(), |opts| {
+        opts.max_candidates = 1;
+    });
+    assert!(stats.mft_unscanned > 0, "no record counted as unscanned");
+    assert!(
+        warnings.iter().any(|w| w.code == "METADATA_MFT_LIMIT"),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn ntfs_torn_fixup_record_increments_the_skipped_count() {
     let dir = tempfile::tempdir().unwrap();
@@ -2586,4 +2610,46 @@ fn d164_metadata_summary_is_an_info_note() {
         .iter()
         .filter(|w| w["code"] != "METADATA")
         .all(|w| w.get("severity").is_none()));
+}
+
+/// D-189 (B6): a panic while analysing one deleted entry is contained; the
+/// run finishes, names the entry and exits 3.
+#[test]
+fn d189_metadata_analysis_panic_is_contained() {
+    let payload = png_1x1();
+    let dir = tempfile::tempdir().unwrap();
+    let image = fat_image(&payload, None, true, false);
+    let img_path = dir.path().join("image.img");
+    let json = dir.path().join("report.json");
+    fs::write(&img_path, &image).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lazare"))
+        .env("LAZARE_TEST_PANIC_AT_OFFSET", DATA_START.to_string())
+        .args(["scan", img_path.to_str().unwrap(), "-o"])
+        .arg(dir.path().join("out"))
+        .args(["--quiet", "--recover=metadata", "--mode", "unallocated"])
+        .args([
+            "--types",
+            "jpeg,png,pdf",
+            "--validate",
+            "decode",
+            "--min-size",
+            "1",
+        ])
+        .arg("--json-report")
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["code"] == "METADATA_PARSE_FAILED"
+            && w["message"].as_str().unwrap().contains("panicked")),
+        "{warnings:?}"
+    );
 }

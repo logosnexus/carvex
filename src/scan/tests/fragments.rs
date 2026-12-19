@@ -28,6 +28,7 @@ fn footer_scan_stops_at_head_window() {
         &ScanOptions::default(),
         &budget,
         window,
+        None,
     )
     .unwrap();
     assert!(found[&FileType::Jpeg].is_empty());
@@ -47,6 +48,7 @@ fn footer_scan_stops_at_head_window() {
         &ScanOptions::default(),
         &budget,
         len,
+        None,
     )
     .unwrap();
     assert_eq!(found[&FileType::Jpeg], vec![footer + 2]);

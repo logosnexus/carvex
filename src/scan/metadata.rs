@@ -114,8 +114,13 @@ const NAMED_WARNING_LIMIT: usize = 32;
 /// One entry is read up to the smallest of `--max-size`, the memory left after
 /// the container cache, and `--max-output`: the same per-file bound the normal
 /// carve uses, instead of constants that silently won over `--max-size`. The
-/// pass runs after the scan and holds one entry at a time, so that bound is
-/// also its peak working set.
+/// pass runs after the scan and holds one entry at a time.
+///
+/// D-226 (item 43): that bound is not the pass's whole working set. The NTFS
+/// history readers (`--recover ntfs-history`) each read up to
+/// `max_work_bytes` of `$LogFile` or `$UsnJrnl` and keep copies while they
+/// parse, so their peak can reach two to three times that figure. None of
+/// it is drawn from the scan's memory pool.
 pub(super) fn metadata_limits(opts: &ScanOptions, cache_bytes: u64) -> (MetadataLimits, CapSource) {
     let mut limits = DEFAULT_METADATA_LIMITS;
     // `0` is the existing CLI spelling of "unlimited" for memory/output;
@@ -441,7 +446,7 @@ fn deleted_entries_for_volume(
                 state.warnings.push(Warning::new(
                     "METADATA_MFT_LIMIT",
                     format!(
-                        "NTFS $MFT record scan examined {} record(s) and left {} unscanned at the byte budget",
+                        "NTFS $MFT record scan examined {} record(s) and left {} unscanned at the byte budget or the deleted-entry limit",
                         deleted.scan.mft_scanned, deleted.scan.mft_unscanned
                     ),
                 ));
@@ -896,6 +901,46 @@ fn already_recovered(
     }
 }
 
+/// D-189 (B6): analyse and deep-validate one deleted entry, containing a
+/// panic in either as the carve stage does: the entry is skipped and named
+/// in a `METADATA_PARSE_FAILED` warning, and the pass goes on.
+fn analyze_entry_contained(
+    ctx: &MetadataPassCtx<'_>,
+    state: &mut MetadataPassState<'_>,
+    entry: &fsx::DeletedEntry,
+    data: &[u8],
+) -> Option<(FileType, Analysis, ValidationDetail)> {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        test_panic_probe(
+            entry.record_offset.unwrap_or(u64::MAX - 1),
+            "metadata_analyze",
+        );
+        let (kind, analysis) = metadata_analysis_for_entry(ctx, state, entry, data)?;
+        let prefix = analysis.end.min(data.len());
+        let checked = data.get(..prefix).unwrap_or(data);
+        let detail = validate_deep_detail(kind, checked, &analysis, ctx.vlimits);
+        Some((kind, analysis, detail))
+    }));
+    match outcome {
+        Ok(found) => found,
+        Err(payload) => {
+            state.stats.parse_failed = state.stats.parse_failed.saturating_add(1);
+            let name = entry.name.as_deref().unwrap_or("(no name)");
+            push_named_warning(
+                state,
+                Warning::new(
+                    "METADATA_PARSE_FAILED",
+                    format!(
+                        "analysis of deleted entry {name} panicked and was contained: {}",
+                        panic_message(payload.as_ref())
+                    ),
+                ),
+            );
+            None
+        }
+    }
+}
+
 /// Process one deleted entry. `false` means the output budget stopped the pass.
 fn process_metadata_entry(
     ctx: &MetadataPassCtx<'_>,
@@ -914,12 +959,9 @@ fn process_metadata_entry(
         clipped,
     } = materialize_metadata(ctx.source, entry, ctx.limits);
     let budget_limited = clipped;
-    let Some((kind, analysis)) = metadata_analysis_for_entry(ctx, state, entry, &data) else {
+    let Some((kind, analysis, detail)) = analyze_entry_contained(ctx, state, entry, &data) else {
         return Ok(true);
     };
-    let prefix = analysis.end.min(data.len());
-    let checked = data.get(..prefix).unwrap_or(&data);
-    let detail = validate_deep_detail(kind, checked, &analysis, ctx.vlimits);
     let hash = sha256_hex(&data);
 
     // Resident and sparse bytes have no stable physical start. Never annotate an
@@ -951,12 +993,8 @@ fn process_metadata_entry(
     if attach_to.is_none() && ctx.limits.max_output_bytes != u64::MAX {
         let needed = (*state.written).saturating_add(data.len() as u64);
         if needed > ctx.limits.max_output_bytes {
+            // D-207: the caller names how many entries were left unwritten.
             state.stats.output_limited = true;
-            state.warnings.push(output_limit_warning(
-                state.stats.candidates,
-                *state.written,
-                ctx.limits.max_output_bytes,
-            ));
             return Ok(false);
         }
         *state.written = needed;
@@ -1113,7 +1151,7 @@ pub fn run_metadata_pass(
         let Some(entries) = deleted_entries_for_volume(&ctx, volume, &mut state) else {
             continue;
         };
-        for entry in &entries {
+        for (index, entry) in entries.iter().enumerate() {
             if metadata_deadline_reached(&ctx) {
                 state.stats.time_limited = true;
                 break;
@@ -1122,18 +1160,18 @@ pub fn run_metadata_pass(
                 state.stats.candidate_limited = true;
                 break;
             }
-            if ctx.limits.max_output_bytes != u64::MAX
-                && *state.written >= ctx.limits.max_output_bytes
-            {
+            let full = ctx.limits.max_output_bytes != u64::MAX
+                && *state.written >= ctx.limits.max_output_bytes;
+            if full || !process_metadata_entry(&ctx, &mut state, volume, entry)? {
+                // D-207 (Low 2): count the entries of this volume that were
+                // not written, not the ones already processed.
                 state.stats.output_limited = true;
+                let unwritten = entries.len().saturating_sub(index);
                 state.warnings.push(output_limit_warning(
-                    state.stats.candidates,
+                    unwritten,
                     *state.written,
                     ctx.limits.max_output_bytes,
                 ));
-                return Ok(take_metadata_pass(&mut state));
-            }
-            if !process_metadata_entry(&ctx, &mut state, volume, entry)? {
                 return Ok(take_metadata_pass(&mut state));
             }
         }

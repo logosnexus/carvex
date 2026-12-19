@@ -495,3 +495,60 @@ fn abort_writes_partial_report_and_exits_one() {
     assert_eq!(regions[0]["offset"], 4096);
     assert_eq!(regions[0]["len"], 4096);
 }
+
+/// D-182 (M9): an E01 written by `lazare image`, with `damage` applied to its
+/// first table section (given the table descriptor's byte offset).
+fn damaged_e01(name: &str, damage: impl Fn(&mut Vec<u8>, usize)) -> PathBuf {
+    let dir = tmp_dir(name);
+    let raw = dir.join("disk.raw");
+    let data: Vec<u8> = (0..256 * 1024u32)
+        .map(|i| (i / 4096) as u8 ^ (i as u8))
+        .collect();
+    fs::write(&raw, &data).unwrap();
+    let e01 = dir.join("disk.E01");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_lazare"))
+        .args(["image", raw.to_str().unwrap(), "-o", e01.to_str().unwrap()])
+        .args(["--quiet"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        open_image(&e01, InputFormat::E01).is_ok(),
+        "the clean E01 opens"
+    );
+    let mut bytes = fs::read(&e01).unwrap();
+    let table = bytes
+        .windows(16)
+        .position(|w| w == name16(b"table"))
+        .expect("the E01 has a table section");
+    damage(&mut bytes, table);
+    fs::write(&e01, &bytes).unwrap();
+    e01
+}
+
+#[test]
+fn d182_permuted_table_entries_are_refused() {
+    let path = damaged_e01("d182_entries", |bytes, table| {
+        let entries = table + 76 + 24;
+        let (a, b) = (entries, entries + 4);
+        for i in 0..4 {
+            bytes.swap(a + i, b + i);
+        }
+    });
+    let err = open_image(&path, InputFormat::E01).err().expect("refused");
+    assert!(format!("{err:#}").contains("Adler-32"), "{err:#}");
+}
+
+#[test]
+fn d182_damaged_section_descriptor_is_refused() {
+    let path = damaged_e01("d182_descriptor", |bytes, table| bytes[table + 40] ^= 0x55);
+    let err = open_image(&path, InputFormat::E01).err().expect("refused");
+    assert!(format!("{err:#}").contains("section descriptor"), "{err:#}");
+}
+
+#[test]
+fn d182_damaged_table_header_is_refused() {
+    let path = damaged_e01("d182_header", |bytes, table| bytes[table + 76 + 16] ^= 0x55);
+    let err = open_image(&path, InputFormat::E01).err().expect("refused");
+    assert!(format!("{err:#}").contains("table header"), "{err:#}");
+}

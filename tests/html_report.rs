@@ -356,15 +356,22 @@ fn the_preview_budget_is_enforced_and_reported() {
     let (page, summary) = html::render(&report, dir.path(), &few);
     assert_eq!((summary.thumbnails, summary.budget_skipped), (1, 3));
     assert_eq!(attr_values(&page, "src").len(), 1);
-    assert!(page.contains(
-        "3 image(s) have no preview because the preview budget (1 previews) was reached"
-    ));
+    // D-192: the message names the limits, not the number of previews made.
+    assert!(page.contains(&format!(
+        "3 image(s) have no preview because a preview limit was reached (at most 1 previews, {} bytes per file, {} bytes in total)",
+        few.max_source_bytes, few.max_decoded_bytes
+    )));
     // Per-file and total byte budgets apply too.
     let tiny = HtmlOptions {
         max_source_bytes: 8,
         ..HtmlOptions::default()
     };
-    assert_eq!(html::render(&report, dir.path(), &tiny).1.thumbnails, 0);
+    let (tiny_page, tiny_summary) = html::render(&report, dir.path(), &tiny);
+    assert_eq!(tiny_summary.thumbnails, 0);
+    assert!(
+        tiny_page.contains("8 bytes per file") && !tiny_page.contains("(0 previews)"),
+        "D-192"
+    );
     let total = HtmlOptions {
         max_decoded_bytes: report.files[0].carved_size + 1,
         ..HtmlOptions::default()

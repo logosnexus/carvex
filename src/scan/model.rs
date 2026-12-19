@@ -382,6 +382,10 @@ impl Warning {
                 | "WORK_LIMIT"
                 | "TIME_LIMIT"
                 | "FRAGMENT_TIME_LIMIT"
+                // D-188 (B5): image reassembly left heads unfinished, and a
+                // failed footer scan skipped the whole join pass.
+                | "IMAGE_REASSEMBLY_LIMIT"
+                | "FRAGMENT_FOOTER_SCAN_FAILED"
                 | "OUTPUT_LIMIT"
                 | "OUTPUT_WRITE_FAILED"
                 | "TRUNCATED_TOO_LARGE"

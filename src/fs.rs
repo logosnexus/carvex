@@ -888,7 +888,9 @@ fn flatten_regions(
     whole_image_scanned: bool,
 ) -> Vec<Region> {
     // Lower priority wins when malformed partition metadata overlaps.
-    tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
+    // D-172: on a tie the allocated row wins, so a free row never claims
+    // bytes another volume allocates.
+    tagged.sort_by_key(|r| (r.extent.offset, r.kind == RegionKind::Free));
     let mut covered_end = 0u64;
     let mut out = Vec::with_capacity(tagged.len());
     for item in tagged {
@@ -1085,9 +1087,13 @@ fn probe_or_backup(
     identity: (Option<usize>, Option<String>),
 ) -> Result<Option<FsInfo>> {
     let (offset, image_len, volume_len) = at;
-    let found = probe(source, offset, image_len, identity.0, identity.1.clone())?;
+    // D-172: a volume never extends past its partition.  `probe` treats its
+    // `image_len` as the end the boot sector's size is clamped to, so pass the
+    // partition end; the clamp then records the oversized size in `details`.
+    let bound = image_len.min(offset.saturating_add(volume_len));
+    let found = probe(source, offset, bound, identity.0, identity.1.clone())?;
     if found.is_none() {
-        return probe_backup(source, offset, volume_len, image_len, identity);
+        return probe_backup(source, offset, volume_len, bound, identity);
     }
     Ok(found)
 }
@@ -1234,16 +1240,43 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
         return Err(NoFilesystem.into());
     }
 
-    let mut volumes = Vec::new();
+    let mut volumes: Vec<FsInfo> = Vec::new();
     let mut unsupported = Vec::new();
     let mut errors = Vec::new();
+    let mut probed_starts: Vec<(u64, usize)> = Vec::new();
+    let mut retained_fat: usize = 0;
     for p in &parts {
+        // D-197 (S2): a partition table can repeat one start offset up to
+        // 4096 times; probing each copy would parse and retain the same FAT
+        // again. The repeat is listed as a parse error naming the original.
+        let start = p.byte_offset(512);
+        if let Some((_, first)) = probed_starts.iter().find(|(at, _)| *at == start) {
+            unsupported.push(p.clone());
+            errors.push(VolumeParseError {
+                partition_index: p.index,
+                offset: start,
+                reason: format!("starts at the same offset as partition {first}; not probed again"),
+            });
+            continue;
+        }
+        probed_starts.push((start, p.index));
         match probe_or_backup(
             source,
             (p.byte_offset(512), len, p.byte_len(512)),
             (Some(p.index), Some(p.type_name.clone())),
         ) {
-            Ok(Some(fs)) => volumes.push(fs),
+            Ok(Some(mut fs)) => {
+                // D-197 (S2): keep at most MAX_RETAINED_FAT_BYTES of FAT
+                // tables across volumes; a volume past the cap reads its
+                // FAT again when the metadata pass needs it.
+                let fat_len = fs.fat_cache.as_ref().map_or(0, |fat| fat.len());
+                if retained_fat.saturating_add(fat_len) > MAX_RETAINED_FAT_BYTES {
+                    fs.fat_cache = None;
+                } else {
+                    retained_fat = retained_fat.saturating_add(fat_len);
+                }
+                volumes.push(fs);
+            }
             Ok(None) => unsupported.push(p.clone()),
             Err(e) => {
                 unsupported.push(p.clone());
@@ -1266,6 +1299,10 @@ pub fn detect_all(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
         image_len: len,
     })
 }
+
+/// D-197 (S2): most FAT table bytes [`detect_all`] keeps in memory across
+/// all volumes (one FAT32 table may be up to 512 MiB).
+pub(crate) const MAX_RETAINED_FAT_BYTES: usize = 1 << 30;
 
 /// [`detect_all`] with panics from malformed metadata converted to errors.
 pub fn detect_all_guarded(source: &dyn ImageSource, len: u64) -> Result<VolumeSet> {
@@ -1374,6 +1411,28 @@ fn gap_regions(parts: &[Partition], len: u64) -> Vec<Extent> {
 }
 
 /// The filesystems [`probe`] recognises, as the detection errors name them.
+/// D-175 (M2): the most free-space runs one volume may list.  A FAT or
+/// allocation bitmap with more alternating runs than this is treated as
+/// damaged; at 16 bytes a run the list stays near 128 MiB.
+pub(crate) const MAX_FREE_EXTENTS: usize = 8 << 20;
+
+/// Append one free extent, failing once the volume lists more than
+/// [`MAX_FREE_EXTENTS`] runs (D-175).
+pub(crate) fn push_free(extents: &mut Vec<Extent>, extent: Extent) -> Result<()> {
+    push_free_capped(extents, extent, MAX_FREE_EXTENTS)
+}
+
+fn push_free_capped(extents: &mut Vec<Extent>, extent: Extent, cap: usize) -> Result<()> {
+    if extents.len() >= cap {
+        bail!(
+            "the allocation table lists more than {cap} separate free runs, \
+             which a real volume does not; use --mode raw to carve without it"
+        );
+    }
+    extents.push(extent);
+    Ok(())
+}
+
 const SUPPORTED: &str = "FAT12/16/32, exFAT or NTFS";
 
 /// The error for an image with no filesystem at offset 0 and no partition table.
@@ -1788,6 +1847,27 @@ pub fn print_info(image: &Path, fs: &FsInfo) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// D-175 (M2): a volume with more free runs than the cap is refused while
+    /// the list is built, not after it has filled memory.
+    #[test]
+    fn d175_free_run_list_is_capped() {
+        let mut extents = Vec::new();
+        for i in 0..3u64 {
+            push_free_capped(
+                &mut extents,
+                Extent {
+                    offset: i * 2,
+                    len: 1,
+                },
+                3,
+            )
+            .unwrap();
+        }
+        let err = push_free_capped(&mut extents, Extent { offset: 8, len: 1 }, 3).unwrap_err();
+        assert!(err.to_string().contains("--mode raw"), "{err}");
+        assert_eq!(extents.len(), 3);
+    }
     use proptest::prelude::*;
     use std::time::Instant;
 
@@ -1815,7 +1895,9 @@ mod tests {
         image_len: u64,
         whole_image_scanned: bool,
     ) -> Vec<Region> {
-        tagged.sort_by_key(|r| (r.extent.offset, r.kind != RegionKind::Free));
+        // D-172: on a tie the allocated row wins, so a free row never claims
+        // bytes another volume allocates.
+        tagged.sort_by_key(|r| (r.extent.offset, r.kind == RegionKind::Free));
         let mut covered: Vec<Extent> = Vec::new();
         let mut out = Vec::new();
         for item in tagged {

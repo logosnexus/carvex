@@ -8,8 +8,8 @@ mod legacy;
 use crate::fs::{self, FsInfo, PartitionSel};
 use crate::imaging;
 use crate::io::{
-    open_image_with_options, sha256_source, ContainerLimits, FreeStreamSource, OnReadError,
-    OpenOptions, OpenedImage, RegionLog, UnreadableRegion,
+    open_image_with_options, ContainerLimits, FreeStreamSource, OnReadError, OpenOptions,
+    OpenedImage, RegionLog, UnreadableRegion,
 };
 use crate::report;
 use crate::scan::{
@@ -42,8 +42,14 @@ pub fn run() -> Result<i32> {
         }
     }
     refuse_log_file_over_inputs(&cli)?;
-    refuse_outputs_on_source_device(&cli)?;
+    let unchecked_outputs = refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
+    for notice in &cli.general.config_overrides {
+        ui::warn(format_args!("warning[CONFIG_SAFETY_OVERRIDE]: {notice}"));
+    }
+    for notice in &unchecked_outputs {
+        ui::warn(format_args!("warning[SAME_DEVICE_UNCHECKED]: {notice}"));
+    }
     for notice in &notices {
         ui::warn(format_args!(
             "warning[DEPRECATED_OPTION]: {notice}; the old name will be removed in a later release"
@@ -151,6 +157,9 @@ fn parse_from(
         .try_get_matches_from_mut(&args)
         .map_err(|err| from_config(err, &command, &args, &typed, &origins))?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Some(path) = &typed.config {
+        cli.general.config_overrides = config::safety_overrides(&origins, path);
+    }
     if let (Command::Scan(scan), Some(("scan", sub))) = (&mut cli.command, matches.subcommand()) {
         scan.config_file.clone_from(&cli.general.config);
         if let Err((kind, mut message)) = scan.finish(sub) {
@@ -434,11 +443,11 @@ fn refuse_log_file_over_inputs(cli: &Cli) -> Result<()> {
 
 /// D-161: refuse a carve directory, report, session or log file on the device
 /// being recovered, before the log file is opened or anything is written.
-fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
+fn refuse_outputs_on_source_device(cli: &Cli) -> Result<Vec<String>> {
     let (source, outputs) = match &cli.command {
         Command::Scan(args) => {
             if args.allow_same_device {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let mut outputs = vec![("--output", args.output.as_path())];
             outputs.extend(
@@ -451,9 +460,9 @@ fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
         Command::Image(args) => image_cmd::device_guard_paths(args),
         Command::Info(args) => match (&args.display.log_file, args.allow_same_device) {
             (Some(log), false) => (args.image.as_path(), vec![("--log-file", log.as_path())]),
-            _ => return Ok(()),
+            _ => return Ok(Vec::new()),
         },
-        Command::Signatures => return Ok(()),
+        Command::Signatures => return Ok(Vec::new()),
     };
     crate::device_guard::refuse_outputs_on_source(&[source], &outputs)
 }
@@ -1523,9 +1532,10 @@ fn apply_free_stream_pass(
     Ok(())
 }
 
-/// H-43: metadata reads can discover unreadable regions after the initial
-/// snapshot; report them and keep the exit code honest.
-fn refresh_metadata_regions(
+/// H-43/D-193: reads after the scan's own snapshot (output writing, the
+/// free-stream and metadata passes) can discover unreadable regions; report
+/// them and keep the exit code honest.
+fn refresh_unreadable_regions(
     report: &mut ScanReport,
     regions: &crate::io::RegionLog,
     warnings: &mut Vec<Warning>,
@@ -1671,6 +1681,36 @@ fn open_scan_image(
     }
 }
 
+/// The source hash for `--hash-image`, or the exit code when the run stopped.
+enum Hashed {
+    Done(Option<String>),
+    Stopped(i32),
+}
+
+/// D-204: hashes the source for `--hash-image`. An interrupt or an expired
+/// `--time-budget` ends the hash and the run, as it would end opening the
+/// image.
+fn hash_scan_source(
+    args: &ScanArgs,
+    source: &dyn crate::io::ImageSource,
+    interrupt: &scan::Interrupt,
+    open_started: std::time::Instant,
+) -> Result<Hashed> {
+    if !args.hash_image {
+        return Ok(Hashed::Done(None));
+    }
+    ui::info(format_args!("hashing source image (SHA-256)..."));
+    let budget = std::time::Duration::from_secs(args.time_budget);
+    let stopped =
+        || interrupt.requested() || (args.time_budget > 0 && open_started.elapsed() > budget);
+    let Some(digest) = crate::io::sha256_source_until(source, &stopped)? else {
+        let (code, message) = open_stopped_outcome(interrupt, args.time_budget);
+        ui::warn(format_args!("{}", message.replace("opening", "hashing")));
+        return Ok(Hashed::Stopped(code));
+    };
+    Ok(Hashed::Done(Some(digest)))
+}
+
 fn scan(args: ScanArgs) -> Result<i32> {
     ui::banner();
     let interrupt = scan::install_interrupt_handler()?;
@@ -1689,11 +1729,9 @@ fn scan(args: ScanArgs) -> Result<i32> {
         .identity
         .as_ref()
         .and_then(super::image::SourceIdentity::initial_mtime);
-    let image_sha256 = if args.hash_image {
-        ui::info(format_args!("hashing source image (SHA-256)..."));
-        Some(sha256_source(source)?)
-    } else {
-        None
+    let image_sha256 = match hash_scan_source(&args, source, &interrupt, open_started)? {
+        Hashed::Done(digest) => digest,
+        Hashed::Stopped(code) => return Ok(code),
     };
 
     let input_format = image.format.as_str().to_string();
@@ -1790,8 +1828,10 @@ fn scan(args: ScanArgs) -> Result<i32> {
             &image.unreadable_regions,
             args.on_read_error,
         )?;
-        refresh_metadata_regions(&mut report, &image.unreadable_regions, &mut warnings);
     }
+    // D-193 (B8): output writing and both post-passes read the image again,
+    // so take the region log once more after the last of them.
+    refresh_unreadable_regions(&mut report, &image.unreadable_regions, &mut warnings);
     finish_scan_report(
         report,
         &args,

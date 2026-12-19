@@ -252,6 +252,11 @@ impl ScanOptions {
     }
 }
 
+/// D-227 (item 50): these are the library's defaults, not the command line's.
+/// `lazare scan` passes its own values: a 4 MiB chunk, every partition, gap
+/// scanning on and progress shown. `partition`, `include_gaps` and `quiet` are
+/// only copied into the report here (the regions to scan come from the
+/// caller's `ScanInput`), and `chunk_size` affects speed, not what is found.
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {

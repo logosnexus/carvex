@@ -97,7 +97,15 @@ pub fn fuzz_fragment_footers(data: &[u8]) {
     };
     let budget = MemoryBudget::new(16 * 1024 * 1024);
     let extents = [Extent { offset: 0, len }];
-    let _ = find_footers(&source, &extents, &FileType::all(), &opts, &budget, len);
+    let _ = find_footers(
+        &source,
+        &extents,
+        &FileType::all(),
+        &opts,
+        &budget,
+        len,
+        None,
+    );
     let offsets = [0, pick];
     for (extent_id, kind) in FileType::all().into_iter().enumerate() {
         for offset in offsets {
@@ -289,8 +297,10 @@ fn classify_fragment_heads(
         })
         .collect();
     let png_crc_heads = if opts.fragment_recovery {
+        // D-204: each probe reads up to 8 MiB, so a stop ends the probing.
         candidates
             .iter()
+            .take_while(|_| !stop.check())
             .filter(|cand| png_head_needs_crc_join(source, cand, opts))
             .map(|cand| (cand.offset, cand.kind))
             .collect()
@@ -476,7 +486,7 @@ fn probe_fragment_heads<'a>(
                             cand.offset
                         ));
                     }
-                    if e.to_string().contains("--max-memory") {
+                    if super::budget::is_fatal(&e) {
                         return Err(e);
                     }
                     continue;
@@ -539,6 +549,11 @@ fn declared_lengths(
         .collect()
 }
 
+/// D-215: whether a head's end must come from the footer scan.
+fn needs_footer(cand: &Candidate, declared: &HashMap<(u64, FileType), u64>) -> bool {
+    join_profile(cand.kind).footer && !declared.contains_key(&(cand.offset, cand.kind))
+}
+
 /// D-152: the types of the heads whose end is found by a footer, each once. A
 /// head that declares the length of its file needs none.
 fn footer_kinds(
@@ -547,9 +562,7 @@ fn footer_kinds(
 ) -> Vec<FileType> {
     let mut kinds: Vec<FileType> = heads
         .iter()
-        .filter(|(cand, _)| {
-            join_profile(cand.kind).footer && !declared.contains_key(&(cand.offset, cand.kind))
-        })
+        .filter(|(cand, _)| needs_footer(cand, declared))
         .map(|(cand, _)| cand.kind)
         .collect();
     kinds.sort_unstable_by_key(|&kind| kind as u8);
@@ -563,7 +576,7 @@ fn scan_fragment_footers(
     heads: &[(&Candidate, &FsInfo)],
     kinds: &[FileType],
     opts: &ScanOptions,
-    budget: &MemoryBudget,
+    (budget, stop): (&MemoryBudget, &Stop),
     warnings: &mut Vec<Warning>,
 ) -> (HashMap<FileType, Vec<u64>>, bool) {
     let mut found: HashMap<FileType, Vec<u64>> =
@@ -589,12 +602,14 @@ fn scan_fragment_footers(
         .max()
         .unwrap_or(0);
     if !kinds.is_empty() {
-        match find_footers(source, extents, kinds, opts, budget, scan_end) {
+        match find_footers(source, extents, kinds, opts, budget, scan_end, Some(stop)) {
             Ok(footers) => found = footers,
             Err(e) => {
                 warnings.push(Warning::new(
                     "FRAGMENT_FOOTER_SCAN_FAILED",
-                    format!("fragment footer scan failed: {e}"),
+                    format!(
+                        "fragment footer scan failed: {e}; heads that need a footer were not joined"
+                    ),
                 ));
                 footer_failed = true;
             }
@@ -726,7 +741,7 @@ fn run_join_attempt(
                     cand.offset
                 ));
             }
-            if e.to_string().contains("--max-memory") {
+            if super::budget::is_fatal(&e) {
                 return Err(e);
             }
             return Ok(());
@@ -860,12 +875,7 @@ fn attempt_head_joins(
         }
     }
     if oracle_joins > 0 {
-        return Ok(finish_oracle_join(
-            attempt.oracle_results,
-            attempt.first_success,
-            attempt.alternatives,
-            attempt.checks,
-        ));
+        return Ok(finish_oracle_join(attempt));
     }
     if let Some(rule) = profile.ambiguity {
         return Ok(finish_ambiguous_join(rule, attempt));
@@ -882,36 +892,45 @@ fn attempt_head_joins(
 /// Choose the single H-30 report row for one PNG head. A unique deep-validated
 /// `(cut, gap)` result remains `verified`; two or more are downgraded to
 /// `suspect` and keep equally ranked alternatives without guessing a winner.
-fn finish_oracle_join(
-    results: Vec<(FragmentJoin, JoinAlternative)>,
-    first_success: Option<CarvedData>,
-    alternatives: u64,
-    checks: u64,
-) -> Option<CarvedData> {
-    let mut results = results;
-    if results.is_empty() {
-        return None;
-    }
-    let unique = results.len() == 1;
-    let alternative_rows: Vec<JoinAlternative> =
-        results.iter().map(|(_, row)| row.clone()).collect();
-    // Ordered candidate generation is deterministic; do not guess a winner
-    // among equally deep-validated geometries.
-    results.sort_by_key(|(join, row)| {
-        (
-            join.cut,
-            join.gap_clusters,
-            join.tail_start,
-            row.sha256.clone(),
-        )
-    });
-    let (join, _) = results.remove(0);
+///
+/// D-176 (M3): the evidence is that of the stitch whose bytes are emitted
+/// (`first_join`), and a successful stitch is kept even when no oracle
+/// stitch verified.  Emitted bytes that no oracle stitch produced make the
+/// result ambiguous.
+fn finish_oracle_join(attempt: JoinAttemptState) -> Option<CarvedData> {
+    let JoinAttemptState {
+        oracle_results: results,
+        first_success,
+        first_join,
+        alternatives,
+        checks,
+        ..
+    } = attempt;
     let mut data = first_success?;
+    data.alternatives = Some(alternatives);
+    if results.is_empty() {
+        return Some(data);
+    }
     // H-30 never changes a result that was not deeply decoded. In particular,
     // a structure-mode legacy join must keep its old `verified` contract.
     if data.validation != Validation::Decoded || data.validity != Validity::Verified {
         return Some(data);
     }
+    let join = first_join?;
+    let mut rows: Vec<JoinAlternative> = results.into_iter().map(|(_, row)| row).collect();
+    if !rows.iter().any(|row| row.sha256 == data.sha256) {
+        rows.insert(
+            0,
+            JoinAlternative {
+                cut: join.cut,
+                tail_start: join.tail_start,
+                gap_clusters: join.gap_clusters,
+                sha256: data.sha256.clone(),
+                validity: data.validity,
+            },
+        );
+    }
+    let unique = rows.len() == 1;
     data.join = Some(JoinEvidence {
         method: "png_chunk_crc".to_string(),
         cut: join.cut,
@@ -920,8 +939,18 @@ fn finish_oracle_join(
         unique,
     });
     if !unique {
-        let count = alternative_rows.len();
-        data.join_alternatives = Some(alternative_rows);
+        let count = rows.len();
+        // Ordered candidate generation is deterministic; list the rows in a
+        // stable order without guessing a winner among them.
+        rows.sort_by(|a, b| {
+            (a.cut, a.gap_clusters, a.tail_start, &a.sha256).cmp(&(
+                b.cut,
+                b.gap_clusters,
+                b.tail_start,
+                &b.sha256,
+            ))
+        });
+        data.join_alternatives = Some(rows);
         data.validity = Validity::Suspect;
         data.validation = Validation::Structure;
         data.validation_checks.push(ValidationCheck::new(
@@ -931,7 +960,6 @@ fn finish_oracle_join(
         ));
     }
     data.checks = Some(checks);
-    data.alternatives = Some(alternatives);
     Some(data)
 }
 
@@ -1024,14 +1052,21 @@ fn append_fragment_warnings(state: &FragmentScanState, warnings: &mut Vec<Warnin
     }
 }
 
-fn finalize_fragment_files(mut kept: Vec<CarvedData>, state: FragmentScanState) -> FragmentResult {
-    kept.retain(|f| {
-        let replaced = state
-            .successful_keys
-            .contains(&(f.candidate.offset, f.candidate.kind));
-        !replaced
-    });
-    kept.extend(state.successes);
+fn finalize_fragment_files(
+    mut kept: Vec<CarvedData>,
+    mut state: FragmentScanState,
+    verified_only: bool,
+) -> FragmentResult {
+    let mut successes = std::mem::take(&mut state.successes);
+    if verified_only {
+        super::filter::drop_unverified_replacements(&kept, &mut successes, |a, b| a == b);
+    }
+    let replaced: HashSet<(u64, FileType)> = successes
+        .iter()
+        .map(|f| (f.candidate.offset, f.candidate.kind))
+        .collect();
+    kept.retain(|f| !replaced.contains(&(f.candidate.offset, f.candidate.kind)));
+    kept.extend(successes);
     kept.sort_by_key(|f| (f.candidate.offset, f.candidate.kind as u8));
     FragmentResult {
         files: kept,
@@ -1099,15 +1134,27 @@ pub(super) fn recover_fragments(
     } else {
         footer_kinds(&heads, &declared)
     };
-    let (found, footer_failed) =
-        scan_fragment_footers(source, extents, &heads, &kinds, opts, budget, warnings);
+    let (found, footer_failed) = scan_fragment_footers(
+        source,
+        extents,
+        &heads,
+        &kinds,
+        opts,
+        (budget, stop),
+        warnings,
+    );
 
     // Pass two: bounded join attempts for heads that actually failed deep
     // validation. The work-unit budget stays authoritative across both passes.
-    if !footer_failed && !state.time_limit {
+    if !state.time_limit {
         for (cand, fs) in heads {
             if stop.check() {
                 break;
+            }
+            // D-215 (Low 15): a failed footer scan skips only the heads that
+            // need a footer; a head that declares its length is still joined.
+            if footer_failed && needs_footer(cand, &declared) {
+                continue;
             }
             if state.work_exhausted(state.work_budget(opts)) {
                 break;
@@ -1163,5 +1210,5 @@ pub(super) fn recover_fragments(
         )?;
     }
     append_fragment_warnings(&state, warnings);
-    Ok(finalize_fragment_files(kept, state))
+    Ok(finalize_fragment_files(kept, state, opts.verified_only))
 }

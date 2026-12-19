@@ -47,7 +47,8 @@ fn head_quality_ok(analysis: &Analysis, bytes_len: usize, opts: &ScanOptions) ->
 }
 
 /// H-30: a PNG head split inside a chunk fails deep validation but still has a
-/// strong candidate oracle. Probe only the bytes already read for the head; a
+/// strong candidate oracle. Read up to `PNG_ORACLE_HEAD_CAP` bytes of the head
+/// again (D-204: this is a fresh read, not bytes already in memory); a
 /// matching gap marks this head as requiring a join attempt instead of being
 /// discarded as an ordinary truncated carve.
 pub(super) fn png_head_needs_crc_join(
@@ -62,6 +63,11 @@ pub(super) fn png_head_needs_crc_join(
         return false;
     }
     let available = cand.extent_end.saturating_sub(cand.offset);
+    // D-217 (Low 13): a head in fewer than 16 bytes of its extent cannot hold
+    // a PNG signature and IHDR; do not read past the extent to look.
+    if available < 16 {
+        return false;
+    }
     let span = available.min(opts.max_size).clamp(16, PNG_ORACLE_HEAD_CAP);
     let Ok(len) = usize::try_from(span) else {
         return false;

@@ -395,6 +395,25 @@ struct PendingOutput {
     record: CarvedFile,
     output_len: u64,
     file: Option<File>,
+    /// D-201: removes the temporary file if this output is dropped unpublished.
+    tmp_guard: TmpGuard,
+}
+
+/// D-201: a staged output that is dropped unpublished (a panic in the write
+/// stage, an early return) removes its temporary file. The handled paths still
+/// call [`discard_output_tmp`] first so a cleanup failure is reported; this is
+/// the backstop, and a second removal finds nothing.
+struct TmpGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        if self.armed && !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// H-38/Q22: close and, for the durable modes, flush every staged temporary
@@ -495,8 +514,10 @@ fn flush_output_batch(
     let mut published: Vec<PendingOutput> = Vec::with_capacity(pending.len());
     let mut items = std::mem::take(pending).into_iter();
     while let Some(item) = items.next() {
+        let mut item = item;
         match publish_file(&item.paths.tmp, &item.paths.path) {
             Ok(()) => {
+                item.tmp_guard.armed = false;
                 if sync == SyncMode::Batch {
                     if let Some(parent) = item.paths.path.parent() {
                         dirs.insert(parent.to_path_buf());
@@ -539,14 +560,18 @@ fn flush_output_batch(
 }
 
 /// H-38: create the output parent once per run; later files reuse the cache.
-fn ensure_output_parent(paths: &OutputPaths, created_dirs: &mut HashSet<PathBuf>) -> Result<()> {
+fn ensure_output_parent(
+    out_dir: &Path,
+    paths: &OutputPaths,
+    created_dirs: &mut HashSet<PathBuf>,
+) -> Result<()> {
     let Some(parent) = paths.path.parent() else {
         return Ok(());
     };
     if created_dirs.contains(parent) {
         return Ok(());
     }
-    crate::util::create_output_dir_all(parent)
+    crate::util::create_dir_beneath(out_dir, parent)
         .with_context(|| format!("cannot create output directory '{}'", parent.display()))?;
     created_dirs.insert(parent.to_path_buf());
     Ok(())
@@ -564,8 +589,8 @@ fn stage_output(
     warnings: &mut Vec<Warning>,
     stats: &mut ScanStats,
 ) -> Result<Option<PendingOutput>> {
-    let WriteCtx(source, _out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
-    ensure_output_parent(&paths, created_dirs)?;
+    let WriteCtx(source, out_dir, _files, volumes, mode, opts, _budget, _stop, _pool) = ctx;
+    ensure_output_parent(out_dir, &paths, created_dirs)?;
     let (tmp, file) = create_private_temp(&paths.path)?;
     let mut paths = paths;
     paths.tmp = tmp;
@@ -585,11 +610,16 @@ fn stage_output(
         return Ok(None);
     }
     let record = build_carved_file(paths.seq, data, paths.rel_path.clone(), volumes, mode, opts);
+    let paths_tmp = paths.tmp.clone();
     Ok(Some(PendingOutput {
         paths,
         record,
         output_len: data.output_len,
         file: Some(file),
+        tmp_guard: TmpGuard {
+            path: paths_tmp,
+            armed: true,
+        },
     }))
 }
 
@@ -848,7 +878,7 @@ pub fn write_manifest_with_sync(
 /// being followed.
 ///
 /// Any group or world write bit counts (D-107 clause 5). A directory the run
-/// creates itself is made `0o755` whatever the umask (D-121), so under the
+/// creates itself is made `0o700` whatever the umask (D-121, D-196), so under the
 /// user-private-group `umask 002` of Debian, Ubuntu, Kali and Fedora a default
 /// run does not trip this on its own directory; only a directory the caller
 /// chose that is writable by others does.
@@ -902,4 +932,30 @@ pub(super) fn prepare_output_dir(out_dir: &Path, force: bool) -> Result<()> {
             .with_context(|| format!("cannot create '{}'", out_dir.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::TmpGuard;
+
+    /// D-201: an armed guard removes its temporary file when dropped; a
+    /// published output disarms it and keeps the file.
+    #[test]
+    fn d201_unpublished_temporary_is_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".carve.tmp");
+        std::fs::write(&tmp, b"x").unwrap();
+        drop(TmpGuard {
+            path: tmp.clone(),
+            armed: true,
+        });
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, b"x").unwrap();
+        drop(TmpGuard {
+            path: tmp.clone(),
+            armed: false,
+        });
+        assert!(tmp.exists());
+    }
 }

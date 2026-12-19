@@ -139,10 +139,21 @@ impl Cache {
                 }
             }
         }
-        if self.data.insert(index, data).is_none() {
-            self.bytes = self.bytes.saturating_add(len);
+        match self.data.insert(index, data) {
+            None => {
+                self.bytes = self.bytes.saturating_add(len);
+                self.order.push_back(index);
+            }
+            // D-190 (B7): a racing duplicate load replaces the live chunk; it
+            // keeps its place in `order` instead of adding a second entry that
+            // would later evict it early.
+            Some(previous) => {
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(previous.len())
+                    .saturating_add(len);
+            }
         }
-        self.order.push_back(index);
     }
 
     /// H-49/Q21: apply a cache size derived from `--max-memory`. Evict
@@ -824,6 +835,50 @@ impl Geometry {
     }
 }
 
+/// D-182 (M9): the Adler-32 that `bytes[at..at + 4]` stores for
+/// `bytes[..at]`.  A stored zero is no checksum (Adler-32 is never zero), so
+/// writers that leave the field empty still open; a mismatch is refused,
+/// because a damaged descriptor or table header points every later read at
+/// the wrong bytes.
+fn check_adler(bytes: &[u8], at: usize, what: impl Fn() -> String) -> Result<()> {
+    let stored = le_u32(bytes, at, "EWF checksum")?;
+    let covered = bytes.get(..at).context("EWF checksum range")?;
+    let actual = adler32(covered);
+    if stored != 0 && stored != actual {
+        bail!(
+            "{}: Adler-32 is {actual:#010x}, the stored value is {stored:#010x}",
+            what()
+        );
+    }
+    Ok(())
+}
+
+/// D-182 (M9): the table's entry array is followed by its own Adler-32 when
+/// the section has room for it.  Permuted entries keep valid chunk
+/// checksums, so only this one shows that the chunk order is wrong.
+fn check_entries_adler(
+    file: &RawFile,
+    entries: &[u8],
+    entries_offset: u64,
+    data_offset: u64,
+    section_size: u64,
+) -> Result<()> {
+    let footer = entries_offset.saturating_add(entries.len() as u64);
+    let section_end = data_offset.saturating_sub(76).saturating_add(section_size);
+    if footer.saturating_add(4) > section_end || footer.saturating_add(4) > file.len() {
+        return Ok(());
+    }
+    let stored = read_vec_at(file, footer, 4)?;
+    let stored = le_u32(&stored, 0, "EWF table entries checksum")?;
+    let actual = adler32(entries);
+    if stored != 0 && stored != actual {
+        bail!(
+            "EWF table entries at byte {entries_offset}: Adler-32 is {actual:#010x}, the stored value is {stored:#010x}"
+        );
+    }
+    Ok(())
+}
+
 fn parse_sections(file: &RawFile, segment: usize, limits: &ContainerLimits) -> Result<SegmentInfo> {
     let file_len = file.len();
     let mut pos = 13u64;
@@ -844,6 +899,9 @@ fn parse_sections(file: &RawFile, segment: usize, limits: &ContainerLimits) -> R
         }
         boundaries.push(pos);
         let descriptor = read_vec_at(file, pos, 76)?;
+        check_adler(&descriptor, 72, || {
+            format!("EWF section descriptor at byte {pos}")
+        })?;
         let name = descriptor
             .get(..16)
             .with_context(|| format!("short EWF section descriptor at byte {pos}"))?;
@@ -858,6 +916,9 @@ fn parse_sections(file: &RawFile, segment: usize, limits: &ContainerLimits) -> R
 
         if kind == "table" {
             let header = read_vec_at(file, data_offset, 24)?;
+            check_adler(&header, 20, || {
+                format!("EWF table header at byte {data_offset}")
+            })?;
             let count = le_u32(&header, 0, "EWF table entry count")? as usize;
             let base = le_u64(&header, 8, "EWF table base offset")?;
             if count != 0 {
@@ -877,6 +938,7 @@ fn parse_sections(file: &RawFile, segment: usize, limits: &ContainerLimits) -> R
                     .try_reserve_exact(count)
                     .map_err(|_| anyhow!("cannot reserve E01 chunk table"))?;
                 let entries = read_vec_at(file, entries_offset, entries_len)?;
+                check_entries_adler(file, &entries, entries_offset, data_offset, size)?;
                 for i in 0..count {
                     if i % 4096 == 0 && open_stopped(limits) {
                         return Err(OpenStopped.into());
@@ -1381,6 +1443,25 @@ mod tests {
 
     fn chunk(len: usize) -> Arc<Vec<u8>> {
         Arc::new(vec![0u8; len])
+    }
+
+    /// D-190 (B7): a duplicate insert of a cached chunk (two readers that
+    /// loaded it at once) keeps one order entry, so it cannot later evict the
+    /// live chunk early.
+    #[test]
+    fn d190_duplicate_insert_keeps_one_order_entry() {
+        let mut cache = Cache::new(4 * 1024, 2);
+        cache.insert(0, chunk(1024));
+        cache.insert(0, chunk(1024));
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(cache.bytes, 1024);
+        cache.insert(1, chunk(1024));
+        assert_eq!(cache.order.len(), 2);
+        assert!(cache.data.contains_key(&0) && cache.data.contains_key(&1));
+        cache.insert(2, chunk(1024));
+        assert!(!cache.data.contains_key(&0), "the oldest chunk goes first");
+        assert!(cache.data.contains_key(&1) && cache.data.contains_key(&2));
+        assert_eq!(cache.bytes, 2048);
     }
 
     #[test]

@@ -769,7 +769,7 @@ fn group_writable_output_directory_warns() {
     drop(out);
 }
 
-/// D-121: a directory lazare creates is `0755` at most whatever the umask, so
+/// D-121/D-196: a directory lazare creates is `0700` at most whatever the umask, so
 /// a default run under the user-private-group `umask 002` (Debian, Ubuntu,
 /// Kali, Fedora) neither leaves group-writable directories nor warns about its
 /// own. The umask is set by a shell around the child: it is process-global and
@@ -841,10 +841,10 @@ mod created_output_directory {
     fn umask_002_does_not_leave_group_writable_directories_or_a_warning() {
         let dir = tempfile::tempdir().unwrap();
         let (out, report) = scan_under_umask("002", dir.path());
-        assert_eq!(mode_of(&out), 0o755, "the output directory");
+        assert_eq!(mode_of(&out), 0o700, "the output directory");
         assert_eq!(
             mode_of(out.parent().unwrap()),
-            0o755,
+            0o700,
             "a parent created on the way"
         );
         assert!(
@@ -852,6 +852,67 @@ mod created_output_directory {
             "the run warned about a directory it created itself: {report}"
         );
         assert!(!collect_files(&out).is_empty(), "no output was written");
+        // D-196 (S4): carved files are owner-only too.
+        let mut carved = 0;
+        for entry in fs::read_dir(&out).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "jpg") {
+                assert_eq!(mode_of(&path), 0o600, "{path:?}");
+                carved += 1;
+            }
+        }
+        assert!(carved > 0, "no carved file checked");
+    }
+
+    /// D-205: the JSON and HTML report directories are created owner-only
+    /// too, like the output directory.
+    #[test]
+    fn report_directories_are_created_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let image = root.join("image.img");
+        fs::write(&image, jpeg_grid(2, 4096)).unwrap();
+        let out = root.join("out");
+        let json = root.join("json-dir").join("report.json");
+        let html = root.join("html-dir").join("report.html");
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg("umask 002 && exec \"$0\" \"$@\"")
+            .arg(env!("CARGO_BIN_EXE_lazare"))
+            .args([
+                "scan",
+                image.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--types",
+                "jpeg",
+                "--min-size",
+                "1",
+                "--quiet",
+                "--json-report",
+                json.to_str().unwrap(),
+                "--html-report",
+                html.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn sh");
+        assert!(matches!(status.code(), Some(0 | 3)), "{status:?}");
+        assert!(json.exists() && html.exists());
+        assert_eq!(
+            mode_of(json.parent().unwrap()),
+            0o700,
+            "JSON report directory"
+        );
+        assert_eq!(
+            mode_of(html.parent().unwrap()),
+            0o700,
+            "HTML report directory"
+        );
     }
 
     #[test]

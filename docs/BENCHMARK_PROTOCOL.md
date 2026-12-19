@@ -8,7 +8,7 @@
 > All figures currently published in `README.md`, `docs/REPORT.md`, and
 > `bench/results/final/` belong to version 0.0.1's **dev-set D1**, not to
 > lockbox results. The lockbox-v1 run uses new seeds 1001–1020 but the same
-> D1-style synthetic profile; D2–D7 remain OPEN.
+> D1-style synthetic profile; D2–D6 remain OPEN and D7 is partial.
 
 ## 1. Research questions
 

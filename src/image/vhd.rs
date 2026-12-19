@@ -295,7 +295,14 @@ impl ImageSource for VhdImage {
             return Ok(0);
         }
         match &self.layout {
-            Layout::Fixed => self.file.read_at(offset, buf),
+            // D-191 (B9): stop at the guest size so the footer is never
+            // returned as disk data.
+            Layout::Fixed => {
+                let room = usize::try_from(self.len - offset).unwrap_or(usize::MAX);
+                let take = buf.len().min(room);
+                self.file
+                    .read_at(offset, buf.get_mut(..take).unwrap_or_default())
+            }
             Layout::Dynamic {
                 bat,
                 block_size,

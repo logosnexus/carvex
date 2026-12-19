@@ -221,6 +221,32 @@ pub(super) fn load_text(
     Ok(loaded)
 }
 
+/// Options that switch a safety check off (D-199, S5).
+const SAFETY_SWITCHES: [&str; 3] = ["force", "allow_same_device", "allow_external_extents"];
+
+/// D-199 (S5): a config file may turn on an option that switches a safety
+/// check off, but not silently: each one it set is named with its key and
+/// line, so a file from someone else cannot quietly let a run write onto the
+/// source disk, into a non-empty directory or outside the VMDK's folder.
+pub(super) fn safety_overrides(origins: &BTreeMap<String, Origin>, path: &OsString) -> Vec<String> {
+    let path = std::path::Path::new(path);
+    SAFETY_SWITCHES
+        .iter()
+        .filter_map(|id| origins.get(*id).map(|origin| (id, origin)))
+        .map(|(id, origin)| {
+            let at = origin
+                .line
+                .map_or_else(String::new, |line| format!(", line {line}"));
+            format!(
+                "--{} is set by the config file '{}' (key `{}`{at}); it turns off a safety check",
+                id.replace('_', "-"),
+                path.display(),
+                origin.key
+            )
+        })
+        .collect()
+}
+
 /// An option the file may set: not `--help`, `--version` or `--config`.
 fn usable(arg: &Arg) -> bool {
     !arg.is_positional()
@@ -705,6 +731,23 @@ mod tests {
             "o",
         ]);
         assert_eq!(missing.err().map(|e| e.exit_code()), Some(2));
+    }
+
+    /// D-199 (S5): safety switches a config file turns on are named; the
+    /// same switch typed on the command line is not.
+    #[test]
+    fn d199_config_safety_switches_are_named() {
+        let f = file("[scan]\nforce = true\nallow-same-device = true\n");
+        let path = f.path().to_str().unwrap().to_string();
+        let cli = parse(&["--config", &path, "scan", "disk.img", "-o", "out"]).unwrap();
+        let notes = &cli.general.config_overrides;
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes
+            .iter()
+            .any(|n| n.starts_with("--force ") && n.contains("line 2")));
+        assert!(notes.iter().any(|n| n.starts_with("--allow-same-device ")));
+        let typed = parse(&["scan", "disk.img", "-o", "out", "--force"]).unwrap();
+        assert!(typed.general.config_overrides.is_empty());
     }
 
     #[test]

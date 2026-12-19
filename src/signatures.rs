@@ -1598,7 +1598,9 @@ impl PngRowIter {
                 let (x0, y0, dx, dy) = *pass;
                 let pw = pass_dim(self.width, x0, dx);
                 let ph = pass_dim(self.height, y0, dy);
-                self.rows_left = ph;
+                // D-184 (M11): a pass with no columns has no rows either; a
+                // decoder writes no filter bytes for it.
+                self.rows_left = if pw == 0 { 0 } else { ph };
                 self.row_bytes = (pw as usize).checked_mul(self.bpp as usize)?.div_ceil(8);
                 continue;
             }
@@ -1698,6 +1700,11 @@ fn expected_png_raw_size(
         for (x0, y0, dx, dy) in png_passes() {
             let pw = pass_dim(width, x0, dx);
             let ph = pass_dim(height, y0, dy);
+            // D-184 (M11): an empty pass contributes nothing, not a filter
+            // byte per row.
+            if pw == 0 || ph == 0 {
+                continue;
+            }
             let row_bytes = (pw as usize).checked_mul(bpp as usize)?.div_ceil(8);
             let row = 1usize.checked_add(row_bytes)?;
             total = total.checked_add((ph as usize).checked_mul(row)?)?;
@@ -1784,6 +1791,24 @@ pub fn print_signatures() {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// D-184 (M11): a 1x1 interlaced gray8 PNG has one non-empty pass, so
+    /// its raw size is one filter byte and one pixel, and its row walk has
+    /// one row.
+    #[test]
+    fn d184_empty_adam7_passes_are_skipped() {
+        assert_eq!(expected_png_raw_size(1, 1, 8, 0, 1), Some(2));
+        let mut rows = PngRowIter::new(1, 1, 8, 1);
+        assert_eq!(rows.next_row(), Some(1));
+        assert_eq!(rows.next_row(), None);
+        // 5x5: every pass has pixels, so nothing changes there.
+        let mut total = 0;
+        let mut rows = PngRowIter::new(5, 5, 8, 1);
+        while let Some(bytes) = rows.next_row() {
+            total += 1 + bytes;
+        }
+        assert_eq!(Some(total), expected_png_raw_size(5, 5, 8, 0, 1));
+    }
 
     #[test]
     fn registry_covers_every_type() {

@@ -181,7 +181,8 @@ pub fn save(
     candidate_limit_hit: bool,
 ) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
+        // D-205: owner-only, like every other directory a run creates.
+        crate::util::create_output_dir_all(parent)
             .with_context(|| format!("cannot create '{}'", parent.display()))?;
     }
     let mut entries = Vec::with_capacity(candidates.len());
@@ -220,7 +221,8 @@ pub fn save(
         let _ = std::fs::remove_file(&tmp);
         return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
     }
-    Ok(())
+    // D-205: flush the directory so the new session name survives a crash.
+    crate::util::sync_parent(path)
 }
 
 /// Why a saved discovery cannot serve the current one, if it cannot.
@@ -260,6 +262,19 @@ fn compatibility(saved: &Discovery, current: &Discovery, limit_hit: bool) -> Res
             !limit_hit,
             "it stopped at its candidate limit, so only the exact same types and limit reproduce a fresh scan"
         );
+    }
+    Ok(())
+}
+
+/// D-135/D-212: refuse a session holding more candidates of the requested
+/// types than this run's limit. A fresh scan would stop at that limit and keep
+/// a set a sorted list cannot reproduce, so the resume is refused, not cut.
+fn refuse_over_limit(requested: usize, max_candidates: u64) -> std::result::Result<(), String> {
+    if u64::try_from(requested).unwrap_or(u64::MAX) > max_candidates {
+        return Err(format!(
+            "it holds {requested} candidate(s) of the requested types, more than this run's candidate limit of {max_candidates}; \
+             a fresh scan would stop at that limit, so run without --resume or raise --max-candidates"
+        ));
     }
     Ok(())
 }
@@ -321,13 +336,25 @@ pub fn load_from_reader(
             "the image content no longer matches its fingerprint".into(),
         ));
     }
-    compatibility(&session.discovery, current, session.candidate_limit_hit)
+    let listed = u64::try_from(session.candidates.len()).unwrap_or(u64::MAX);
+    // D-211 (Low 1): a session that lists exactly its own limit may have
+    // stopped there, whatever its flag says, so it is held to the same rule.
+    let limit_hit = session.candidate_limit_hit || listed >= session.discovery.max_candidates;
+    compatibility(&session.discovery, current, limit_hit)
         .map_err(|reason| refuse(reason.to_string()))?;
-    if u64::try_from(session.candidates.len()).unwrap_or(u64::MAX)
-        > session.discovery.max_candidates
-    {
+    if listed > session.discovery.max_candidates {
         return Err(refuse("it lists more candidates than its own limit".into()));
     }
+    // D-212 (Low 9): check this run's limit before reading any candidate's
+    // bytes, so an oversized session is refused without a read per entry.
+    let requested = session
+        .candidates
+        .iter()
+        .filter(|(_, _, _, kind, _)| {
+            kind_from_name(kind).is_some_and(|k| current.types.contains(&kind_name(k)))
+        })
+        .count();
+    refuse_over_limit(requested, current.max_candidates).map_err(refuse)?;
     let mut candidates = Vec::with_capacity(session.candidates.len());
     for (offset, extent_end, extent_id, kind, prefix) in &session.candidates {
         let kind =
@@ -357,20 +384,6 @@ pub fn load_from_reader(
             extent_id: *extent_id,
             kind,
         });
-    }
-    // D-135 (review bug 4): a session that did not reach its own limit is
-    // accepted for any current limit, so the current limit must be checked
-    // here.  A fresh scan with a lower limit would stop early and warn
-    // `CANDIDATE_LIMIT`; which candidates it keeps depends on the per-chunk
-    // quotas, which a saved, sorted list cannot reproduce exactly, so the
-    // resume is refused instead of cut.
-    if u64::try_from(candidates.len()).unwrap_or(u64::MAX) > current.max_candidates {
-        return Err(refuse(format!(
-            "it holds {} candidate(s) of the requested types, more than this run's candidate limit of {}; \
-             a fresh scan would stop at that limit, so run without --resume or raise --max-candidates",
-            candidates.len(),
-            current.max_candidates
-        )));
     }
     if candidates.is_empty() && !session.candidates.is_empty() {
         bail!(
@@ -559,6 +572,41 @@ mod tests {
             ..discovery(&["jpeg", "png"])
         };
         assert!(load(&path, &image(), len(), &wider).is_err());
+    }
+
+    /// D-211 (Low 1): a session that lists exactly its own limit is treated
+    /// as having stopped there, even when its flag says it did not.
+    #[test]
+    fn d211_a_full_session_counts_as_limited_whatever_its_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full.json");
+        let full = Discovery {
+            max_candidates: 2,
+            ..discovery(&["jpeg", "png"])
+        };
+        save(&path, &image(), len(), &full, &candidates(), false).unwrap();
+        assert!(load(&path, &image(), len(), &full).is_ok());
+        let narrower = Discovery {
+            types: vec!["png".to_string()],
+            ..full
+        };
+        assert!(load(&path, &image(), len(), &narrower).is_err());
+    }
+
+    /// D-212 (Low 9): this run's limit is checked before any candidate's
+    /// bytes are read.
+    #[test]
+    fn d212_the_run_limit_is_checked_before_the_bytes_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = saved(dir.path());
+        let mut changed = image();
+        changed.0[SECOND] ^= 0xFF;
+        let low = Discovery {
+            max_candidates: 1,
+            ..discovery(&["jpeg", "png"])
+        };
+        let error = load(&path, &changed, len(), &low).unwrap_err().to_string();
+        assert!(error.contains("candidate limit of 1"), "{error}");
     }
 
     #[test]

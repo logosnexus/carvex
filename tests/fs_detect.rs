@@ -169,3 +169,114 @@ fn detect_all_on_a_superfloppy_has_no_gaps() {
         assert_eq!(picked[0].partition_index, None);
     }
 }
+
+/// D-172 (H1): a boot sector that declares more sectors than its partition
+/// holds is clamped to the partition, so its "free" clusters cannot reach the
+/// next partition's allocated data.
+#[test]
+fn d172_volume_is_bounded_by_its_partition() {
+    let mut p1 = fat32_volume_sectors(2048);
+    // Inflate P1's BPB to cover P2 (total 6144 sectors, FAT 128 sectors).
+    p1[0x20..0x24].copy_from_slice(&6144u32.to_le_bytes());
+    p1[0x24..0x28].copy_from_slice(&128u32.to_le_bytes());
+    let p2 = fat32_volume_sectors(2048);
+    let image = mbr_image(&[(2048, 0x0C, &p1), (4096, 0x0C, &p2)]);
+    let src = MemSource::new(image);
+    let set = fs::detect_all(&src, src.len()).unwrap();
+    let v1 = set
+        .volumes
+        .iter()
+        .find(|v| v.partition_index == Some(1))
+        .unwrap();
+    assert_eq!(v1.offset, 2048 * 512);
+    assert!(v1.length <= 2048 * 512, "volume length {}", v1.length);
+    for e in &v1.free_extents {
+        assert!(e.end() <= 4096 * 512, "free extent {e:?} reaches P2");
+    }
+    assert!(v1
+        .details
+        .get("warning")
+        .is_some_and(|w| w.contains("clamped")));
+}
+
+/// D-172: when malformed partition metadata makes two volumes overlap, the
+/// scan plan never treats bytes one volume allocates as free.
+#[test]
+fn d172_overlapping_volumes_never_scan_allocated_bytes() {
+    let image = mbr_image(&[(2048, 0x0C, &fat32_volume_sectors(2048))]);
+    let src = MemSource::new(image);
+    let free = fs::detect(&src, src.len(), None, None).unwrap();
+    let mut allocated = free.clone();
+    allocated.free_extents.clear();
+    allocated.free_clusters = 0;
+    let (_, planned) = lazare::scan::plan_extents(
+        lazare::scan::ScanMode::Unallocated,
+        &[free.clone(), allocated],
+        &[],
+        src.len(),
+    )
+    .unwrap();
+    assert!(planned.is_empty(), "planned {planned:?}");
+    let (_, alone) =
+        lazare::scan::plan_extents(lazare::scan::ScanMode::Unallocated, &[free], &[], src.len())
+            .unwrap();
+    assert!(!alone.is_empty());
+}
+
+/// D-174 (M1): a zeroed FAT32 table is no FAT, so the volume is reported as
+/// unreadable instead of "every cluster free".
+#[test]
+fn d174_zeroed_fat32_table_is_refused() {
+    let mut volume = fat32_volume_sectors(2048);
+    let fat_len = (2048usize * 4 + 1024).div_ceil(512) * 512;
+    volume[512..512 + fat_len].fill(0);
+    let image = mbr_image(&[(2048, 0x0C, &volume)]);
+    let src = MemSource::new(image);
+    let set = fs::detect_all(&src, src.len()).unwrap();
+    assert!(set.volumes.is_empty(), "{:?}", set.volumes);
+    assert!(set
+        .errors
+        .iter()
+        .any(|e| e.reason.contains("not a valid table")));
+}
+
+/// D-174: a damaged first FAT falls back to the second copy.
+#[test]
+fn d174_second_fat_copy_is_used_when_the_first_is_damaged() {
+    let mut volume = fat32_volume_sectors(4096);
+    let fat_sectors = (4096u32 * 4 + 1024).div_ceil(512);
+    // Two FATs: copy the first FAT behind it, then zero the first.
+    volume[0x10] = 2;
+    let fat_len = fat_sectors as usize * 512;
+    let first: Vec<u8> = volume[512..512 + fat_len].to_vec();
+    volume[512 + fat_len..512 + 2 * fat_len].copy_from_slice(&first);
+    volume[512..512 + fat_len].fill(0);
+    let src = MemSource::new(volume);
+    let info = fs::detect(&src, src.len(), None, None).unwrap();
+    assert!(info
+        .details
+        .get("fat_copy")
+        .is_some_and(|n| n.contains("copy 2")));
+    assert!(info.free_clusters < info.total_clusters);
+}
+
+/// D-197 (S2): a partition table that repeats one start offset is probed
+/// once; the repeat is reported, not parsed (and its FAT not kept) again.
+#[test]
+fn d197_repeated_partition_start_is_probed_once() {
+    let volume = fat32_volume_sectors(2048);
+    let image = mbr_image(&[
+        (2048, 0x0C, &volume),
+        (2048, 0x0C, &volume),
+        (2048, 0x0C, &volume),
+    ]);
+    let src = MemSource::new(image);
+    let set = fs::detect_all(&src, src.len()).unwrap();
+    assert_eq!(set.volumes.len(), 1, "{:?}", set.volumes);
+    let repeats: Vec<_> = set
+        .errors
+        .iter()
+        .filter(|e| e.reason.contains("same offset as partition 1"))
+        .collect();
+    assert_eq!(repeats.len(), 2, "{:?}", set.errors);
+}
