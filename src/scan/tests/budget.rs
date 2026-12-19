@@ -323,3 +323,13 @@ fn d186_allocation_failure_is_fatal_by_type() {
     assert!(is_fatal(&overflow.context("y")));
     assert!(!is_fatal(&anyhow::anyhow!("PNG chunk CRC mismatch")));
 }
+
+/// D-188 (B5): unfinished image reassembly and a failed footer scan make the
+/// run incomplete (exit 3); a failed temp-file cleanup does not.
+#[test]
+fn d188_exit_three_set() {
+    for code in ["IMAGE_REASSEMBLY_LIMIT", "FRAGMENT_FOOTER_SCAN_FAILED"] {
+        assert!(Warning::new(code, "x").incomplete(), "{code}");
+    }
+    assert!(!Warning::new("OUTPUT_CLEANUP_FAILED", "x").incomplete());
+}

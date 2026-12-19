@@ -2000,7 +2000,7 @@ decision, and the consequences.
   `write_manifest_with_sync` take the same policy, closing the A7 split.
   `write_manifest` remains as an `each` wrapper for API compatibility. (3)
   Cleanup failures are no longer discarded: `discard_output_tmp` emits
-  `OUTPUT_CLEANUP_FAILED` (visible in the report and the exit-3 set) while a
+  `OUTPUT_CLEANUP_FAILED` (visible in the report; D-188: not in the exit-3 set) while a
   normal `NotFound` stays silent. (4) Candidate discovery is one pass:
   `count_scan_task` reads each chunk once, counts every plausible header and
   keeps the first `SCAN_HITS_PER_TASK = 4096` candidates for that task. Quotas
