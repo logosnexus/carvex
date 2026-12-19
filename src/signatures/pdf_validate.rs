@@ -145,31 +145,38 @@ fn collect_xref_sections(
     limits: ValidationLimits,
     out: &mut Collector,
     startxref: u64,
-) -> Vec<Section> {
+    work: Option<&WorkMeter>,
+) -> Result<Vec<Section>, WorkExhausted> {
     let mut sections: Vec<Section> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
     let mut target = startxref;
+    // D-220 (Low 19): one entry budget for the whole /Prev chain and its
+    // /XRefStm sections, not a fresh one per section.
+    let mut room = max_entries(limits);
     for depth in 0..=MAX_PREV_DEPTH {
         if !seen.insert(target) {
             out.fail("prev_chain", format!("/Prev cycle at byte {target}"));
             break;
         }
-        match parse_section(selected, target, limits) {
+        match parse_section(selected, target, limits, work, room) {
             Ok(section) => {
+                room = room.saturating_sub(section.entries.len());
                 out.pass(
                     "startxref_target",
                     format!("startxref target validated at byte {target}"),
                 );
                 if let Some(stream_target) = section.xref_stm {
-                    match parse_section(selected, stream_target, limits) {
+                    match parse_section(selected, stream_target, limits, work, room) {
                         Ok(stream) if stream.kind == StreamKind::Xref => {
+                            room = room.saturating_sub(stream.entries.len());
                             sections.push(stream);
                         }
                         Ok(_) => out.fail(
                             "xref_stream",
                             format!("/XRefStm at byte {stream_target} is not an xref stream"),
                         ),
-                        Err(issue) => out.issue(issue),
+                        Err(ValidatorAbort::Issue(issue)) => out.issue(issue),
+                        Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
                     }
                 }
                 let prev = section.prev;
@@ -186,13 +193,14 @@ fn collect_xref_sections(
                     None => break,
                 }
             }
-            Err(issue) => {
+            Err(ValidatorAbort::Issue(issue)) => {
                 out.issue(issue);
                 break;
             }
+            Err(ValidatorAbort::Work(_)) => return Err(WorkExhausted),
         }
     }
-    sections
+    Ok(sections)
 }
 
 /// H-44: validation with the candidate's work budget. `Err` means the budget,
@@ -242,7 +250,7 @@ fn validate_inner(
         return Ok(out.finish());
     };
 
-    let sections = collect_xref_sections(selected, limits, &mut out, startxref);
+    let sections = collect_xref_sections(selected, limits, &mut out, startxref, work)?;
 
     let Some(newest) = sections.first() else {
         return Ok(out.finish());
@@ -574,7 +582,13 @@ fn check_root(
     Ok(())
 }
 
-fn parse_section(data: &[u8], offset: u64, limits: ValidationLimits) -> Result<Section, Issue> {
+fn parse_section(
+    data: &[u8],
+    offset: u64,
+    limits: ValidationLimits,
+    work: Option<&WorkMeter>,
+    room: usize,
+) -> Result<Section, ValidatorAbort> {
     let start = usize::try_from(offset).map_err(|_| {
         Issue::fail(
             "startxref_target",
@@ -583,23 +597,25 @@ fn parse_section(data: &[u8], offset: u64, limits: ValidationLimits) -> Result<S
     })?;
     let pos = skip_ws(data, start);
     if starts_token(data, pos, b"xref") {
-        parse_classic(data, pos, limits)
+        parse_classic(data, pos, work, room)
     } else {
         let (number, _generation, body) = object_header(data, pos)?;
         if number == 0 {
-            return Err(Issue::fail(
-                "startxref_target",
-                "startxref points at object 0",
-            ));
+            return Err(Issue::fail("startxref_target", "startxref points at object 0").into());
         }
-        parse_xref_stream(data, body, limits)
+        Ok(parse_xref_stream(data, body, limits, room)?)
     }
 }
 
-fn parse_classic(data: &[u8], start: usize, limits: ValidationLimits) -> Result<Section, Issue> {
+fn parse_classic(
+    data: &[u8],
+    start: usize,
+    work: Option<&WorkMeter>,
+    room: usize,
+) -> Result<Section, ValidatorAbort> {
     let mut pos = start + b"xref".len();
     let mut entries = Vec::new();
-    let mut max_entries = max_entries(limits);
+    let mut max_entries = room;
     loop {
         pos = skip_ws(data, pos);
         if starts_token(data, pos, b"trailer") {
@@ -621,7 +637,8 @@ fn parse_classic(data: &[u8], start: usize, limits: ValidationLimits) -> Result<
             return Err(Issue::unsupported(
                 "xref_entries",
                 format!("xref subsection has {count} entries, budget allows {max_entries}"),
-            ));
+            )
+            .into());
         }
         max_entries = max_entries.saturating_sub(count);
         pos = next;
@@ -656,7 +673,7 @@ fn parse_classic(data: &[u8], start: usize, limits: ValidationLimits) -> Result<
                         format!("xref entry {object_number} has generation {generation}"),
                     )
                 })?;
-                object_body(
+                let body = object_body(
                     data,
                     usize::try_from(offset).map_err(|_| {
                         Issue::fail(
@@ -674,12 +691,16 @@ fn parse_classic(data: &[u8], start: usize, limits: ValidationLimits) -> Result<
                     ),
                     other => other,
                 })?;
+                // D-219 (Low 18): the search for each object's end is work;
+                // charge it so a huge classic table meets the work budget.
+                charge(work, 16u64.saturating_add(body.len() as u64))?;
                 entries.push((object_number, ObjEntry::Uncompressed { offset, generation }));
             } else if kind != b'f' {
                 return Err(Issue::fail(
                     "xref_entries",
                     format!("xref entry {object_number} has invalid type byte"),
-                ));
+                )
+                .into());
             }
         }
     }
@@ -689,7 +710,7 @@ fn parse_classic(data: &[u8], start: usize, limits: ValidationLimits) -> Result<
     let dict_end = find_token(data, trailer, data.len(), b"startxref")
         .unwrap_or_else(|| data.len().min(trailer.saturating_add(MAX_OBJECT_SCAN)));
     let dict = trailer + b"trailer".len()..dict_end;
-    common_fields(data, dict, entries, StreamKind::Classic)
+    Ok(common_fields(data, dict, entries, StreamKind::Classic)?)
 }
 
 struct XrefStreamHeader {
@@ -779,11 +800,11 @@ fn decode_xref_entries(
     payload: &[u8],
     index: &[u64],
     widths: (u64, u64, u64),
-    limits: ValidationLimits,
+    room: usize,
 ) -> Result<Vec<(u64, ObjEntry)>, Issue> {
     let (w1, w2, w3) = widths;
     let mut entries = Vec::new();
-    let mut budget = max_entries(limits);
+    let mut budget = room;
     let mut cursor = 0usize;
     for pair in index.chunks(2) {
         let first = *pair.first().ok_or_else(|| {
@@ -891,7 +912,12 @@ fn decode_xref_entries(
     Ok(entries)
 }
 
-fn parse_xref_stream(data: &[u8], body: usize, limits: ValidationLimits) -> Result<Section, Issue> {
+fn parse_xref_stream(
+    data: &[u8],
+    body: usize,
+    limits: ValidationLimits,
+    room: usize,
+) -> Result<Section, Issue> {
     let header = xref_stream_header(data, body)?;
     let filter = stream_filter(data, header.dict.clone())?;
     let payload = inflate_bounded(
@@ -904,7 +930,7 @@ fn parse_xref_stream(data: &[u8], body: usize, limits: ValidationLimits) -> Resu
     let size = direct_int(data, header.dict.clone(), b"/Size")
         .ok_or_else(|| Issue::fail("xref_size", "xref stream has no direct /Size"))?;
     let index = xref_index(data, &header.dict, size)?;
-    let entries = decode_xref_entries(data, &payload, &index, widths, limits)?;
+    let entries = decode_xref_entries(data, &payload, &index, widths, room)?;
     common_fields(data, header.dict, entries, StreamKind::Xref)
 }
 
@@ -1612,6 +1638,39 @@ fn array_refs(data: &[u8], dict: std::ops::Range<usize>, key: &[u8]) -> Option<V
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// D-219 (Low 18): each in-use entry of a classic xref table is charged
+    /// to the work meter, so a table of many entries meets the work budget.
+    #[test]
+    fn d219_classic_xref_entries_are_metered() {
+        let mut data = b"%PDF-1.4\n1 0 obj << >> endobj\n2 0 obj << >> endobj\n".to_vec();
+        let xref = data.len();
+        data.extend_from_slice(
+            b"xref\n1 2\n0000000009 00000 n \n0000000030 00000 n \ntrailer << /Size 3 >>\nstartxref\n",
+        );
+        let ample = WorkMeter::new(1 << 20);
+        assert!(parse_classic(&data, xref, Some(&ample), 1000).is_ok());
+        let tight = WorkMeter::new(8);
+        assert!(matches!(
+            parse_classic(&data, xref, Some(&tight), 1000),
+            Err(ValidatorAbort::Work(_))
+        ));
+    }
+
+    /// D-220 (Low 19): the entry room left to a section bounds its table.
+    #[test]
+    fn d220_a_section_gets_only_the_room_left() {
+        let mut data = b"%PDF-1.4\n1 0 obj << >> endobj\n2 0 obj << >> endobj\n".to_vec();
+        let xref = data.len();
+        data.extend_from_slice(
+            b"xref\n1 2\n0000000009 00000 n \n0000000030 00000 n \ntrailer << /Size 3 >>\nstartxref\n",
+        );
+        assert!(parse_classic(&data, xref, None, 2).is_ok());
+        assert!(matches!(
+            parse_classic(&data, xref, None, 1),
+            Err(ValidatorAbort::Issue(Issue::Unsupported(..)))
+        ));
+    }
 
     /// D-173 (H2): the body of an object with no `endobj` stops at the next
     /// object header, so a dangling `/Pages` (repair path) or `/Root` cannot
