@@ -96,6 +96,9 @@ pub(super) struct GeneralArgs {
         display_order = 970
     )]
     pub(super) config: Option<PathBuf>,
+    /// D-199 (S5): safety switches the config file turned on, as notices.
+    #[arg(skip)]
+    pub(super) config_overrides: Vec<String>,
 }
 
 /// Colours for `--help` (clap prints help before the UI is initialised).

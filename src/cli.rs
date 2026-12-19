@@ -44,6 +44,9 @@ pub fn run() -> Result<i32> {
     refuse_log_file_over_inputs(&cli)?;
     let unchecked_outputs = refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
+    for notice in &cli.general.config_overrides {
+        ui::warn(format_args!("warning[CONFIG_SAFETY_OVERRIDE]: {notice}"));
+    }
     for notice in &unchecked_outputs {
         ui::warn(format_args!("warning[SAME_DEVICE_UNCHECKED]: {notice}"));
     }
@@ -154,6 +157,9 @@ fn parse_from(
         .try_get_matches_from_mut(&args)
         .map_err(|err| from_config(err, &command, &args, &typed, &origins))?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Some(path) = &typed.config {
+        cli.general.config_overrides = config::safety_overrides(&origins, path);
+    }
     if let (Command::Scan(scan), Some(("scan", sub))) = (&mut cli.command, matches.subcommand()) {
         scan.config_file.clone_from(&cli.general.config);
         if let Err((kind, mut message)) = scan.finish(sub) {

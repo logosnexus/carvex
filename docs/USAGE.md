@@ -508,6 +508,10 @@ lazare --config case.toml scan disk.img -o recovered --types pdf   # replaces th
 - **What it cannot hold:** the image or source (a positional argument),
   `--help`, `--version` and `--config` itself. The old names are not
   accepted in a file; the error gives the new name.
+- **Safety switches.** A file may set `force`, `allow-same-device` or
+  `allow-external-extents`, but each one it sets prints a
+  `CONFIG_SAFETY_OVERRIDE` warning naming the key and its line, so a file from
+  someone else cannot turn a safety check off unnoticed.
 - **Paths** are relative to the directory Lazare is started in, as on the
   command line. The file is read once, must be UTF-8 and at most 1 MiB.
 - **Reports.** The report's `argv` keeps the command line as typed (with the
