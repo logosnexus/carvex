@@ -578,28 +578,34 @@ impl VmdkSparse {
     }
 
     /// Fetch a grain table, loading it from the file on first use.  Duplicate
-    /// directory entries share one cached allocation.
-    fn table(&self, sector: u32) -> Option<Arc<Vec<u32>>> {
+    /// directory entries share one cached allocation.  D-180 (M7): a table
+    /// that cannot be read is an error, not a table of unallocated grains.
+    fn table(&self, sector: u32) -> io::Result<Arc<Vec<u32>>> {
+        let poisoned = || io::Error::other("VMDK grain-table cache lock poisoned");
         {
-            let cache = self.tables.lock().ok()?;
+            let cache = self.tables.lock().map_err(|_| poisoned())?;
             if let Some(table) = cache.data.get(&sector) {
-                return Some(Arc::clone(table));
+                return Ok(Arc::clone(table));
             }
         }
-        let table_start = u64::from(sector)
-            .checked_mul(SECTOR)?
-            .checked_add(self.table_bytes as u64)?;
-        if table_start > self.file_len {
-            return None;
+        let table_end = u64::from(sector)
+            .checked_mul(SECTOR)
+            .and_then(|start| start.checked_add(self.table_bytes as u64));
+        if table_end.is_none_or(|end| end > self.file_len) {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("VMDK grain table at sector {sector} lies past the end of the extent"),
+            ));
         }
-        let raw = read_vec_at(&self.file, u64::from(sector) * SECTOR, self.table_bytes).ok()?;
+        let raw = read_vec_at(&self.file, u64::from(sector) * SECTOR, self.table_bytes)
+            .map_err(|e| io::Error::other(format!("VMDK grain table at sector {sector}: {e:#}")))?;
         let mut table = Vec::with_capacity(self.num_gte);
         for chunk in raw.as_chunks::<4>().0 {
             table.push(u32::from_le_bytes(*chunk));
         }
         table.resize(self.num_gte, 0);
-        let mut cache = self.tables.lock().ok()?;
-        Some(cache.insert(sector, table, self.table_bytes as u64))
+        let mut cache = self.tables.lock().map_err(|_| poisoned())?;
+        Ok(cache.insert(sector, table, self.table_bytes as u64))
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
@@ -638,17 +644,11 @@ impl VmdkSparse {
                 done += zeros;
                 continue;
             }
-            let Some(sector) = self
-                .table(table_sector)
-                .and_then(|t| t.get(gte_index).copied())
-            else {
-                let zeros = (self.grain_bytes - within)
-                    .min((buf.len() - done) as u64)
-                    .min(self.len - pos) as usize;
-                fill_zeros(buf, done, zeros)?;
-                done += zeros;
-                continue;
-            };
+            let sector = self
+                .table(table_sector)?
+                .get(gte_index)
+                .copied()
+                .unwrap_or(0);
             if sector == 0 || (self.zeroed_grain && sector == 1) {
                 let zeros = (self.grain_bytes - within)
                     .min((buf.len() - done) as u64)

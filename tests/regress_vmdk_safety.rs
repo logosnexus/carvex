@@ -187,3 +187,28 @@ fn external_extent_refusal_names_the_flag() {
         "directory-escape error does not name the flag: {message}"
     );
 }
+
+/// D-180 (M7): a grain table that lies past the end of the extent is a read
+/// error, recorded as unreadable, not a run of zeros that looks like
+/// unallocated grains.
+#[test]
+fn d180_grain_table_past_the_end_is_unreadable() {
+    let dir = tmp_dir("d180");
+    let path = sparse_image(&dir, "cut.vmdk", 1, 512, 128);
+    let mut bytes = fs::read(&path).unwrap();
+    le32(&mut bytes, 1024, 1000);
+    fs::write(&path, &bytes).unwrap();
+
+    let image = open_image(&path, InputFormat::Vmdk).expect("the directory itself is valid");
+    let mut buf = vec![0xFFu8; 4096];
+    let _ = image.source.read_at(0, &mut buf);
+    let regions = image.unreadable_regions.lock().unwrap();
+    assert!(!regions.is_empty(), "the missing grain table is unreadable");
+    assert!(
+        regions.iter().any(|r| r
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("grain table"))),
+        "{regions:?}"
+    );
+}
