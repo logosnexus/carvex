@@ -674,7 +674,7 @@ pub(super) fn reassemble_images(
         })) {
             Ok(Ok(attempt)) => attempt,
             Ok(Err(error)) => {
-                if error.to_string().contains("--max-memory") {
+                if super::budget::is_fatal(&error) {
                     return Err(error);
                 }
                 Attempt::Nothing
@@ -816,7 +816,9 @@ fn read_pieces(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
-        .context("cannot reserve the image-reassembly buffer")?;
+        .map_err(|_| {
+            super::budget::AllocationFailed("cannot reserve the image-reassembly buffer".into())
+        })?;
     for piece in pieces {
         let start = bytes.len();
         bytes.resize(

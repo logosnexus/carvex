@@ -205,7 +205,7 @@ pub(super) fn reassemble_by_index(
             Ok(Ok(Some(data))) => results.push(data),
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
-                if e.to_string().contains("--max-memory") {
+                if super::budget::is_fatal(&e) {
                     return Err(e);
                 }
             }

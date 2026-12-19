@@ -516,7 +516,9 @@ fn try_fragment_chain(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(total).unwrap_or(usize::MAX))
-        .context("cannot reserve the PNG chain buffer")?;
+        .map_err(|_| {
+            super::budget::AllocationFailed("cannot reserve the PNG chain buffer".into())
+        })?;
     for piece in pieces {
         let start = bytes.len();
         bytes.resize(
@@ -698,7 +700,7 @@ pub(super) fn attempt_png_chain(
     })) {
         Ok(Ok(attempt)) => attempt,
         Ok(Err(error)) => {
-            if error.to_string().contains("--max-memory") {
+            if super::budget::is_fatal(&error) {
                 return Err(error);
             }
             return Ok(None);

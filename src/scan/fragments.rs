@@ -476,7 +476,7 @@ fn probe_fragment_heads<'a>(
                             cand.offset
                         ));
                     }
-                    if e.to_string().contains("--max-memory") {
+                    if super::budget::is_fatal(&e) {
                         return Err(e);
                     }
                     continue;
@@ -726,7 +726,7 @@ fn run_join_attempt(
                     cand.offset
                 ));
             }
-            if e.to_string().contains("--max-memory") {
+            if super::budget::is_fatal(&e) {
                 return Err(e);
             }
             return Ok(());
