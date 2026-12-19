@@ -79,7 +79,10 @@ reuses the free space that deleted files still occupy. A partition of the
 source disk counts as the same disk, and so does a volume (LVM, dm-crypt, RAID)
 built on it; another partition of a disk that is not the source does not.
 Pass `--allow-same-device` to override, for example when imaging one partition
-to another partition of the same disk.
+to another partition of the same disk. When Lazare cannot work out which disk a
+device or an output is on (an unusual device stack, a network path, a platform
+it cannot ask), it does not refuse the run; it prints a
+`SAME_DEVICE_UNCHECKED` warning instead, and checking is then up to you.
 
 When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;

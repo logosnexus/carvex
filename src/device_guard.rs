@@ -12,7 +12,8 @@
 //! Only sources that are devices are checked: an image file on the same disk
 //! as the output is the normal case and harmless.  When the layout cannot be
 //! worked out (an unusual device stack, a network path, a platform without a
-//! way to ask) the check says nothing rather than refusing a valid run.
+//! way to ask) the check does not refuse a valid run; since D-198 it prints a
+//! `SAME_DEVICE_UNCHECKED` warning naming what it could not check.
 //!
 //! * Linux: the source and the output's file system are resolved through
 //!   `/sys/dev/block` to (disk, byte range) pieces, following partitions and
@@ -58,16 +59,35 @@ pub(crate) fn spans_overlap(a: &[Span], b: &[Span]) -> bool {
 /// Refuse when one of `outputs` (flag, path) would be written to the disk
 /// area of one of the device `sources`.  Sources that are not devices, and
 /// `-` for stdin, are skipped.
-pub fn refuse_outputs_on_source(sources: &[&Path], outputs: &[(&str, &Path)]) -> Result<()> {
+///
+/// D-198 (S3): the check still fails open when a device's layout cannot be
+/// worked out, but it no longer does so silently: each output it could not
+/// check is returned as a notice for the caller to print.
+pub fn refuse_outputs_on_source(
+    sources: &[&Path],
+    outputs: &[(&str, &Path)],
+) -> Result<Vec<String>> {
+    let mut unchecked = Vec::new();
     for source in sources {
-        if *source == Path::new("-") {
+        if *source == Path::new("-") || !is_device(source) {
             continue;
         }
         let Some(source_spans) = source_spans(source) else {
+            unchecked.push(format!(
+                "could not work out the disk layout of '{}', so Lazare cannot tell whether \
+                 the outputs are on it; make sure they are on another disk",
+                source.display()
+            ));
             continue;
         };
         for (flag, output) in outputs {
             let Some(output_spans) = output_spans(output) else {
+                unchecked.push(format!(
+                    "could not tell which disk {flag} '{}' is on, so it was not checked \
+                     against the source device '{}'",
+                    output.display(),
+                    source.display()
+                ));
                 continue;
             };
             if spans_overlap(&source_spans, &output_spans) {
@@ -81,7 +101,31 @@ pub fn refuse_outputs_on_source(sources: &[&Path], outputs: &[(&str, &Path)]) ->
             }
         }
     }
-    Ok(())
+    Ok(unchecked)
+}
+
+/// Whether `path` names a device rather than a regular file (D-198).
+fn is_device(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path).is_ok_and(|meta| {
+            let kind = meta.file_type();
+            kind.is_block_device() || kind.is_char_device()
+        })
+    }
+    #[cfg(windows)]
+    {
+        path.to_str().is_some_and(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\")
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// The nearest part of `path` that exists: the path itself, or the closest
@@ -336,6 +380,26 @@ mod windows {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::sysfs::{self, mount_source};
+
+    /// D-198 (S3): a device whose layout cannot be worked out (here the
+    /// character device /dev/null, which sysfs does not map) is no longer
+    /// skipped silently; an image file is still skipped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn d198_unmapped_device_is_reported_not_skipped() {
+        let out = std::env::temp_dir();
+        let notices = super::refuse_outputs_on_source(
+            &[Path::new("/dev/null")],
+            &[("--output", out.as_path())],
+        )
+        .unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("/dev/null"));
+        let image = tempfile::NamedTempFile::new().unwrap();
+        let none = super::refuse_outputs_on_source(&[image.path()], &[("--output", out.as_path())])
+            .unwrap();
+        assert!(none.is_empty());
+    }
     use super::{spans_overlap, Span};
     #[cfg(unix)]
     use std::path::Path;

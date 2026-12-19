@@ -42,8 +42,11 @@ pub fn run() -> Result<i32> {
         }
     }
     refuse_log_file_over_inputs(&cli)?;
-    refuse_outputs_on_source_device(&cli)?;
+    let unchecked_outputs = refuse_outputs_on_source_device(&cli)?;
     ui::init(ui_config(&cli))?;
+    for notice in &unchecked_outputs {
+        ui::warn(format_args!("warning[SAME_DEVICE_UNCHECKED]: {notice}"));
+    }
     for notice in &notices {
         ui::warn(format_args!(
             "warning[DEPRECATED_OPTION]: {notice}; the old name will be removed in a later release"
@@ -434,11 +437,11 @@ fn refuse_log_file_over_inputs(cli: &Cli) -> Result<()> {
 
 /// D-161: refuse a carve directory, report, session or log file on the device
 /// being recovered, before the log file is opened or anything is written.
-fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
+fn refuse_outputs_on_source_device(cli: &Cli) -> Result<Vec<String>> {
     let (source, outputs) = match &cli.command {
         Command::Scan(args) => {
             if args.allow_same_device {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let mut outputs = vec![("--output", args.output.as_path())];
             outputs.extend(
@@ -451,9 +454,9 @@ fn refuse_outputs_on_source_device(cli: &Cli) -> Result<()> {
         Command::Image(args) => image_cmd::device_guard_paths(args),
         Command::Info(args) => match (&args.display.log_file, args.allow_same_device) {
             (Some(log), false) => (args.image.as_path(), vec![("--log-file", log.as_path())]),
-            _ => return Ok(()),
+            _ => return Ok(Vec::new()),
         },
-        Command::Signatures => return Ok(()),
+        Command::Signatures => return Ok(Vec::new()),
     };
     crate::device_guard::refuse_outputs_on_source(&[source], &outputs)
 }
