@@ -233,3 +233,42 @@ fn d200_too_many_extents_are_refused() {
     .expect("too many extents must be refused");
     assert!(format!("{err:#}").contains("at most 4096"), "{err:#}");
 }
+
+/// D-222 (Low 21): a grain read stops at the extent's length when the
+/// capacity is not a whole number of grains.
+#[test]
+fn d222_grain_read_stops_at_the_sparse_length() {
+    let dir = tmp_dir("d222");
+    let path = dir.join("short.vmdk");
+    let capacity = 3u64; // sectors, less than one 8-sector grain
+    let mut file = vec![0u8; 512 * 8 + 4096];
+    file[0..4].copy_from_slice(b"KDMV");
+    le32(&mut file, 4, 1);
+    le32(&mut file, 8, 0);
+    le64(&mut file, 12, capacity);
+    le64(&mut file, 20, 8); // grain: 8 sectors
+    le64(&mut file, 28, 1);
+    le64(&mut file, 36, 1);
+    le32(&mut file, 44, 512);
+    le64(&mut file, 56, 2);
+    let desc = format!(
+        "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\n\
+         createType=\"monolithicSparse\"\n\n# Extent description\n\
+         RW 8 SPARSE \"short.vmdk\"\n"
+    );
+    file[512..512 + desc.len()].copy_from_slice(desc.as_bytes());
+    le32(&mut file, 1024, 3); // directory entry 0 -> table at sector 3
+    le32(&mut file, 1536, 8); // table entry 0 -> grain at sector 8
+    file[4096..].fill(0xAA);
+    fs::write(&path, &file).unwrap();
+
+    // The descriptor's extent (8 sectors) is longer than the header's
+    // capacity (3 sectors); bytes past the capacity are not grain data.
+    let image = open_image(&path, InputFormat::Vmdk).expect("open short VMDK");
+    let mut buf = vec![0u8; 4096];
+    let n = image.source.read_at(0, &mut buf).unwrap_or(0);
+    assert!(
+        buf[3 * 512..n.max(3 * 512)].iter().all(|b| *b != 0xAA),
+        "grain bytes past the sparse length were returned ({n} bytes)"
+    );
+}

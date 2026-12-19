@@ -674,7 +674,10 @@ impl VmdkSparse {
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "VMDK grain offset overflow")
                 })?;
-            let want = (self.grain_bytes - within).min((buf.len() - done) as u64) as usize;
+            // D-222 (Low 21): clamp to the extent's length like the zero paths.
+            let want = (self.grain_bytes - within)
+                .min((buf.len() - done) as u64)
+                .min(self.len - pos) as usize;
             let end = done
                 .checked_add(want)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "VMDK grain range"))?;
