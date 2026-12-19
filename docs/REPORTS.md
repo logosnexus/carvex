@@ -31,7 +31,7 @@ did not finish.
 Every carved output is streamed from the read-only source, hashed, compared
 with a second read of the source, and only then renamed into place. Output
 directories are created with mode `0700` and carved files with mode `0600`
-(owner-only, D-196), and the source is never opened for writing.
+(owner-only), and the source is never opened for writing.
 
 ## Output file names
 
