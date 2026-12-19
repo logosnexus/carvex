@@ -411,8 +411,28 @@ pub fn shutdown() {
         return;
     };
     let (ack_tx, ack_rx) = mpsc::channel();
-    if sink.tx.send(Event::Shutdown(ack_tx)).is_ok() {
-        let _ = ack_rx.recv_timeout(SHUTDOWN_WAIT);
+    // D-203: a renderer stuck on a stalled stderr (a paused pager, a full
+    // pipe) leaves the queue full; a blocking send here would keep the
+    // process from exiting after its report was written. The whole shutdown,
+    // send included, now takes at most SHUTDOWN_WAIT.
+    let deadline = std::time::Instant::now() + SHUTDOWN_WAIT;
+    let mut event = Event::Shutdown(ack_tx);
+    loop {
+        match sink.tx.try_send(event) {
+            Ok(()) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let _ = ack_rx.recv_timeout(left);
+                return;
+            }
+            Err(mpsc::TrySendError::Full(back)) => {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                event = back;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
+        }
     }
 }
 
