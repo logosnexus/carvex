@@ -549,6 +549,11 @@ fn declared_lengths(
         .collect()
 }
 
+/// D-215: whether a head's end must come from the footer scan.
+fn needs_footer(cand: &Candidate, declared: &HashMap<(u64, FileType), u64>) -> bool {
+    join_profile(cand.kind).footer && !declared.contains_key(&(cand.offset, cand.kind))
+}
+
 /// D-152: the types of the heads whose end is found by a footer, each once. A
 /// head that declares the length of its file needs none.
 fn footer_kinds(
@@ -557,9 +562,7 @@ fn footer_kinds(
 ) -> Vec<FileType> {
     let mut kinds: Vec<FileType> = heads
         .iter()
-        .filter(|(cand, _)| {
-            join_profile(cand.kind).footer && !declared.contains_key(&(cand.offset, cand.kind))
-        })
+        .filter(|(cand, _)| needs_footer(cand, declared))
         .map(|(cand, _)| cand.kind)
         .collect();
     kinds.sort_unstable_by_key(|&kind| kind as u8);
@@ -604,7 +607,9 @@ fn scan_fragment_footers(
             Err(e) => {
                 warnings.push(Warning::new(
                     "FRAGMENT_FOOTER_SCAN_FAILED",
-                    format!("fragment footer scan failed: {e}"),
+                    format!(
+                        "fragment footer scan failed: {e}; heads that need a footer were not joined"
+                    ),
                 ));
                 footer_failed = true;
             }
@@ -1141,10 +1146,15 @@ pub(super) fn recover_fragments(
 
     // Pass two: bounded join attempts for heads that actually failed deep
     // validation. The work-unit budget stays authoritative across both passes.
-    if !footer_failed && !state.time_limit {
+    if !state.time_limit {
         for (cand, fs) in heads {
             if stop.check() {
                 break;
+            }
+            // D-215 (Low 15): a failed footer scan skips only the heads that
+            // need a footer; a head that declares its length is still joined.
+            if footer_failed && needs_footer(cand, &declared) {
+                continue;
             }
             if state.work_exhausted(state.work_budget(opts)) {
                 break;

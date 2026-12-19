@@ -63,6 +63,11 @@ pub(super) fn png_head_needs_crc_join(
         return false;
     }
     let available = cand.extent_end.saturating_sub(cand.offset);
+    // D-217 (Low 13): a head in fewer than 16 bytes of its extent cannot hold
+    // a PNG signature and IHDR; do not read past the extent to look.
+    if available < 16 {
+        return false;
+    }
     let span = available.min(opts.max_size).clamp(16, PNG_ORACLE_HEAD_CAP);
     let Ok(len) = usize::try_from(span) else {
         return false;

@@ -819,10 +819,12 @@ pub fn partial_report(
             "source image size or mtime changed during the scan",
         ));
     }
-    let mode = if opts.mode == ScanMode::Auto && input.volumes.is_empty() {
-        ScanMode::Raw
-    } else {
-        opts.mode
+    // D-216 (Low 16): resolve `auto` as the plan does, so a partial report
+    // names the mode the run used, never `auto`.
+    let mode = match opts.mode {
+        ScanMode::Auto if input.volumes.is_empty() => ScanMode::Raw,
+        ScanMode::Auto => ScanMode::Unallocated,
+        other => other,
     };
     ScanReport {
         schema_version: SCHEMA_VERSION,
