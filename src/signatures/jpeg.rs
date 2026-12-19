@@ -946,7 +946,11 @@ pub(crate) fn content_continuity_check(
         sdev.sort_by(f64::total_cmp);
         let smad = median_f64(&sdev).max(0.5);
         let smax = steps.iter().copied().fold(0.0f64, f64::max);
-        if smax > smed + 40.0 * smad && smax >= 45.0 {
+        // D-183 (M10): when most bands step by less than one level the
+        // content is flat graphics, and its one step is an edge of the
+        // picture, not a DC shift. The primary test above stands down on flat
+        // content for the same reason.
+        if smed >= 1.0 && smax > smed + 40.0 * smad && smax >= 45.0 {
             let (idx, _) = steps
                 .iter()
                 .enumerate()
@@ -1388,6 +1392,36 @@ fn decode_symbol(reader: &mut BitReader<'_>, table: &HuffmanTable) -> Result<u8,
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// D-183 (M10): a flat picture with one hard edge on a band boundary is
+    /// content, not a DC shift.
+    #[test]
+    fn d183_flat_picture_with_one_edge_is_continuous() {
+        let (w, h) = (64usize, 64usize);
+        let pixels: Vec<u8> = (0..w * h)
+            .map(|i| if i / w < 32 { 0 } else { 255 })
+            .collect();
+        assert_eq!(
+            content_continuity_check(&pixels, w as u32, h as u32, 1),
+            Some(Ok(()))
+        );
+    }
+
+    /// D-183: a shift in a picture whose bands do change is still caught.
+    #[test]
+    fn d183_shift_in_a_gradient_is_still_caught() {
+        let (w, h) = (64usize, 96usize);
+        let pixels: Vec<u8> = (0..w * h)
+            .map(|i| {
+                let y = i / w;
+                (y + if y >= 48 { 100 } else { 0 }) as u8
+            })
+            .collect();
+        assert!(matches!(
+            content_continuity_check(&pixels, w as u32, h as u32, 1),
+            Some(Err(_))
+        ));
+    }
 
     fn synthetic() -> Vec<u8> {
         let mut d = vec![0xFF, 0xD8];
