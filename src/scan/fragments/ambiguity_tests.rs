@@ -193,3 +193,64 @@ fn a_result_missing_from_the_solutions_keeps_its_own_evidence() {
         .collect();
     assert_eq!(listed, [(8704, "bb".to_string()), (8192, "aa".to_string())]);
 }
+
+/// D-176 (M3): a PNG head whose oracle stitches all failed keeps the stitch
+/// that did succeed instead of dropping it.
+#[test]
+fn d176_png_head_keeps_a_non_oracle_success() {
+    let state = attempt(&[(join(8192, 2, 2), "aa")]);
+    let row = finish_oracle_join(state).unwrap();
+    assert_eq!(row.sha256, "aa");
+    assert_eq!(row.validity, Validity::Verified);
+}
+
+/// D-176: the evidence names the stitch whose bytes were written, and bytes
+/// no oracle stitch produced make the head ambiguous.
+#[test]
+fn d176_png_evidence_describes_the_emitted_bytes() {
+    let emitted = join(8704, 3, 3);
+    let mut state = attempt(&[(emitted, "aa")]);
+    let oracle = FragmentJoin {
+        png_oracle: true,
+        ..join(8192, 2, 2)
+    };
+    state.oracle_results.push((
+        oracle,
+        JoinAlternative {
+            cut: oracle.cut,
+            tail_start: oracle.tail_start,
+            gap_clusters: oracle.gap_clusters,
+            sha256: "bb".to_string(),
+            validity: Validity::Verified,
+        },
+    ));
+    let row = finish_oracle_join(state).unwrap();
+    let evidence = row.join.unwrap();
+    assert_eq!((evidence.cut, evidence.gap_clusters), (8704, 3));
+    assert!(!evidence.unique);
+    assert_eq!(row.validity, Validity::Suspect);
+    assert_eq!(row.join_alternatives.unwrap().len(), 2);
+}
+
+/// D-176: one oracle stitch that produced the emitted bytes stays verified.
+#[test]
+fn d176_png_unique_oracle_stitch_stays_verified() {
+    let oracle = FragmentJoin {
+        png_oracle: true,
+        ..join(8192, 2, 2)
+    };
+    let mut state = attempt(&[(oracle, "aa")]);
+    state.oracle_results.push((
+        oracle,
+        JoinAlternative {
+            cut: oracle.cut,
+            tail_start: oracle.tail_start,
+            gap_clusters: oracle.gap_clusters,
+            sha256: "aa".to_string(),
+            validity: Validity::Verified,
+        },
+    ));
+    let row = finish_oracle_join(state).unwrap();
+    assert!(row.join.unwrap().unique);
+    assert_eq!(row.validity, Validity::Verified);
+}

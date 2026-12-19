@@ -860,12 +860,7 @@ fn attempt_head_joins(
         }
     }
     if oracle_joins > 0 {
-        return Ok(finish_oracle_join(
-            attempt.oracle_results,
-            attempt.first_success,
-            attempt.alternatives,
-            attempt.checks,
-        ));
+        return Ok(finish_oracle_join(attempt));
     }
     if let Some(rule) = profile.ambiguity {
         return Ok(finish_ambiguous_join(rule, attempt));
@@ -882,36 +877,45 @@ fn attempt_head_joins(
 /// Choose the single H-30 report row for one PNG head. A unique deep-validated
 /// `(cut, gap)` result remains `verified`; two or more are downgraded to
 /// `suspect` and keep equally ranked alternatives without guessing a winner.
-fn finish_oracle_join(
-    results: Vec<(FragmentJoin, JoinAlternative)>,
-    first_success: Option<CarvedData>,
-    alternatives: u64,
-    checks: u64,
-) -> Option<CarvedData> {
-    let mut results = results;
-    if results.is_empty() {
-        return None;
-    }
-    let unique = results.len() == 1;
-    let alternative_rows: Vec<JoinAlternative> =
-        results.iter().map(|(_, row)| row.clone()).collect();
-    // Ordered candidate generation is deterministic; do not guess a winner
-    // among equally deep-validated geometries.
-    results.sort_by_key(|(join, row)| {
-        (
-            join.cut,
-            join.gap_clusters,
-            join.tail_start,
-            row.sha256.clone(),
-        )
-    });
-    let (join, _) = results.remove(0);
+///
+/// D-176 (M3): the evidence is that of the stitch whose bytes are emitted
+/// (`first_join`), and a successful stitch is kept even when no oracle
+/// stitch verified.  Emitted bytes that no oracle stitch produced make the
+/// result ambiguous.
+fn finish_oracle_join(attempt: JoinAttemptState) -> Option<CarvedData> {
+    let JoinAttemptState {
+        oracle_results: results,
+        first_success,
+        first_join,
+        alternatives,
+        checks,
+        ..
+    } = attempt;
     let mut data = first_success?;
+    data.alternatives = Some(alternatives);
+    if results.is_empty() {
+        return Some(data);
+    }
     // H-30 never changes a result that was not deeply decoded. In particular,
     // a structure-mode legacy join must keep its old `verified` contract.
     if data.validation != Validation::Decoded || data.validity != Validity::Verified {
         return Some(data);
     }
+    let join = first_join?;
+    let mut rows: Vec<JoinAlternative> = results.into_iter().map(|(_, row)| row).collect();
+    if !rows.iter().any(|row| row.sha256 == data.sha256) {
+        rows.insert(
+            0,
+            JoinAlternative {
+                cut: join.cut,
+                tail_start: join.tail_start,
+                gap_clusters: join.gap_clusters,
+                sha256: data.sha256.clone(),
+                validity: data.validity,
+            },
+        );
+    }
+    let unique = rows.len() == 1;
     data.join = Some(JoinEvidence {
         method: "png_chunk_crc".to_string(),
         cut: join.cut,
@@ -920,8 +924,18 @@ fn finish_oracle_join(
         unique,
     });
     if !unique {
-        let count = alternative_rows.len();
-        data.join_alternatives = Some(alternative_rows);
+        let count = rows.len();
+        // Ordered candidate generation is deterministic; list the rows in a
+        // stable order without guessing a winner among them.
+        rows.sort_by(|a, b| {
+            (a.cut, a.gap_clusters, a.tail_start, &a.sha256).cmp(&(
+                b.cut,
+                b.gap_clusters,
+                b.tail_start,
+                &b.sha256,
+            ))
+        });
+        data.join_alternatives = Some(rows);
         data.validity = Validity::Suspect;
         data.validation = Validation::Structure;
         data.validation_checks.push(ValidationCheck::new(
@@ -931,7 +945,6 @@ fn finish_oracle_join(
         ));
     }
     data.checks = Some(checks);
-    data.alternatives = Some(alternatives);
     Some(data)
 }
 
