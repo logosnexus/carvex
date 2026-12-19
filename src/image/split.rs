@@ -16,6 +16,8 @@ pub struct SplitRaw {
     starts: Vec<u64>,
     len: u64,
     missing: Vec<u64>,
+    /// D-223: the lowest segment number present, where the image starts.
+    first: u64,
 }
 
 impl SplitRaw {
@@ -26,7 +28,11 @@ impl SplitRaw {
     /// run starting at the lowest number.  A later segment across a gap is
     /// never concatenated or guessed (H-36, §9 Q17).
     pub fn open(path: &Path) -> Result<Self> {
-        let (paths, missing) = discover(path)?;
+        let Discovered {
+            paths,
+            missing,
+            first,
+        } = discover(path)?;
         let mut files = Vec::with_capacity(paths.len());
         let mut starts = Vec::with_capacity(paths.len());
         let mut len = 0u64;
@@ -47,7 +53,13 @@ impl SplitRaw {
             starts,
             len,
             missing,
+            first,
         })
+    }
+
+    /// D-223 (Low 22): the segment number the image starts at.
+    pub(crate) fn first_segment(&self) -> u64 {
+        self.first
     }
 
     /// Backing files tracked for source-change detection.
@@ -55,7 +67,9 @@ impl SplitRaw {
         self.paths.clone()
     }
 
-    /// Segment numbers missing before the first gap, in ascending order.
+    /// Segment numbers missing before the first gap, in ascending order,
+    /// including (D-223) any missing before the lowest one present; at most
+    /// [`MAX_LISTED_MISSING`] are listed.
     pub(crate) fn missing_segments(&self) -> &[u64] {
         &self.missing
     }
@@ -110,7 +124,22 @@ pub(crate) fn looks_like_split(path: &Path) -> bool {
     }
 }
 
-fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
+/// D-223: the most missing segment numbers listed in a warning.
+const MAX_LISTED_MISSING: usize = 64;
+
+struct Discovered {
+    paths: Vec<PathBuf>,
+    missing: Vec<u64>,
+    first: u64,
+}
+
+/// D-224 (Low 23): only regular files (after following a link) are segments.
+/// A FIFO would block the open and a directory would add a bogus length.
+fn is_regular(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn discover(path: &Path) -> Result<Discovered> {
     if !looks_like_split(path) {
         bail!(
             "split image '{}' needs a numeric extension such as .001",
@@ -137,6 +166,15 @@ fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
             continue;
         }
         if let Ok(number) = ext.parse::<u64>() {
+            if !is_regular(&candidate) {
+                if entry.file_name() == path.file_name().unwrap_or_default() {
+                    bail!(
+                        "split image segment '{}' is not a regular file",
+                        path.display()
+                    );
+                }
+                continue;
+            }
             siblings.entry(number).or_insert(candidate);
         }
     }
@@ -162,9 +200,14 @@ fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
 
     let last = present.last().copied().unwrap_or(first);
     let mut missing = Vec::new();
+    // D-223 (Low 22): numbering starts at 0 or 1, so segments below the
+    // lowest one present are missing too, and the image starts mid-disk.
+    if first > 1 {
+        missing.extend((1..first).take(MAX_LISTED_MISSING));
+    }
     if let Some(&first_present) = present.first() {
         let mut n = first_present;
-        while n <= last {
+        while n <= last && missing.len() < MAX_LISTED_MISSING {
             if !siblings.contains_key(&n) {
                 missing.push(n);
             }
@@ -174,7 +217,11 @@ fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
             }
         }
     }
-    Ok((paths, missing))
+    Ok(Discovered {
+        paths,
+        missing,
+        first,
+    })
 }
 
 #[cfg(test)]
@@ -187,5 +234,27 @@ mod tests {
         assert!(looks_like_split(Path::new("disk.00012")));
         assert!(!looks_like_split(Path::new("disk.img")));
         assert!(!looks_like_split(Path::new("disk.E01")));
+    }
+
+    #[test]
+    fn d223_missing_leading_segments_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["003", "004"] {
+            std::fs::write(dir.path().join(format!("disk.{n}")), [1u8; 512]).unwrap();
+        }
+        let image = SplitRaw::open(&dir.path().join("disk.003")).unwrap();
+        assert_eq!(image.first_segment(), 3);
+        assert_eq!(image.missing_segments(), &[1, 2]);
+    }
+
+    #[test]
+    fn d224_a_directory_sibling_is_not_a_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("disk.001"), [1u8; 512]).unwrap();
+        std::fs::create_dir(dir.path().join("disk.002")).unwrap();
+        let image = SplitRaw::open(&dir.path().join("disk.001")).unwrap();
+        assert_eq!(image.len(), 512);
+        assert_eq!(image.missing_segments(), &[] as &[u64]);
+        assert!(SplitRaw::open(&dir.path().join("disk.002")).is_err());
     }
 }
