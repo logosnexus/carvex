@@ -60,9 +60,11 @@ Lazare was built to address these three problems for three common formats — JP
   compressed streamOptimized VMDK (classic E01, split raw, fixed/dynamic VHD and
   flat/sparse VMDK are supported read-only; see §6.4 item 10).
 - ext4, APFS, HFS+. (FAT12/FAT16 and exFAT are read by default, §3.17.)
-- Reassembling fragmented files based on the deleted file's runlist. The
-  opt-in fragment-recovery stage in §3.6 joins only two cluster-aligned fragments and does not
-  use metadata.
+- Reassembling a fragmented file by content alone beyond the opt-in stages.
+  `--recover metadata` (§3.6b) reads the deleted file's NTFS runlist, which
+  names every piece. The fragment-recovery stage in §3.6 joins two
+  cluster-aligned fragments (up to eight PNG pieces), and the experimental
+  `--recover images` stage joins JPEG and PNG files in more pieces.
 - Decoding encrypted JPEG/PDF content.
 - Graphical user interface.
 
@@ -590,8 +592,8 @@ profile in `bench/results/d1_fragment_profile.json` measured recall 4/6 =
 additionally recalled 3/3 larger real files with zero bait stitches, identical
 plain and fragment-recovery outputs and no ordinary-image `FRAGMENT_*` warning; `--threads 1`
 matched the default. These are development measurements, not lockbox results or
-published benchmark claims. No fragment count above two or
-metadata/runlist-assisted reassembly is implemented.
+published benchmark claims. They cover two-fragment joins only; the
+n-piece image stage and the NTFS runlist path were not measured here.
 
 ### 3.6a. Opt-in free-space stream
 
@@ -1411,7 +1413,7 @@ Reporting both avoids misjudging tools that append padding bytes. However, usabl
 7. **Complex fragmented MFT.** The current NTFS parser reads `$MFT` through a single unnamed `$DATA` attribute; images with an attribute list or multiple `$MFT` extents may not be fully supported. Oversized FAT tables (> 512 MiB) are also rejected to avoid unbounded memory allocation.
 8. **No real-world Windows testing.**
 9. **Search-space confound.** Lazare `unallocated` scans only free space, while Foremost/Scalpel/PhotoRec scan the whole image; part of the recall/FP difference on mixed images is *definitional* of the mode, not just a matter of carving-algorithm quality. The full pair of modes (baseline on the same unallocated blob, Lazare on the whole image with and without the validator) has not been run to separate these two factors — the figures in §5 must be read under the stated conditions only and must not be generalized.
-10. **Evidence-source scope.** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.EZZ`, 1295 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
+10. **Evidence-source scope.** The additional readers were verified with synthetic fixtures, not with acquired case images. They cover concatenated raw segments, classic EWF-E01 with compressed or Adler-32 uncompressed chunks, fixed and dynamic VHD, flat and sparse VMDK extents, and stdin via a temporary spool. Recognized EWF2/Ex01, L01/Lx01, differencing VHD, ESX/COWD and compressed streamOptimized VMDK variants are rejected explicitly by magic, cookie or descriptor inspection. Encrypted E01 is not supported: there is no decryption, and no claim is made that every encrypted variant is detected before parsing. E01 segment discovery handles the usual two-digit base-36 suffixes (up to `.ZZZ`, 14,971 segments). The dynamic VHD reader consults the block allocation table. It ignores the per-sector presence bitmap by default, so a partially written block may expose stale bytes; `--vhd-sector-bitmap honour` interprets the bitmap (LSB-first) but has not yet been checked against a real-tool VHD. No interoperability test with `ewfacquire`/`ewfexport` was possible because those tools were unavailable. These sources are outside the published benchmark; ordinary raw images retain the original `RawFile` behavior.
 11. **Resource-budget scope.** `--max-memory` bounds carve buffers,
    retained carved outputs and fragment-recovery stitch buffers; it is not a total
    process-RSS allocator cap. The per-thread inflate buffers (at most 1 MiB

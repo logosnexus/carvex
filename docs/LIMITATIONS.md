@@ -31,6 +31,9 @@ behind it where one exists.
 - **E01 output.** `lazare image` writes one segment file, without the SHA-1
   `digest` section, EWF2 or passwords. libewf's `ewfverify` accepts these files
   and matches their MD5. They have not been opened in EnCase or FTK Imager.
+- **E01 input hashes.** The E01 reader checks each chunk's Adler-32 but does
+  not read or verify the MD5 or SHA-1 acquisition hash stored in the image.
+  Verify those with `ewfverify` before you rely on the image.
 - **Imaging failing disks.** `lazare image` is a single pass with sector
   retries, not a data-recovery imager. Use a dedicated tool such as GNU
   ddrescue for a failing drive.
@@ -42,10 +45,14 @@ behind it where one exists.
   free extent, separated by filler or another file's header (and up to eight
   PNG pieces with `--fragment-max-pieces`); it is not a runlist or metadata-based
   reassembler, does not join random gaps, tries at most 32 joins per head, and
-  is excluded from the published benchmark. JPEG multi-fragment assembly is
-  not implemented. Several pieces separated by other files' data, such as the
-  four fragments of a large video on a busy volume, are out of reach; use
-  `--recover metadata` on NTFS, FAT and exFAT, where the file system names every piece.
+  is excluded from the published benchmark. JPEG and PNG files in more pieces
+  are reassembled only by the experimental `--recover images`, and a JPEG
+  result is always `suspect`. Several pieces of other types separated by other
+  files' data, such as the four fragments of a large video on a busy volume,
+  are out of reach by carving. `--recover metadata` reads them from the file
+  system: on NTFS the run list of a deleted file names every piece, while FAT
+  and exFAT keep only the first cluster and the size of a deleted file, so the
+  rest is assumed to be contiguous.
 - **Payload decoding.** Structural validation does not render content. JPEG
   is checked for marker structure; PDF `--validate decode` checks the object
   graph, xref and page tree but does not render pages; SQLite decode checks
@@ -150,7 +157,11 @@ behind it where one exists.
 
 - **Memory.** `--max-memory` bounds the concurrent carve, join and write
   buffers, not total process memory: per-thread inflate buffers (at most
-  1 MiB each) and allocator overhead are outside it. The E01 chunk table
+  1 MiB each), the discovery read buffers, a repaired file's new bytes until it
+  is written, the decoder snapshots of `--recover images` (counted only in
+  part) and allocator overhead are outside it. The NTFS history readers of
+  `--recover ntfs-history` read up to 64 MiB of each log and can hold two to
+  three times that while they parse. The E01 chunk table
   (about 48 bytes per chunk) is checked against `--max-memory` when the image
   opens, so an acquisition above roughly 700 GiB at 32 KiB chunks needs a
   larger value.

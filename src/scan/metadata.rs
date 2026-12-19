@@ -114,8 +114,13 @@ const NAMED_WARNING_LIMIT: usize = 32;
 /// One entry is read up to the smallest of `--max-size`, the memory left after
 /// the container cache, and `--max-output`: the same per-file bound the normal
 /// carve uses, instead of constants that silently won over `--max-size`. The
-/// pass runs after the scan and holds one entry at a time, so that bound is
-/// also its peak working set.
+/// pass runs after the scan and holds one entry at a time.
+///
+/// D-226 (item 43): that bound is not the pass's whole working set. The NTFS
+/// history readers (`--recover ntfs-history`) each read up to
+/// `max_work_bytes` of `$LogFile` or `$UsnJrnl` and keep copies while they
+/// parse, so their peak can reach two to three times that figure. None of
+/// it is drawn from the scan's memory pool.
 pub(super) fn metadata_limits(opts: &ScanOptions, cache_bytes: u64) -> (MetadataLimits, CapSource) {
     let mut limits = DEFAULT_METADATA_LIMITS;
     // `0` is the existing CLI spelling of "unlimited" for memory/output;

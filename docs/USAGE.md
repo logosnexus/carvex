@@ -44,7 +44,11 @@ No command ever opens the source for writing. The display options
 `--color`, `--no-banner` and `--debug` are accepted by every command, before
 or after its name. An option that two commands share (the Input options,
 `--max-memory`, `--max-container-sections`, `--json`, `--partition`,
-`--offset`) has the same name, value and help in each.
+`--offset`) has the same name and value syntax in each. Its help says what that
+command does with it: `--partition` and `--offset` pick the volumes to describe
+or to scan, `--json` prints that command's own JSON, and `--max-memory` is the
+working-memory pool for `scan` but bounds only container metadata for `info`
+and `image`.
 
 ## Input images and devices
 
@@ -86,7 +90,8 @@ it cannot ask), it does not refuse the run; it prints a
 
 When a byte range cannot be read, `--on-read-error zero-fill` (the default)
 substitutes zeroes and records the range in `unreadable_regions[]`;
-`--on-read-error abort` stops instead.
+`--on-read-error skip` records it the same way and drops the candidates that
+need those bytes; `--on-read-error abort` stops instead.
 
 ## `lazare info`: inspect an image
 

@@ -189,7 +189,7 @@ Common warning codes:
 | `FS_BOOT_BACKUP_USED` | Sector 0 was unusable and the backup boot sector was used. |
 | `IMAGE_MODIFIED` | The source changed while it was being scanned. |
 | `FRAGMENT_CANDIDATE_LIMIT`, `FRAGMENT_TIME_LIMIT` | Fragment recovery stopped at its budget. |
-| `IMAGE_REASSEMBLY_LIMIT` | `--image-reassembly` stopped some JPEG or PNG heads at a stop, its time limit or a per-head limit before they were finished. |
+| `IMAGE_REASSEMBLY_LIMIT` | `--recover images` stopped some JPEG or PNG heads at a stop, its time limit or a per-head limit before they were finished. |
 | `FRAGMENT_FOOTER_SCAN_FAILED` | The footer scan for fragment recovery failed, so no footer-based join was tried. Heads that declare their own length are still joined. |
 | `TRUNCATED_TOO_LARGE` | A truncated file was longer than `--max-truncated-size` and was not written. With `--recover metadata` the message names the deleted file. A deleted file that `--max-size`, `--max-memory` or `--max-output` shortened never gets it: it is kept as a partial row. |
 | `METADATA_TRUNCATED_BY_LIMITS`, `METADATA_MEMORY_LIMIT` | `--recover metadata` kept only the first bytes of a deleted file because `--max-size` (or `--max-output`) or `--max-memory` was lower than its declared size. One warning per file, up to 32 per code, naming the file and the flag to raise; the row is `partial` with `validity_reason: truncated_by_limits`. |

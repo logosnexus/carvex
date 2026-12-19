@@ -40,8 +40,11 @@ whether you have already disclosed it publicly.
 - **No `unsafe`** in the Lazare crate (`#![forbid(unsafe_code)]` at the crate
   root). The Windows device-geometry queries need `DeviceIoControl` and live in
   the separate `lazare-winio` crate, the only place `unsafe` is allowed.
-- **The source image is opened read-only**; all write paths are confined to the
-  output directory.
+- **The source image is opened read-only.** Carved files are written only below
+  the output directory, and a directory on the way that is a symbolic link is
+  refused. Report, log, session and map files are written to the paths given
+  for them; every output is refused when it is the source or, by default, on
+  the source device.
 - **No panics on image data:** the `src/fs/*` and `src/signatures/*` modules
   deny `unwrap_used`/`expect_used`/`indexing_slicing`; corrupt-data errors
   return `Err` or are filtered out rather than crashing the process.

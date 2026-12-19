@@ -2,8 +2,10 @@
 
 ### Is it safe to run Lazare on evidence?
 
-Lazare never opens the source for writing; every output goes to the directory
-you name with `-o`. You should still work on a verified copy: hash the image
+Lazare never opens the source for writing. Carved files go below the directory
+you name with `-o`; a report, log, session or map file goes to the path you
+give for it, so keep those off the evidence too. Lazare refuses any output that
+is the source or on the source device. You should still work on a verified copy: hash the image
 before and after the scan and keep the hashes with the report. See
 [a defensible workflow](REPORTS.md#a-defensible-workflow).
 
@@ -89,8 +91,9 @@ the pieces are far apart, because it only joins pieces separated by filler.
 Partly. `--recover fragments` joins a file split into two pieces when the gap
 between them is filler or another file's header, and only keeps the result if
 the validator proves it: JPEG, PNG, PDF, ZIP, DOCX, XLSX, PPTX, RAR and SQLite
-as `verified`, MP4 as `structural` (nothing decodes the video). Random gaps and
-JPEG multi-fragment files are not reassembled. See
+as `verified`, MP4 as `structural` (nothing decodes the video). Random gaps are
+not joined. JPEG and PNG files in more pieces are reassembled only by the
+experimental `--recover images`, and a JPEG result is always `suspect`. See
 [fragment recovery](HOW_IT_WORKS.md#8-fragment-recovery-opt-in).
 
 ### Does it work on a live or failing disk?

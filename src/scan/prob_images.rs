@@ -1,5 +1,5 @@
 //! D-155 (experimental): probabilistic reassembly of JPEG and PNG files in
-//! any number of fragments (`--image-reassembly`).
+//! any number of fragments (`--recover images`).
 //!
 //! B-06 joins two fragments when a footer, a filler gap or a chunk CRC says
 //! where the second one is, and D-131 chains PNG chunk CRCs. Neither reaches
