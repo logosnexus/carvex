@@ -697,7 +697,15 @@ pub(super) fn reassemble_images(
                 }
             }
             Attempt::Nothing => {}
-            Attempt::Stopped => stopped = true,
+            Attempt::Stopped => {
+                stopped = true;
+                // D-187 (B2): a stop or the stage deadline ends the stage
+                // now; a head that ran out of its own feeds or memory does
+                // not stop the others.
+                if ctx.stop.check() || Instant::now() >= deadline {
+                    break;
+                }
+            }
         }
     }
     if stopped {
