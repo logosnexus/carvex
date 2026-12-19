@@ -332,7 +332,7 @@ fn write_head(out: &mut String, report: &ScanReport) {
     );
 }
 
-fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
+fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary, opts: &HtmlOptions) {
     let filesystem = report
         .filesystem
         .as_ref()
@@ -367,8 +367,12 @@ fn write_summary(out: &mut String, report: &ScanReport, summary: &HtmlSummary) {
     if summary.budget_skipped > 0 {
         let _ = writeln!(
             out,
-            "<div class=\"warn\">{} image(s) have no preview because the preview budget ({} previews) was reached; the files are still listed and linked.</div>",
-            summary.budget_skipped, summary.thumbnails
+            // D-192 (B10): name the limits, not the number of previews made.
+            "<div class=\"warn\">{} image(s) have no preview because a preview limit was reached (at most {} previews, {} bytes per file, {} bytes in total); the files are still listed and linked.</div>",
+            summary.budget_skipped,
+            opts.max_thumbnails,
+            opts.max_source_bytes,
+            opts.max_decoded_bytes
         );
     }
 }
@@ -459,7 +463,7 @@ pub fn render(report: &ScanReport, page_dir: &Path, opts: &HtmlOptions) -> (Stri
     };
     let mut out = String::new();
     write_head(&mut out, report);
-    write_summary(&mut out, report, &summary);
+    write_summary(&mut out, report, &summary, opts);
     // Contents.
     let mut titles: Vec<(u8, &str, usize)> = Vec::new();
     for (key, list) in &sections {
