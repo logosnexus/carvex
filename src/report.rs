@@ -267,7 +267,9 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value, sync: SyncMode) -> 
 fn ensure_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).with_context(|| {
+            // D-205: the report directory gets the same owner-only mode as
+            // every other directory a run creates.
+            crate::util::create_output_dir_all(parent).with_context(|| {
                 format!("cannot create report directory '{}'", parent.display())
             })?;
         }

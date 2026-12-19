@@ -516,7 +516,8 @@ pub fn write_html_report(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
+    // D-205: owner-only, like every other directory a run creates.
+    crate::util::create_output_dir_all(parent)
         .with_context(|| format!("cannot create '{}'", parent.display()))?;
     let (page, summary) = render(report, parent, opts);
     let (tmp, mut file) = create_private_temp(path)?;

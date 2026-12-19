@@ -505,7 +505,8 @@ pub fn write_map(path: &Path, map: &ImageMap<'_>) -> Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
     }
-    Ok(())
+    // D-205: flush the directory so the new map name survives a crash.
+    sync_parent(path)
 }
 
 /// Refuse a map path that would fail or clobber, before a long copy starts.

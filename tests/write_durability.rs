@@ -864,6 +864,57 @@ mod created_output_directory {
         assert!(carved > 0, "no carved file checked");
     }
 
+    /// D-205: the JSON and HTML report directories are created owner-only
+    /// too, like the output directory.
+    #[test]
+    fn report_directories_are_created_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let image = root.join("image.img");
+        fs::write(&image, jpeg_grid(2, 4096)).unwrap();
+        let out = root.join("out");
+        let json = root.join("json-dir").join("report.json");
+        let html = root.join("html-dir").join("report.html");
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg("umask 002 && exec \"$0\" \"$@\"")
+            .arg(env!("CARGO_BIN_EXE_lazare"))
+            .args([
+                "scan",
+                image.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--types",
+                "jpeg",
+                "--min-size",
+                "1",
+                "--quiet",
+                "--json-report",
+                json.to_str().unwrap(),
+                "--html-report",
+                html.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn sh");
+        assert!(matches!(status.code(), Some(0 | 3)), "{status:?}");
+        assert!(json.exists() && html.exists());
+        assert_eq!(
+            mode_of(json.parent().unwrap()),
+            0o700,
+            "JSON report directory"
+        );
+        assert_eq!(
+            mode_of(html.parent().unwrap()),
+            0o700,
+            "HTML report directory"
+        );
+    }
+
     #[test]
     fn a_stricter_umask_still_narrows_the_created_directory() {
         let dir = tempfile::tempdir().unwrap();

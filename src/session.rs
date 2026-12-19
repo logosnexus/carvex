@@ -181,7 +181,8 @@ pub fn save(
     candidate_limit_hit: bool,
 ) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
+        // D-205: owner-only, like every other directory a run creates.
+        crate::util::create_output_dir_all(parent)
             .with_context(|| format!("cannot create '{}'", parent.display()))?;
     }
     let mut entries = Vec::with_capacity(candidates.len());
@@ -220,7 +221,8 @@ pub fn save(
         let _ = std::fs::remove_file(&tmp);
         return Err(error).with_context(|| format!("cannot replace '{}'", path.display()));
     }
-    Ok(())
+    // D-205: flush the directory so the new session name survives a crash.
+    crate::util::sync_parent(path)
 }
 
 /// Why a saved discovery cannot serve the current one, if it cannot.
