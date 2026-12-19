@@ -117,15 +117,17 @@ fn discover(path: &Path) -> Result<(Vec<PathBuf>, Vec<u64>)> {
             path.display()
         );
     }
-    let stem = path.with_extension("");
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // D-181: compare names, not paths, so a bare name matches the entries
+    // of `.`, whose paths start with `./`.
+    let stem = path.file_name().map(|n| Path::new(n).with_extension(""));
+    let parent = crate::util::parent_or_dot(path);
     let mut siblings: BTreeMap<u64, PathBuf> = BTreeMap::new();
     let entries = std::fs::read_dir(parent)
         .with_context(|| format!("cannot list split segment directory '{}'", parent.display()))?;
     for entry in entries {
         let entry = entry.context("cannot read split segment directory entry")?;
         let candidate = entry.path();
-        if candidate.with_extension("") != stem {
+        if Some(Path::new(&entry.file_name()).with_extension("")) != stem {
             continue;
         }
         let Some(ext) = candidate.extension().and_then(|e| e.to_str()) else {

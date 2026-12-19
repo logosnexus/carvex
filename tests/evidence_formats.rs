@@ -106,6 +106,43 @@ fn split_raw_segments_are_concatenated() {
         .any(|w| w["code"] == "IMAGE_MODIFIED"));
 }
 
+/// D-181 (M8): a split set and a VMDK descriptor named by a bare file name,
+/// relative to the current directory, open.
+#[test]
+fn d181_bare_relative_names_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = pad_to_sector(&mixed_raw_image());
+    let mid = data.len() / 2;
+    fs::write(dir.path().join("disk.001"), &data[..mid]).unwrap();
+    fs::write(dir.path().join("disk.002"), &data[mid..]).unwrap();
+    let (descriptor, flat) = build_vmdk_flat(&data);
+    fs::write(dir.path().join("flat.vmdk"), descriptor).unwrap();
+    fs::write(dir.path().join("disk-flat.vmdk"), flat).unwrap();
+    for (name, format) in [("disk.001", "split"), ("flat.vmdk", "vmdk")] {
+        let result = Command::new(bin())
+            .current_dir(dir.path())
+            .args([
+                "scan",
+                name,
+                "--input-format",
+                format,
+                "--output",
+                &format!("out-{format}"),
+                "--mode",
+                "raw",
+                "--no-fs",
+                "--quiet",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
 #[test]
 fn e01_uncompressed_and_compressed_chunks_round_trip() {
     let dir = tempfile::tempdir().unwrap();

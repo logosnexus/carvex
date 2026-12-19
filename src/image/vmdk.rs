@@ -96,7 +96,7 @@ impl VmdkImage {
     ) -> Result<Self> {
         let text = read_descriptor(path, limits)?;
         let lines = parse_descriptor(&text)?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let parent = crate::util::parent_or_dot(path);
         // A monolithicSparse extent embeds its descriptor and names itself in
         // the extent line.  When the file is renamed that name is stale; use
         // the file that was actually opened instead of resolving the name

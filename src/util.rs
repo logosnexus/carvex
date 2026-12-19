@@ -85,11 +85,16 @@ pub fn sync_directory(_dir: &Path) -> Result<()> {
 /// D-144 (LZ-15): flush the directory that holds `path` after it was renamed
 /// into place, so the new name survives a power loss.
 pub fn sync_parent(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
+    sync_directory(parent_or_dot(path))
+}
+
+/// The directory that holds `path`. D-181 (M8): a bare name such as
+/// `disk.001` has the empty path as its parent, which no directory call
+/// accepts; it is the current directory.
+pub fn parent_or_dot(path: &Path) -> &Path {
+    path.parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    sync_directory(parent)
+        .unwrap_or_else(|| Path::new("."))
 }
 
 fn open_create_new(path: &Path) -> io::Result<File> {
