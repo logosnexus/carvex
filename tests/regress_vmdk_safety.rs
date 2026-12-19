@@ -212,3 +212,24 @@ fn d180_grain_table_past_the_end_is_unreadable() {
         "{regions:?}"
     );
 }
+
+/// D-200 (S6): a descriptor that lists more extents than any real split image
+/// needs is refused before any extent file is opened.
+#[test]
+fn d200_too_many_extents_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut descriptor = String::from("# Disk DescriptorFile\nversion=1\n# Extent description\n");
+    for _ in 0..4097 {
+        descriptor.push_str("RW 1 ZERO\n");
+    }
+    let path = dir.path().join("many.vmdk");
+    std::fs::write(&path, descriptor).unwrap();
+    let err = lazare::io::open_image_with_options(
+        &path,
+        lazare::io::InputFormat::Vmdk,
+        &Default::default(),
+    )
+    .err()
+    .expect("too many extents must be refused");
+    assert!(format!("{err:#}").contains("at most 4096"), "{err:#}");
+}

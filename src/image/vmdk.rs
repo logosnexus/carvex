@@ -16,6 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// D-200 (S6): most extents one descriptor may list.
+const MAX_EXTENTS: usize = 4096;
 const SECTOR: u64 = 512;
 const FLAG_ZEROED_GRAIN: u32 = 0x0000_0004;
 const FLAG_COMPRESSED: u32 = 0x0001_0000;
@@ -106,6 +108,16 @@ impl VmdkImage {
             .and_then(|f| read_vec_at(&f, 0, 4).ok())
             .is_some_and(|h| h == b"KDMV");
 
+        // D-200 (S6): every FLAT and SPARSE extent stays open for the whole
+        // run. Refuse a descriptor that would open more files than any real
+        // split image needs (2 GiB extents: 8 TiB), with a clear error
+        // instead of running out of file handles part-way.
+        if lines.len() > MAX_EXTENTS {
+            bail!(
+                "VMDK descriptor lists {} extents; at most {MAX_EXTENTS} are supported",
+                lines.len()
+            );
+        }
         let mut extents = Vec::with_capacity(lines.len());
         let mut paths = Vec::with_capacity(lines.len());
         let mut len = 0u64;
